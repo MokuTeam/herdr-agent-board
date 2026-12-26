@@ -6,6 +6,7 @@ import { AGY_AGENT, isAgyItem } from './agy.ts'
 import { handoffBlock } from './handoff-block.ts'
 import { DEFAULT_PROFILE } from './item-profile.ts'
 import type { CLAUDE_AGENT as CLAUDE } from './launch/agents.ts'
+import type { LostAccess } from './lost-access.ts'
 import { TURN_RESUME_KIND } from './turn-resume.ts'
 
 // Claude Code's id as core/launch/agents.ts names it, by its type only: that module brings core/pi.ts.
@@ -27,6 +28,7 @@ export interface SwitchCandidate {
   /** What runs it (`claude`, `agy`, `pi`, `codex`…); none: Claude. */
   agent?: string | undefined
   status?: string | undefined
+  lostAccess?: LostAccess | undefined
   sleeping?: boolean | undefined
   pane?: string | null | undefined
   /** Its native session id (Claude's, agy's conversation); none while herdr has not given one. */
@@ -150,7 +152,7 @@ export interface ItemSwitching {
   waitsForWake?: true
 }
 
-/** How long a card shows how its move ended (#1119): ten minutes. */
+/** How long a card shows how its move ended (#1119): ten minutes, by the clock of the board that serves the page. */
 export const SWITCH_END_MS = 10 * 60_000
 /** The most lines of a move's end a card carries (each at most core/node-items.ts LEN.text long). */
 export const SWITCH_END_LINES = 8

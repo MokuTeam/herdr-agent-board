@@ -43,6 +43,8 @@ export interface RouteContext {
    * on a listener that serves WebSockets (the board's own server's: a desktop's VNC); else absent.
    */
   upgrade?: Upgrade
+  /** That check itself, only where the listener has one: for a route that does more work with it. */
+  ownFiles?: (target: string) => boolean
   /** Whether this request arrived through a remote listener (Tailscale, serve, tunnel). */
   remote: boolean
   /** The device whose board relayed this request up to this master (#764), as the relay names it; unset for any other. */
@@ -209,6 +211,7 @@ export async function dispatch(
       refuse: guard => check(guard, req, url, state),
       ownFile: target => !!state.ownFiles?.(target),
       ...(upgrade && { upgrade }),
+      ...(state.ownFiles && { ownFiles: state.ownFiles }),
       remote: state.remote === true,
       ...(state.relayFrom && { relayFrom: state.relayFrom }),
       ...(state.relayFrom && state.masterScope && { masterScope: true as const }),

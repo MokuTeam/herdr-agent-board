@@ -80,7 +80,7 @@ const same = (a: string, b: string): boolean =>
  * stateDir(); allowed: real uploadsDir() and threadFilesDir(), each only while it is the state
  * folder's own child and no link elsewhere. A folder not made yet counts by its resolved path.
  */
-export function ownFolders(cfg: Config): OwnFolders {
+export function ownFolders(cfg: Record<string, unknown>): OwnFolders {
   const state = realOrNearest(stateDir())
   const refused = [state, realOrNearest(configDir())]
   const { key } = tunnelConfig(cfg.tunnel)
@@ -94,6 +94,19 @@ export function ownFolders(cfg: Config): OwnFolders {
     if (same(real, join(state, relative(stateDir(), dir)))) allowed.push(real)
   }
   return { refused, allowed }
+}
+
+/**
+ * Whether a folder is no place for a profile: the state or the config folder, one inside them
+ * (uploads and thread-files too), or the tunnel key's folder itself. What is beside that key stays
+ * the owner's: it may lie in the home folder.
+ */
+export function boardsFolder(dir: string, cfg: Record<string, unknown>): boolean {
+  const real = realOrNearest(dir)
+  return (
+    [stateDir(), configDir()].some(own => underFolder(real, realOrNearest(own), process.platform)) ||
+    ownFolders(cfg).refused.some(own => same(real, own))
+  )
 }
 
 /**

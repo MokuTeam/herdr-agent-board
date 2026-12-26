@@ -95,11 +95,16 @@ interface Drag {
   release(): void
 }
 
-/** The lane and column under the pointer. */
-function placeAt(el: Element | null): DropPlace {
+/**
+ * The lane and column under the pointer; in a lane drawn with sub-lanes (data-subs, #1251) the
+ * group too, the lane itself outside its groups.
+ */
+export function placeAt(el: Element | null): DropPlace {
   const lane = el?.closest<HTMLElement>('.lane')
   const col = el?.closest<HTMLElement>('.col')
-  return { lane: lane?.dataset.cat ?? null, column: col?.dataset.col ?? null }
+  const place = { lane: lane?.dataset.cat ?? null, column: col?.dataset.col ?? null }
+  if (!lane?.hasAttribute('data-subs')) return place
+  return { ...place, sub: el?.closest<HTMLElement>('[data-sub]')?.dataset.sub ?? '' }
 }
 
 /**
@@ -107,7 +112,8 @@ function placeAt(el: Element | null): DropPlace {
  * from the left edge of the board's cards, the heads' row's, less how far the board scrolled
  * sideways), those starting before the board's right edge. So Idle, where the board has no room for
  * its step, takes a card once the board scrolls to it (or over its head, at the right end of the
- * heads' row): a card never lands where it cannot be seen.
+ * heads' row): a card never lands where it cannot be seen. Idle folded to its counts has no step
+ * (--stair-idle: auto): it takes a card over its counts or its head.
  */
 function stepEdges(): { id: string; left: number }[] {
   const heads = document.getElementById('columns-head')
@@ -117,9 +123,12 @@ function stepEdges(): { id: string; left: number }[] {
   const right = board.getBoundingClientRect().right
   const style = document.documentElement.style
   return [...heads.querySelectorAll<HTMLElement>('.col-head')]
-    .map(head => {
+    .flatMap(head => {
       const id = head.dataset.col ?? ''
-      return { id, left: origin + (Number.parseFloat(style.getPropertyValue(`--stair-${id}`)) || 0) }
+      const step = style.getPropertyValue(`--stair-${id}`).trim()
+      const at = Number.parseFloat(step)
+      if (step && Number.isNaN(at)) return []
+      return [{ id, left: origin + (at || 0) }]
     })
     .filter(step => step.left < right)
 }
@@ -127,17 +136,22 @@ function stepEdges(): { id: string; left: number }[] {
 /**
  * The lane and column a dragged `card` is over, the pointer over `el` and the card's left edge at
  * `left`: the lane and column `el` is in; in the staircase (hooks/useStairs.ts) the column by its
- * steps (models/stairs.ts stairsPlace).
+ * steps (models/stairs.ts stairsPlace), and in a lane with sub-lanes the group under the pointer.
  */
 export function dropPlaceAt(el: Element | null, card: Element, left: number): DropPlace {
   if (!document.documentElement.hasAttribute('data-stairs')) return placeAt(el)
+  const lane = el?.closest<HTMLElement>('.lane')
+  const heads = stepEdges()
+  const col = el?.closest<HTMLElement>('.lane-grid .col')?.dataset.col ?? null
   return stairsPlace({
-    lane: el?.closest<HTMLElement>('.lane')?.dataset.cat ?? null,
+    lane: lane?.dataset.cat ?? null,
     inCards: !!el?.closest('.lane-grid'),
     head: el?.closest<HTMLElement>('#columns-head .col-head')?.dataset.col ?? null,
     own: card.closest<HTMLElement>('.lane')?.dataset.cat ?? null,
     left,
-    heads: stepEdges(),
+    heads,
+    over: col && !heads.some(h => h.id === col) ? col : null,
+    ...(lane?.hasAttribute('data-subs') && { sub: el?.closest<HTMLElement>('[data-sub]')?.dataset.sub ?? '' }),
   })
 }
 
@@ -153,7 +167,8 @@ export function scrollSideways(x: number): void {
   if (step) board.scrollLeft += step
 }
 
-const sameLit = (a: DropLit | null, b: DropLit | null) => a?.lane === b?.lane && a?.column === b?.column
+const sameLit = (a: DropLit | null, b: DropLit | null) =>
+  a?.lane === b?.lane && a?.column === b?.column && a?.group?.col === b?.group?.col && a?.group?.sub === b?.group?.sub
 
 /** Over the archive's place while it is drawn (with some slop), or, with `v`, flicked at it from close by. */
 const overPlace = (place: HTMLElement | null | undefined, p: { x: number; y: number }, v?: { x: number; y: number }) =>

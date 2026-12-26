@@ -660,6 +660,7 @@ describe('createNodePilotCall idle close window (#1025)', () => {
     const started = await call.start({ session: SID, cwd: nodeDir, profile: 'default', profileFolder: '', fork: true })
     expect(started.status).toBe(200)
     const runId = (started.body as { id: string }).id
+    expect(call.running()).toEqual([runId])
     if (!fakeChild) throw new Error('missing spawned child')
     const child = fakeChild as EventEmitter & { stdin: PassThrough; stdout: PassThrough; stderr: PassThrough }
 
@@ -715,6 +716,7 @@ describe('createNodePilotCall idle close window (#1025)', () => {
       await new Promise(r => setTimeout(r, 25))
     }
     expect(kills).toContain('SIGKILL')
+    expect(call.running()).toEqual([])
     expect(logs.some(l => l.includes('client disconnected too long, closing'))).toBe(true)
   }, 10_000)
 

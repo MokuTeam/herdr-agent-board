@@ -1,0 +1,12 @@
+● Here is what I need to know first.
+
+──────────────────────────────────────────────────
+  Ask  Size ✔   Toppings ✔   When ✔   Submit
+
+  Which toppings?
+  ↑ 3. [✔] Basil
+           Fresh leaves
+    4. [✔] -1 egg
+  ❯    Next
+  +2 more options · Option 4 selected
+  enter to confirm · esc to cancel

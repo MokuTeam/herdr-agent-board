@@ -38,6 +38,7 @@ test('a dialog is told by its shape, a choice under ❯ and how to answer it, no
     question: screen('question-single'),
     questionNarrow: screen('question-cut-typed'),
     teachAutoMode: screen('teach-auto-mode'),
+    switchModel: screen('switch-model'),
   }
   for (const [name, text] of Object.entries(dialogs)) {
     expect([name, promptScreen(text)]).toEqual([name, { kind: 'dialog' }])

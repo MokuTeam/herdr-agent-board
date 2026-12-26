@@ -4,12 +4,13 @@
 // the copies of settings.json before the installer); what a failure leaves behind; a node that asks
 // git for nothing; and the new board finishing what the old one merged.
 import { expect, test } from 'bun:test'
-import type { SkipReason, UpdateState } from '../../src/core/self-update.ts'
+import { autoUpdateConfig, type SkipReason, standing, type UpdateState } from '../../src/core/self-update.ts'
 import { createSelfUpdate, type GitResult, type SelfUpdateDeps } from '../../src/services/self-update.ts'
 
 const A = 'a'.repeat(40)
 const B = 'b'.repeat(40)
 const MIN = 60_000
+const HOUR = 60 * MIN
 
 interface Repo {
   checkout: boolean
@@ -89,10 +90,13 @@ function world(repo: Partial<Repo> = {}, over: Partial<SelfUpdateDeps> = {}) {
     config: () => true,
     canRestart: true,
     busy: () => null,
+    inCall: () => false,
+    inMove: () => false,
     install: async () => {
       events.push('install')
       return { ok: true, detail: '' }
     },
+    pageBuilds: async () => ({ ok: true, detail: '' }),
     installer: async () => {
       events.push('installer')
       return { ok: true, detail: '' }
@@ -109,6 +113,7 @@ function world(repo: Partial<Repo> = {}, over: Partial<SelfUpdateDeps> = {}) {
       if (s.pending && !state.pending) events.push('pending')
       state = structuredClone(s)
     },
+    tellBehind: ms => events.push(`told ${ms / HOUR} h`),
     log: () => {},
     now: () => clock,
     ...over,
@@ -174,6 +179,90 @@ test('bun install fails: the lock files go back, the dependencies with them, and
   expect(w.state().pending).toBeUndefined()
 })
 
+test('a new page that does not build: nothing is merged, the board says why, and the next commit goes in (#1554)', async () => {
+  const asked: string[] = []
+  const logs: string[] = []
+  const C = 'c'.repeat(40)
+  const w = world(
+    {},
+    {
+      pageBuilds: async commit => {
+        asked.push(commit)
+        return commit === B ? { ok: false, detail: 'web bundle: no win32 in node:path' } : { ok: true, detail: '' }
+      },
+      log: text => logs.push(text),
+    },
+  )
+  const updates = createSelfUpdate(w.deps)
+  expect(await updates.tick()).toMatchObject({
+    outcome: 'failed',
+    reason: 'page',
+    from: A,
+    to: B,
+    commit: A,
+    detail: 'web bundle: no win32 in node:path',
+  })
+  // Its packages may be the reason: installed once, and built again.
+  expect(w.events).toEqual(['fetch', 'install'])
+  expect(w.state().pending).toBeUndefined()
+  expect(updates.restarts()).toBe(false)
+  expect(logs.at(-1)).toContain('failed (page): web bundle: no win32 in node:path')
+  expect(standing(autoUpdateConfig(true), w.state(), w.deps.now())).toMatchObject({
+    level: 'error',
+    key: 'failed.page',
+  })
+  // The schedule's next check, by itself, finds a commit that builds.
+  w.repo.up = C
+  w.tick(HOUR)
+  expect(await updates.tick()).toMatchObject({ outcome: 'updated', from: A, to: C, restarting: true })
+  expect(w.events).toEqual(['fetch', 'install', 'fetch', 'pending', 'merge', 'restart'])
+  expect(asked).toEqual([B, B, C])
+})
+
+test('packages missing here: installed once, the page built again, and the update goes on (#1554)', async () => {
+  const missing = { ok: false, detail: 'web bundle: Could not resolve: "react"' }
+  const logs: string[] = []
+  let there = false
+  const over: Partial<SelfUpdateDeps> = {
+    pageBuilds: async () => (there ? { ok: true, detail: '' } : missing),
+    log: text => logs.push(text),
+  }
+  const w = world({}, over)
+  const install = w.deps.install
+  w.deps.install = () => {
+    there = true
+    return install()
+  }
+  expect(await createSelfUpdate(w.deps).check()).toMatchObject({ outcome: 'updated', to: B, restarting: true })
+  expect(w.events).toEqual(['fetch', 'install', 'pending', 'merge', 'restart'])
+  expect(logs.join('\n')).toContain('does not build (web bundle: Could not resolve: "react"): bun install')
+
+  there = false
+  const off = world({}, { ...over, install: async () => ({ ok: false, detail: 'no network' }) })
+  expect(await createSelfUpdate(off.deps).check()).toMatchObject({
+    outcome: 'failed',
+    reason: 'page',
+    commit: A,
+    detail: `${missing.detail}\nbun install: no network`,
+  })
+  expect(off.events).toEqual(['fetch'])
+})
+
+test('the page is built on the new dependencies, which go back when it does not build; not for docs only (#1554)', async () => {
+  const builds: string[] = []
+  const pageBuilds = async () => {
+    builds.push('page')
+    return { ok: false, detail: 'broken' }
+  }
+  const w = world({ changed: ['bun.lock', 'src/a.ts'], locks: 'M\tbun.lock' }, { pageBuilds })
+  expect(await createSelfUpdate(w.deps).check()).toMatchObject({ outcome: 'failed', reason: 'page' })
+  expect(w.events).toEqual(['fetch', 'checkout up bun.lock', 'install', 'checkout HEAD bun.lock', 'install'])
+  expect(w.state().installing).toBeUndefined()
+  const docs = world({ changed: ['README.md'] }, { pageBuilds })
+  expect((await createSelfUpdate(docs.deps).check()).outcome).toBe('updated')
+  expect(builds).toEqual(['page'])
+})
+
 test('the merge fails: the lock files go back, no pending record stays, no restart', async () => {
   const w = world({
     changed: ['package.json'],
@@ -217,6 +306,19 @@ test('hooks or skills changed: the new board copies settings.json, then runs the
   await createSelfUpdate(w.deps).resume()
   expect(w.events.slice(4)).toEqual(['backup', 'installer'])
   expect(w.state().last?.outcome).toBe('updated')
+})
+
+test('the installer goes through with a part of it not done: updated, and the log names that part (#711)', async () => {
+  const logs: string[] = []
+  const line = 'Codex: hook trust not recorded: config.toml is not valid. Review hooks in /hooks.'
+  const w = world(
+    { changed: ['src/entrypoints/install.ts'] },
+    { installer: async () => ({ ok: true, detail: `commands: board\n${line}\n` }), log: l => void logs.push(l) },
+  )
+  await createSelfUpdate(w.deps).check()
+  expect(await createSelfUpdate(w.deps).resume()).toMatchObject({ outcome: 'updated' })
+  expect(logs).toContain(`self-update: ${line}`)
+  expect(logs.join('\n')).not.toContain('commands: board')
 })
 
 test('the installer fails on the new board: said with its words, the checkout stays on the new commit', async () => {
@@ -324,6 +426,215 @@ test('a launch in flight holds it, and the schedule comes back in five minutes',
   expect(await u.tick()).toMatchObject({ outcome: 'updated' })
 })
 
+test('a call the restart would cut holds it, by the schedule and asked, and it goes at the first look after the call (#1024)', async () => {
+  for (const [ask, config] of [
+    [{}, { every: 'day', at: '04:00' }],
+    [{ byHand: true, by: 'asked by the page, this computer' }, undefined],
+  ] as const) {
+    let inCall = true
+    const lines: string[] = []
+    const w = world({}, { inCall: () => inCall, config: () => config, log: l => lines.push(l) })
+    const u = createSelfUpdate(w.deps)
+    const asked = 'by' in ask ? ` (${ask.by})` : ''
+    expect(await u.check(ask)).toMatchObject({ outcome: 'skipped', reason: 'call' })
+    // looked at each minute, with nothing asked of git and nothing more in the log
+    for (let i = 0; i < 3; i++) {
+      w.tick(MIN)
+      expect(await u.tick()).toBeNull()
+    }
+    expect(w.events).toEqual(['fetch'])
+    expect(lines).toEqual([`self-update: skipped (call)${asked}`])
+    inCall = false
+    expect(await u.tick()).toMatchObject({ outcome: 'updated', restarting: true, ...('by' in ask && { byHand: true }) })
+    expect(lines).toContain(`self-update: main aaaaaaaa -> bbbbbbbb: 1 files${asked}`)
+    expect(await u.tick()).toBeNull()
+  }
+})
+
+test('a call: --force does not wait; an update with no restart, and none at all, have nothing to wait for (#1024)', async () => {
+  const lines: string[] = []
+  const inCall = () => true
+  const forced = world({}, { inCall, log: l => lines.push(l) })
+  const ask = { byHand: true, force: true, by: 'asked by the command line, server-1' }
+  expect(await createSelfUpdate(forced.deps).check(ask)).toMatchObject({ outcome: 'updated' })
+  expect(lines[0]).toEndWith('1 files (asked by the command line, server-1, --force)')
+  const docs = world({ changed: ['README.md'] }, { inCall })
+  expect(await createSelfUpdate(docs.deps).check()).toMatchObject({ outcome: 'updated' })
+  expect(docs.events).not.toContain('restart')
+  const current = world({ behind: 0 }, { inCall })
+  expect(await createSelfUpdate(current.deps).check()).toMatchObject({ outcome: 'current' })
+  // a start in flight still holds a forced one: that is not what it is for
+  const busy = world({}, { inCall, busy: () => '1 session start in flight' })
+  expect(await createSelfUpdate(busy.deps).check(ask)).toMatchObject({ outcome: 'skipped', reason: 'busy' })
+})
+
+test('an asked update a call held is not lost to a failed fetch, a start in flight or a restart, with the schedule off (#1024)', async () => {
+  const ask = { byHand: true, by: 'asked by the command line, this computer' }
+  const at = { inCall: true, busy: null as string | null }
+  const over = { config: () => undefined, inCall: () => at.inCall, busy: () => at.busy }
+  const w = world({ changed: ['bun.lock'], locks: 'M\tbun.lock' }, over)
+  const u = createSelfUpdate(w.deps)
+  expect(await u.check(ask)).toMatchObject({ reason: 'call' })
+  at.inCall = false
+  // the fetch fails: tried again in five minutes, not each minute
+  w.repo.fetchFails = 'no network'
+  expect(await u.tick()).toMatchObject({ outcome: 'skipped', reason: 'fetch' })
+  w.tick(MIN)
+  expect(await u.tick()).toBeNull()
+  delete w.repo.fetchFails
+  w.tick(4 * MIN)
+  // a start begins during bun install
+  const install = w.deps.install
+  w.deps.install = async () => {
+    at.busy = '1 session start in flight'
+    return install()
+  }
+  expect(await u.tick()).toMatchObject({ outcome: 'skipped', reason: 'busy' })
+  w.deps.install = install
+  w.tick(5 * MIN)
+  expect(await u.tick()).toBeNull()
+  at.busy = null
+  // the board restarts meanwhile
+  const next = createSelfUpdate(w.deps)
+  expect(await next.resume()).toBeNull()
+  expect(await next.tick()).toMatchObject({ outcome: 'updated', byHand: true, restarting: true })
+  expect(w.state().held).toBeUndefined()
+  // one a call never held is not kept: said, and asked again by hand
+  const plain = world({ fetchFails: 'no network' }, over)
+  const v = createSelfUpdate(plain.deps)
+  expect(await v.check(ask)).toMatchObject({ reason: 'fetch' })
+  plain.tick(HOUR)
+  expect(await v.tick()).toBeNull()
+})
+
+test("a session's move between devices holds it as a call does, one that began during bun install too (#1467)", async () => {
+  const at = { move: true, call: false }
+  const over = { inMove: () => at.move, inCall: () => at.call, config: () => undefined }
+  const w = world({}, over)
+  const u = createSelfUpdate(w.deps)
+  expect(await u.check({ byHand: true })).toMatchObject({ outcome: 'skipped', reason: 'move' })
+  expect(standing(autoUpdateConfig(undefined), w.state(), w.deps.now())).toMatchObject({ key: 'skipped.move' })
+  // a call begins before the move ends: one wait
+  at.call = true
+  w.tick(MIN)
+  expect(await u.tick()).toBeNull()
+  at.move = false
+  w.tick(MIN)
+  expect(await u.tick()).toBeNull()
+  at.call = false
+  expect(await u.tick()).toMatchObject({ outcome: 'updated', byHand: true, restarting: true })
+  expect(w.events).toEqual(['fetch', 'fetch', 'pending', 'merge', 'restart'])
+  at.move = true
+  const forced = world({}, over)
+  expect(await createSelfUpdate(forced.deps).check({ byHand: true, force: true })).toMatchObject({ outcome: 'updated' })
+  let looks = 0
+  const late = world({ changed: ['bun.lock'], locks: 'M\tbun.lock' }, { inMove: () => ++looks > 1 })
+  expect(await createSelfUpdate(late.deps).check()).toMatchObject({ outcome: 'skipped', reason: 'move' })
+  expect(late.events).toEqual(['fetch', 'checkout up bun.lock', 'install', 'checkout HEAD bun.lock', 'install'])
+})
+
+test('from the last look on the board says that it restarts, and no more when it does not (#1468)', async () => {
+  const seen: string[] = []
+  const run = async (repo: Partial<Repo>) => {
+    seen.length = 0
+    const w = world(repo)
+    const say = (what: string): void => void seen.push(`${what} ${u.restarts()}`)
+    const { git, inCall, install, restart } = w.deps
+    w.deps.inCall = () => {
+      say('look')
+      return inCall()
+    }
+    w.deps.git = args => {
+      if (args[0] === 'merge') say('merge')
+      return git(args)
+    }
+    w.deps.restart = () => {
+      say('restart')
+      restart()
+    }
+    w.deps.install = () => {
+      say('install')
+      return install()
+    }
+    const u = createSelfUpdate(w.deps)
+    await u.check()
+    say('after')
+    return [...seen]
+  }
+  expect(await run({})).toEqual(['look false', 'look false', 'merge true', 'restart true', 'after true'])
+  expect(await run({ mergeFails: 'fatal' })).toEqual(['look false', 'look false', 'merge true', 'after false'])
+  expect(await run({ changed: ['README.md'] })).toEqual(['merge false', 'after false'])
+  // The merge failed: no restart comes, and what starts while the dependencies go back is not refused (#1479).
+  const locks = { changed: ['bun.lock'], locks: 'M\tbun.lock' }
+  expect(await run({ ...locks, mergeFails: 'fatal' })).toEqual([
+    'look false',
+    'install false',
+    'look false',
+    'merge true',
+    'install false',
+    'after false',
+  ])
+})
+
+test('asked again after the merge, the board still says that it restarts (#1468)', async () => {
+  const w = world()
+  const u = createSelfUpdate(w.deps)
+  expect(await u.check()).toMatchObject({ outcome: 'updated', restarting: true })
+  const before = w.state()
+  expect(await u.check({ byHand: true })).toMatchObject({ outcome: 'skipped', reason: 'running' })
+  expect(await u.tick()).toBeNull()
+  expect(u.restarts()).toBe(true)
+  expect(w.state()).toEqual(before)
+})
+
+test('a call that began while the update was made ready, with nothing to install: not merged (#1468)', async () => {
+  let looks = 0
+  const w = world({}, { inCall: () => ++looks > 1 })
+  expect(await createSelfUpdate(w.deps).check()).toMatchObject({ outcome: 'skipped', reason: 'call' })
+  expect(w.events).toEqual(['fetch'])
+})
+
+test('calls one after another hold it: after three hours Settings warns and the owner is told once (#1024)', async () => {
+  let inCall = true
+  const w = world({}, { inCall: () => inCall })
+  const u = createSelfUpdate(w.deps)
+  const how = () => standing(autoUpdateConfig(true), w.state(), w.deps.now())
+  expect(await u.check()).toMatchObject({ reason: 'call' })
+  for (let min = 0; min < 179; min++) {
+    w.tick(MIN)
+    expect(await u.tick()).toBeNull()
+  }
+  expect(how()).toMatchObject({ level: 'ok', key: 'skipped.call' })
+  // asked again meanwhile: the time goes on
+  expect(await u.check({ byHand: true })).toMatchObject({ reason: 'call' })
+  for (let min = 0; min < 90; min++) {
+    w.tick(MIN)
+    expect(await u.tick()).toBeNull()
+  }
+  expect(w.events.filter(e => e.startsWith('told'))).toEqual(['told 3 h'])
+  expect(how()).toEqual({ level: 'warn', key: 'waitsLong', values: { n: 4 } })
+  // a restart ended the call: the time starts again, and the owner is not told twice
+  const next = createSelfUpdate(w.deps)
+  await next.resume()
+  expect(how()).toMatchObject({ level: 'ok' })
+  inCall = false
+  expect(await next.tick()).toMatchObject({ outcome: 'updated' })
+  expect(w.events.filter(e => e.startsWith('told'))).toHaveLength(1)
+})
+
+test('a scheduled update a call held does not go once the updates are turned off (#1024)', async () => {
+  let inCall = true
+  let on = true
+  const w = world({}, { inCall: () => inCall, config: () => on })
+  const u = createSelfUpdate(w.deps)
+  expect(await u.check()).toMatchObject({ reason: 'call' })
+  inCall = false
+  on = false
+  expect(await u.tick()).toBeNull()
+  expect(w.events).toEqual(['fetch'])
+  expect(standing(autoUpdateConfig(false), w.state(), w.deps.now())).toBeNull()
+})
+
 test('the schedule: off reads nothing; a recent pending record waits; one check at a time', async () => {
   let loads = 0
   const off = world({}, { config: () => undefined })
@@ -426,6 +737,17 @@ test('a session start that began during bun install: everything put back, tried 
   expect(await createSelfUpdate(w.deps).check()).toMatchObject({ outcome: 'skipped', reason: 'busy' })
   expect(w.events).toEqual(['fetch', 'checkout up bun.lock', 'install', 'checkout HEAD bun.lock', 'install'])
   expect(w.events).not.toContain('merge')
+})
+
+test('a call that began during bun install: everything put back, and it goes after the call (#1024)', async () => {
+  let calls = 0
+  let over = false
+  const w = world({ changed: ['bun.lock'], locks: 'M\tbun.lock' }, { inCall: () => !over && ++calls > 1 })
+  const u = createSelfUpdate(w.deps)
+  expect(await u.check()).toMatchObject({ outcome: 'skipped', reason: 'call' })
+  expect(w.events).toEqual(['fetch', 'checkout up bun.lock', 'install', 'checkout HEAD bun.lock', 'install'])
+  over = true
+  expect(await u.tick()).toMatchObject({ outcome: 'updated' })
 })
 
 test('a failed git diff after the fetch is skipped, never merged without its plan', async () => {

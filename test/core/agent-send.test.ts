@@ -158,8 +158,12 @@ test('#628 other local agents and formatted agent lines (live first, self marked
   ).toEqual([
     'Agent-board Master [aaaaaaaa]  ·  claude  ·  laptop  ·  done',
     'Гемини dev 100% [bbbbbbbb]  ·  agy  ·  laptop  ·  working  ·  (this session)',
-    'Remote Agy [cccccccc]  ·  agy  ·  node server-1  ·  asleep  ·  node offline now: goes out once it is back',
+    'Remote Agy [cccccccc]  ·  agy  ·  server-1  ·  asleep  ·  not reachable now: goes out once it is back',
   ])
+  // On a node whose master does not answer a message is not kept (#1578): no word that it goes out.
+  expect(formatAgentLines(targets, { own: 'laptop', offline: new Set(['server-1']), unkept: true }).at(-1)).toBe(
+    'Remote Agy [cccccccc]  ·  agy  ·  server-1  ·  asleep  ·  not reachable now',
+  )
   expect(
     formatAgentLines(targets, {
       selfKey: B,
@@ -374,6 +378,23 @@ test('#693 targetsOf includePaneless keeps paneless non-sleeping cards while def
   })
 })
 
+test('#800 a node’s session is named with its device on every device, its own too; the board’s own only elsewhere', () => {
+  const targets = targetsOf([
+    card(A, 'Here', { pane: 'w1:p1' }),
+    card(`@server-2:${B}`, 'There', { device: 'server-2', pane: 'w2:p1' }),
+  ])
+  const deviceSaid = (to: string, device: string | null) => {
+    const from = { key: device ? `@${device}:${C}` : C, name: 'Sender', device }
+    const plan = planSend({ targets, to, message: 'x', from, own: 'laptop', now: 1000 })
+    if ('error' in plan) throw new Error(plan.error)
+    return plan.entry.fromDevice
+  }
+  expect(deviceSaid('There', 'server-2')).toBe('server-2')
+  expect(deviceSaid('Here', 'server-2')).toBe('server-2')
+  expect(deviceSaid('There', null)).toBe('laptop')
+  expect(deviceSaid('Here', null)).toBeUndefined()
+})
+
 test('#912 planSend strips own device prefix (@<own>:<key>) for master-side sessions shown on node pages', () => {
   const targets = targetsOf([
     card(A, 'Master Worker', { pane: 'w1:p1' }),
@@ -461,6 +482,29 @@ test('#997 resolveTarget matches 8+ hex refs, remote panes, @device:<ref|pane>, 
   const views = agentViewsOf(targets)
   expect(views.find(v => v.key === `@laptop:${B}`)).toMatchObject({ pane: 'wZ:p1', session: B })
   expect(views.find(v => v.key === '@server-2:pane-w2:p5')).toMatchObject({ pane: 'w2:p5', session: C })
+})
+
+test('#1342 a message to a Codex with no session id yet says which Codex it is for, or is refused with the reason', () => {
+  const send = (more: Record<string, unknown>, key = 'pane-w1:p2') =>
+    planSend({
+      targets: targetsOf([card(key, 'Fresh', { pane: 'w1:p2', session: null, agent: 'codex', ...more })]),
+      to: 'Fresh',
+      message: 'ping',
+      from: { key: B, name: 'Local', device: null },
+      own: '',
+      now: 1000,
+    })
+  expect(send({ codexRun: '11,12@term_1' })).toMatchObject({ entry: { key: 'pane-w1:p2', codexRun: '11,12@term_1' } })
+  expect(send({ codexRun: '11@term_1', device: 'server-1' }, '@server-1:pane-w1:p2')).toMatchObject({
+    entry: { key: '@server-1:pane-w1:p2', codexRun: '11@term_1' },
+  })
+  expect(send({})).toEqual({ error: expect.stringMatching(/^Fresh: This Codex has had no prompt yet/) })
+  // Every other card goes as it went: a Codex with a session, another agent without one.
+  for (const more of [{ session: A }, { agent: 'claude' }, { agent: 'pi' }, { agent: undefined }]) {
+    const planned = send(more)
+    expect(planned).toHaveProperty('entry')
+    expect('entry' in planned && planned.entry).not.toHaveProperty('codexRun')
+  }
 })
 
 test('#1035 parseSendArgs, appendSendFiles, and sendTooBig handle repeatable --file and -- separator', () => {
@@ -570,4 +614,96 @@ test('#1126 parseSendArgs --now, canSendNowAgent, and urgent reply lines', () =>
   expect(queuedFallbackLine(target, 'laptop', 'dialog open')).toBe(
     'ok · queued for Worker [aaaaaaaa] on laptop (queued: dialog open): the board types it in once it is free, waking it first if it sleeps; the answer comes back as a board reminder',
   )
+})
+
+test('refuses legacy no-tab master rows before planning a local or paired message', () => {
+  const sid = '585ccda4-510b-40db-9a7f-c3b300237aec'
+  for (const device of [null, 'server-1']) {
+    const key = device ? `@${device}:${sid}` : sid
+    const targets = targetsOf([
+      {
+        key,
+        session: sid,
+        device,
+        name: 'pilot',
+        pane: null,
+        status: 'sleeping',
+        sleeping: true,
+        projectMasterOffline: true,
+      },
+    ])
+    expect(targets).toMatchObject([{ key, status: 'no-pane', sleeping: false }])
+    expect(
+      planSend({
+        targets,
+        to: key,
+        message: 'Example message',
+        from: { key: 'sender', name: 'Sender', device: null },
+        own: 'laptop',
+        now: 0,
+      }),
+    ).toMatchObject({ error: expect.stringContaining('cannot be woken') })
+  }
+})
+
+test('bare names prefer available namesakes while explicit refs keep their exact destination', () => {
+  const absent = { key: A, session: A, name: 'pilot', status: 'no-pane', projectMasterOffline: true }
+  const sleeper = { key: B, session: B, name: 'pilot', status: 'sleeping', sleeping: true }
+  const live = { key: C, session: C, name: 'pilot', status: 'idle', pane: 'p3' }
+  const send = (targets: ReturnType<typeof targetsOf>, to: string) =>
+    planSend({
+      targets,
+      to,
+      message: 'hi',
+      from: { key: 'sender', name: 'Sender', device: null },
+      own: 'laptop',
+      now: 0,
+    })
+  for (const available of [sleeper, live]) {
+    const targets = targetsOf([absent, available])
+    expect(resolveTarget(targets, 'pilot')).toMatchObject({ target: { key: available.key } })
+    expect(send(targets, 'pilot')).toMatchObject({ entry: { key: available.key } })
+    for (const explicit of [A, `pilot [${A.slice(0, 8)}]`, `@laptop:${A}`]) {
+      expect(send(targets, explicit)).toMatchObject({ error: expect.stringContaining('cannot be woken') })
+    }
+  }
+  expect(send(targetsOf([absent, sleeper, live]), 'pilot')).toMatchObject({
+    error: expect.stringContaining('fits more than one session'),
+  })
+  expect(send(targetsOf([absent]), 'pilot')).toMatchObject({ error: expect.stringContaining('cannot be woken') })
+  expect(send(targetsOf([{ ...absent, name: 'renamed' }, sleeper]), `pilot [${A.slice(0, 8)}]`)).toMatchObject({
+    error: expect.stringContaining('cannot be woken'),
+  })
+
+  const remoteKey = `@server-1:${A}`
+  const paired = targetsOf([{ ...absent, key: remoteKey, device: 'server-1' }, sleeper])
+  expect(send(paired, 'pilot')).toMatchObject({ entry: { key: B } })
+  expect(send(paired, remoteKey)).toMatchObject({ error: expect.stringContaining('cannot be woken') })
+  expect(send(paired, `@server-1:${A.slice(0, 8)}`)).toMatchObject({ error: expect.stringContaining('no session') })
+})
+
+test('send does not resolve a panel or a bare short SID, while other commands still can', () => {
+  const local = { key: A, session: A, name: 'Demo', pane: 'w1:p1', status: 'idle' }
+  const paired = { ...local, key: `@server-1:${A}`, device: 'server-1' }
+  for (const [card, fallback] of [
+    [local, ['w1:p1', A.slice(0, 8)]],
+    [paired, ['w1:p1', A.slice(0, 8), '@server-1:w1:p1', `@server-1:${A.slice(0, 8)}`]],
+  ] as const) {
+    const targets = targetsOf([card])
+    const send = (to: string) =>
+      planSend({
+        targets,
+        to,
+        message: 'hi',
+        from: { key: 'sender', name: 'Sender', device: null },
+        own: 'laptop',
+        now: 0,
+      })
+    for (const word of fallback) {
+      expect(resolveTarget(targets, word, 'laptop')).toMatchObject({ target: { key: card.key } })
+      expect(send(word)).toMatchObject({ error: expect.stringContaining('no session') })
+    }
+    for (const word of ['Demo', card.key, A, `Demo [${A.slice(0, 8)}]`])
+      expect(send(word)).toMatchObject({ entry: { key: card.key } })
+  }
 })

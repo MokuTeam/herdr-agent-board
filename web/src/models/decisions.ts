@@ -54,7 +54,8 @@ export const isDecisionRecord = (v: unknown): v is DecisionRecord =>
 /** Who closed it, in words. */
 export function closedBy(r: Pick<DecisionRecord, 'answeredBy' | 'via'>, t: Translator): string {
   if (r.answeredBy === 'default') return t('dec.byDefault')
-  if (r.answeredBy === 'owner') return t(r.via === 'button' ? 'dec.byButton' : 'dec.byOwner')
+  if (r.answeredBy === 'owner')
+    return t(r.via === 'button' ? 'dec.byButton' : r.via === 'service' ? 'dec.byService' : 'dec.byOwner')
   return t('dec.withdrawn')
 }
 

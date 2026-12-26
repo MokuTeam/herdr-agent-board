@@ -17,19 +17,15 @@
 //
 // The cost is bounded three ways: a cap on the grains (MAX_GRAINS), one tick a frame while many
 // are on the move (BUSY_GRAINS), and a share of tiles drawn a frame (TILES_PER_FRAME). No DOM here.
+import { MAX_DT, MAX_FLAKES, seededRand, targetFlakeCount, VIEW_DPR } from './season-pace.ts'
 
-export const SNOW_KEY = 'board.snow'
-export const IDLE_TIMEOUT_MS = 3 * 60 * 1000
-export const MAX_FLAKES = 72
+export const FLAKE_VARIANTS = 7
 export const LAND_DEPTH_MIN = 0.35
 export const BOTTOM_FADE_PX = 90
-export const FADE_IN_SEC = 0.85
-export const FADE_OUT_SEC = 0.75
-export const MAX_DT = 0.05
 
 /** One grain cell, CSS px. */
 export const CELL = 2
-/** Drawn pixels along a cell's side: the layer has one pixel per CSS px, whatever the screen's density. */
+/** Drawn pixels along a cell's side: 2 canvas px per 2 CSS px cell. */
 export const SCALE = 2
 /** Cells along a side of a drawn tile (a power of two): what changed is redrawn tile by tile. */
 const TILE_SHIFT = 4
@@ -191,6 +187,9 @@ export interface Flake {
   phase: number
   opacity: number
   seed: number
+  variant: number
+  angle: number
+  spin: number
 }
 
 /** The solid top edge of a card (or the page's bottom), and the shape its heap may grow to. */
@@ -233,6 +232,10 @@ export interface SnowWorld {
   fade: number
   flakes: Flake[]
   maxFlakes: number
+  /** A flake budget of zero still allows fine snow. A dry forecast stops both. */
+  snowing: boolean
+  crosswind?: number | undefined
+  snowDepthCm?: number
   staticSize?: { width: number; height: number } | undefined
   /** Content px = viewport px + view. */
   viewX: number
@@ -295,107 +298,13 @@ export interface SnowWorld {
   sprayLife: Float32Array
 }
 
-export interface SnowPauseState {
-  enabled: boolean
-  hidden: boolean
-  idleMs: number
-  idleLimitMs?: number | undefined
-  reducedMotion: boolean
-}
-
-/** True during winter months: December (11), January (0), February (1). */
-export function isWinterMonth(date: Date = new Date()): boolean {
-  const month = date.getMonth()
-  return month === 11 || month === 0 || month === 1
-}
-
-/**
- * Default snow state: on in winter months when reduced motion is off, off otherwise.
- * An explicit persisted choice ('1' or '0') always overrides the seasonal default.
- */
-export function resolveSnowEnabled(
-  raw: string | null,
-  opts?: { now?: Date | undefined; reducedMotion?: boolean | undefined },
-): boolean {
-  if (raw === '1') return true
-  if (raw === '0') return false
-  return isWinterMonth(opts?.now) && !(opts?.reducedMotion ?? false)
-}
-
-/**
- * The screen's frames further apart than SLOW_FRAME_MS on average (22 a second) for SLOW_AFTER
- * of them running: the computer cannot keep the snow falling beside the board (a
- * window drawn without a graphics card, say). The snow then rests where it lies for SLOW_REST_MS.
- */
-export const SLOW_FRAME_MS = 45
-export const SLOW_AFTER = 90
-export const SLOW_REST_MS = 5 * 60_000
-
-export interface SnowPace {
-  /** The running average of the gaps between frames, ms. */
-  avg: number
-  /** How many gaps it has seen since it began anew. */
-  n: number
-}
-
-/**
- * One more gap between two frames. True when the snow has been too slow for too long; the
- * count then begins anew. A gap of over a second is a tab put aside or a computer asleep, not a
- * frame rate, and one long gap counts as a tenth of a second at most.
- */
-export function tooSlow(pace: SnowPace, gapMs: number, frameMs = SLOW_FRAME_MS, after = SLOW_AFTER): boolean {
-  if (gapMs > 1000) return false
-  const gap = Math.min(gapMs, 100)
-  pace.avg = pace.n === 0 ? gap : pace.avg + (gap - pace.avg) * 0.05
-  if (++pace.n <= after || pace.avg <= frameMs) return false
-  pace.n = 0
-  return true
-}
-
-/**
- * The light winter (#1206): what a phone and a computer that cannot keep up get instead of the full
- * one. The ice stands as its age says, with no growth to watch, no drips, seams or frost bands
- * (models/icicles.ts `plain`), fewer flakes fall, and the canvases hold fewer pixels. Under
- * SNOW_FULL_KEY '1' asks for the full winter anyway and '0' for the light one anywhere.
- */
-export const SNOW_FULL_KEY = 'board.snowFull'
-/** A phone: a finger for a pointer and a small screen, whichever way it is held. A tablet lying on its side is no phone. */
-export const PHONE_QUERY = '(pointer: coarse) and (max-width: 760px), (pointer: coarse) and (max-height: 500px)'
-/**
- * Frames further apart than LIGHT_FRAME_MS on average (25 a second) for LIGHT_AFTER of them running
- * (three seconds and more, tooSlow): the full winter is too much here, and the light one takes over
- * until the snow is turned off or the page is loaded again. It comes before the rest of SLOW_AFTER,
- * which the light winter may still need.
- */
-export const LIGHT_FRAME_MS = 40
-export const LIGHT_AFTER = 75
-/** The most flakes the light winter keeps in the air. */
-export const LIGHT_MAX_FLAKES = 32
-
-/** Whether the winter is the light one: the owner's choice, else on a phone and after frames that stayed slow. */
-export function resolveSnowLight(
-  raw: string | null,
-  opts?: { phone?: boolean | undefined; slow?: boolean | undefined },
-): boolean {
-  if (raw === '1') return false
-  if (raw === '0') return true
-  return (opts?.phone ?? false) || (opts?.slow ?? false)
-}
-
-/** The most canvas pixels to a CSS pixel: the flakes over the window (full, light), and the light winter's ice. */
-export const VIEW_DPR = 2
-export const VIEW_LIGHT_DPR = 1
+/** The most canvas pixels to a CSS pixel of the light winter's ice. */
 export const ICE_LIGHT_DPR = 1.5
 /** The most pixels the ice layer, which is as long as the page, may hold: full and light. */
-export const ICE_MAX_PIXELS = 8_000_000
-export const ICE_LIGHT_MAX_PIXELS = 3_000_000
+export const ICE_MAX_PIXELS = 2_200_000
+export const ICE_LIGHT_MAX_PIXELS = 1_200_000
 /** The scales the ice layer steps down by when it would hold more: in steps, as each one draws every sprite anew. */
 const ICE_SCALES: readonly number[] = [1.5, 1.25, 1, 0.75, 0.5, 0.35, 0.25]
-
-/** The scale the flakes' canvas over the window is drawn at on a screen of `deviceDpr`. */
-export function viewScale(deviceDpr: number, light: boolean): number {
-  return Math.min(deviceDpr > 0 ? deviceDpr : 1, light ? VIEW_LIGHT_DPR : VIEW_DPR)
-}
 
 /**
  * The scale the ice layer of `layerW` x `layerH` CSS px is drawn at, so that its canvas keeps within
@@ -411,33 +320,8 @@ export function iceLayerScale(layerW: number, layerH: number, deviceDpr: number,
   for (const scale of ICE_SCALES) {
     if (scale < top && (light || scale <= 1) && area * scale * scale <= most) return scale
   }
-  // A page beyond the last step: whatever fits.
-  return Math.sqrt(most / area)
-}
-
-/** Whether the rAF animation loop should stay active right now. */
-export function shouldAnimateSnow(state: SnowPauseState): boolean {
-  return state.enabled && !state.hidden && !state.reducedMotion && state.idleMs < (state.idleLimitMs ?? IDLE_TIMEOUT_MS)
-}
-
-/** Smoothly advances linear fade progress toward `target` (0..1). */
-export function stepFade(
-  current: number,
-  target: number,
-  dt: number,
-  fadeInSec: number = FADE_IN_SEC,
-  fadeOutSec: number = FADE_OUT_SEC,
-): number {
-  if (dt <= 0) return current
-  if (current < target) return Math.min(target, current + dt / Math.max(0.01, fadeInSec))
-  if (current > target) return Math.max(target, current - dt / Math.max(0.01, fadeOutSec))
-  return current
-}
-
-/** Smoothstep easing for fade-in and fade-out opacity. */
-export function smoothFade(t: number): number {
-  const c = Math.max(0, Math.min(1, t))
-  return c * c * (3 - 2 * c)
+  // A page beyond the last step: whatever fits without float-rounding above `most`.
+  return Math.floor(Math.sqrt(most / area) * 1e6) / 1e6
 }
 
 /** Previous board column when a card transitions into a new column, else undefined. */
@@ -446,16 +330,6 @@ export function frostTransitionFrom(prevCol: CardCol | undefined, nextCol: CardC
 }
 
 // ------------------------------------------------------------------ flakes
-
-/** Area-scaled flake count (~40-70 on desktop screens, capped at MAX_FLAKES). */
-export function targetFlakeCount(
-  viewportWidth: number,
-  viewportHeight: number = 900,
-  cap: number = MAX_FLAKES,
-): number {
-  if (viewportWidth <= 0 || viewportHeight <= 0 || cap <= 0) return 0
-  return Math.min(cap, Math.max(16, Math.round((viewportWidth * viewportHeight) / 24_000)))
-}
 
 export function spawnFlake(
   width: number,
@@ -499,7 +373,12 @@ export function spawnFlake(
   const x = rand() * Math.max(1, width)
   const y = opts?.fromTop === false ? rand() * Math.max(1, height) : -radius * 2 - rand() * 24
   const seed = (rand() * 0x100000000) >>> 0
-  return { x, y, radius, depth, layer, vy, vx: 0, driftAmp, driftFreq, phase, opacity, seed }
+  const variant = mix(seed, 1) % FLAKE_VARIANTS
+  const angle = unit(mix(seed, 2)) * Math.PI * 2
+  const spinSign = (mix(seed, 3) & 1) === 0 ? 1 : -1
+  const spinRate = layer === 2 ? 0.22 + unit(mix(seed, 4)) * 0.42 : 0.28 + unit(mix(seed, 4)) * 0.52
+  const spin = layer === 0 ? 0 : spinSign * spinRate
+  return { x, y, radius, depth, layer, vy, vx: 0, driftAmp, driftFreq, phase, opacity, seed, variant, angle, spin }
 }
 
 /** A flake's opacity: it fades in under the top edge and, unless the floor is in view, out above the bottom. */
@@ -545,6 +424,7 @@ export function createSnowWorld(
     fade: 0,
     flakes,
     maxFlakes,
+    snowing: true,
     viewX: 0,
     viewY: 0,
     cardX: 0,
@@ -722,6 +602,7 @@ export function resizeGrid(w: SnowWorld, widthPx: number, heightPx: number): 'sa
   if (!floored) {
     if (floor) dropLedge(w, floor, true)
     w.floor = null
+    delete w.snowDepthCm
   } else if (!floor?.solid) {
     w.floor = makeLedge(FLOOR_ID, 'floor', false, 0, cols, rows - 1, (rows - 1) * CELL)
     updateFloorCap(w)
@@ -775,12 +656,12 @@ function markRect(w: SnowWorld, x0: number, y0: number, x1: number, y1: number, 
  * Every tile that holds snow or touches one that does (a heap's soft edge and its shadow reach
  * into the next tile): for a layer drawn from nothing.
  */
-export function markAllDirty(w: SnowWorld): void {
+export function markAllDirty(w: SnowWorld, start = 0, end = w.tilesY): void {
   const { tilesX, tilesY, tileGrains } = w
-  for (let ty = 0; ty < tilesY; ty++) {
+  for (let ty = Math.max(0, start - 1); ty < Math.min(tilesY, end + 1); ty++) {
     for (let tx = 0; tx < tilesX; tx++) {
       if (!tileGrains[ty * tilesX + tx]) continue
-      for (let y = Math.max(0, ty - 1); y <= Math.min(tilesY - 1, ty + 1); y++) {
+      for (let y = Math.max(start, ty - 1); y <= Math.min(end - 1, ty + 1); y++) {
         for (let x = Math.max(0, tx - 1); x <= Math.min(tilesX - 1, tx + 1); x++) markTile(w, y * tilesX + x)
       }
     }
@@ -1247,6 +1128,8 @@ function stampLedge(w: SnowWorld, l: Ledge): void {
 
 interface Box {
   height: number
+  /** Rows actually holding grains above the ledge, excluding the empty lift margin. */
+  depth: number
   kind: Uint8Array
   shade: Uint8Array
 }
@@ -1257,12 +1140,12 @@ const boxTop = (l: Ledge): number => Math.max(0, l.row - l.capMax - BOX_HEADROOM
  * Takes a ledge at rest and the heap that stands on it out of the grid: every column of the ledge,
  * whatever its cell holds by now. What falls past stays where it is.
  */
-function liftBox(w: SnowWorld, l: Ledge): Box {
+function liftBox(w: SnowWorld, l: Ledge, urgent = false): Box {
   const { kind, shade, cols } = w
   const top = boxTop(l)
   const width = l.x1 - l.x0
   const height = l.row - top + 1
-  const box: Box = { height, kind: new Uint8Array(width * height), shade: new Uint8Array(width * height) }
+  const box: Box = { height, depth: 0, kind: new Uint8Array(width * height), shade: new Uint8Array(width * height) }
   if (!l.solid) return box
   for (let x = l.x0; x < l.x1; x++) {
     const base = l.row * cols + x
@@ -1277,11 +1160,13 @@ function liftBox(w: SnowWorld, l: Ledge): Box {
       box.shade[b] = shade[i] as number
       takeSnow(w, i, x, y)
     }
+    box.depth = Math.max(box.depth, l.row - y - 1)
     // What stood higher than the box comes down after it.
     if (y >= 0) queue(w, y * cols + x)
   }
   if (l !== w.floor && w.floorRow > 0 && l.row < w.floorRow && l.row >= w.floorTop) syncFloorCols(w, l.x0, l.x1)
-  markRect(w, l.x0, top, l.x1, l.row, true)
+  // Empty working cards often move together. No pixels travelled with them (#1072).
+  if (box.depth) markRect(w, l.x0, l.row - box.depth, l.x1, l.row, urgent)
   return box
 }
 
@@ -1289,12 +1174,13 @@ function liftBox(w: SnowWorld, l: Ledge): Box {
  * Puts a lifted heap into the grid over `l.row`, in the cells that are free: nothing that lies
  * there is lost to it. `loose`: the card is gone, the heap is let go as it is.
  */
-function placeBox(w: SnowWorld, l: Ledge, box: Box, loose: boolean): void {
+function placeBox(w: SnowWorld, l: Ledge, box: Box, loose: boolean, urgent = false): void {
+  if (!box.depth) return
   const { kind, cols } = w
   const width = l.x1 - l.x0
   const top = l.row - box.height + 1
   // From the bottom up, so each grain knows whether it stands on something.
-  for (let by = box.height - 2; by >= 0; by--) {
+  for (let by = box.height - 2; by >= box.height - 1 - box.depth; by--) {
     const y = top + by
     if (y < 0 || y >= w.capRows) continue
     for (let x = l.x0; x < l.x1; x++) {
@@ -1307,13 +1193,13 @@ function placeBox(w: SnowWorld, l: Ledge, box: Box, loose: boolean): void {
       if (loose || i + cols >= kind.length || kind[i + cols] === EMPTY) queue(w, i)
     }
   }
-  markRect(w, l.x0, Math.max(0, top), l.x1, l.row, true)
+  markRect(w, l.x0, Math.max(0, l.row - box.depth), l.x1, l.row, urgent)
 }
 
 /** A ledge at rest starts its flight: its heap goes into its box, its cells out of the grid. */
-function pickUp(w: SnowWorld, l: Ledge): void {
+function pickUp(w: SnowWorld, l: Ledge, urgent = false): void {
   if (!l.solid) return
-  l.box = liftBox(w, l)
+  l.box = liftBox(w, l, urgent)
   l.solid = false
   if (l === w.floor) {
     w.floorRow = -1
@@ -1323,23 +1209,23 @@ function pickUp(w: SnowWorld, l: Ledge): void {
 }
 
 /** The flight is over: the ledge is solid where its card rests, and its heap stands on it again. */
-function land(w: SnowWorld, l: Ledge): void {
+function land(w: SnowWorld, l: Ledge, urgent = false): void {
   const box = l.box
   l.box = null
   l.rideFrom = 0
   l.row = rowOf(w, l.top)
   stampLedge(w, l)
-  if (box) placeBox(w, l, box, false)
+  if (box) placeBox(w, l, box, false, urgent)
 }
 
 /** The picture of a heap in flight, at `l.row`: in free cells only, so it hides nothing and breaks nothing. */
 function showBox(w: SnowWorld, l: Ledge): void {
   const box = l.box
-  if (!box || l.shown >= 0) return
+  if (!box?.depth || l.shown >= 0) return
   const { kind, cols } = w
   const width = l.x1 - l.x0
   const top = l.row - box.height + 1
-  for (let by = 0; by < box.height; by++) {
+  for (let by = box.height - 1 - box.depth; by < box.height; by++) {
     const y = top + by
     if (y < 0 || y >= w.capRows) continue
     // The last row is the ledge's: snow lies over the card's edge where a grain stands on it.
@@ -1355,7 +1241,7 @@ function showBox(w: SnowWorld, l: Ledge): void {
     }
   }
   l.shown = l.row
-  markRect(w, l.x0, Math.max(0, top), l.x1, l.row, true)
+  markRect(w, l.x0, Math.max(0, l.row - box.depth), l.x1, l.row, true)
 }
 
 /** Takes the picture of a heap in flight off the grid. A grain that came to rest on it falls on. */
@@ -1363,7 +1249,7 @@ function hideBox(w: SnowWorld, l: Ledge): void {
   const box = l.box
   if (!box || l.shown < 0) return
   const { kind, cols } = w
-  const top = l.shown - box.height + 1
+  const top = l.shown - box.depth
   for (let y = Math.max(0, top); y <= l.shown && y < w.capRows; y++) {
     for (let x = l.x0; x < l.x1; x++) {
       const i = y * cols + x
@@ -1595,6 +1481,26 @@ function seedLedge(w: SnowWorld, l: Ledge, fill: number): void {
   markRect(w, l.x0, Math.max(0, l.row - l.capMax - 1), l.x1, l.row)
 }
 
+/** Already fallen snow (#1260). Reconcile only a changed observation, never a layout pass
+ * or the same forecast after the user cleared the floor. Keep the card heaps and their edits. */
+export function setSnowWeather(w: SnowWorld, snowing: boolean, depthCm?: number): void {
+  w.snowing = snowing
+  if (!snowing) w.flakes.length = 0
+  const floor = w.floor
+  if (!floor?.solid || w.floorClearing || depthCm === undefined || depthCm === w.snowDepthCm) return
+  w.snowDepthCm = depthCm
+  // The first flakes can be falling before the model records any settled depth.
+  if (snowing && !depthCm) return
+  liftBox(w, floor)
+  // Fit a deep snowpack to the existing drift profile and its per-card clearance.
+  // At 60 cm and above use the tallest safe shape on the board.
+  w.floorAge = FLOOR_GROW_SEC * Math.min(1, depthCm / 60)
+  w.floorPeak = floorCapPeak(w.floorAge)
+  updateFloorCap(w)
+  stampLedge(w, floor)
+  if (depthCm > 0) seedLedge(w, floor, 0.94)
+}
+
 interface Want {
   id: string
   col: CardCol
@@ -1704,14 +1610,14 @@ export function syncCards(w: SnowWorld, rects: readonly CardRect[], opts?: { see
       l.row = rowOf(w, want.top)
       continue
     }
-    if (l.solid && (lift !== 0 || rowOf(w, want.top) !== l.row)) pickUp(w, l)
+    if (l.solid && (lift !== 0 || rowOf(w, want.top) !== l.row)) pickUp(w, l, lift !== 0)
     if (!l.box) continue
     l.rideFrom = lift
     l.rideT = 0
     if (lift === 0) landing.push(l)
     else l.row = rowOf(w, want.top + lift)
   }
-  for (const l of landing) land(w, l)
+  for (const l of landing) land(w, l, false)
 
   const fresh: Want[] = []
   for (const want of wanted.values()) if (!w.ledges.has(want.id)) fresh.push(want)
@@ -1726,7 +1632,7 @@ export function syncCards(w: SnowWorld, rects: readonly CardRect[], opts?: { see
       stampLedge(w, l)
       seedLedge(w, l, fillFor(l, was))
       if (Math.abs(want.lift) > 0.75) {
-        pickUp(w, l)
+        pickUp(w, l, true)
         l.rideFrom = want.lift
         l.row = rowOf(w, want.top + want.lift)
       }
@@ -1790,6 +1696,12 @@ export function syncCards(w: SnowWorld, rects: readonly CardRect[], opts?: { see
   indexLedges(w)
 }
 
+const riderDirty = new Uint8Array(64)
+
+function ridersOverlapX(a: Ledge, b: Ledge): boolean {
+  return a.x0 < b.x1 && b.x0 < a.x1
+}
+
 function stepLedges(w: SnowWorld, dt: number): void {
   if (w.arriving.length) {
     let kept = 0
@@ -1824,15 +1736,52 @@ function stepLedges(w: SnowWorld, dt: number): void {
   }
   w.riders.length = kept
   if (!changed) return
-  // All the pictures off, then every heap where it is now: one in flight as a picture, one that landed for good.
+  const n = w.riders.length
+  const dirty = n <= riderDirty.length ? riderDirty : new Uint8Array(n)
+  dirty.fill(0, 0, n)
+  for (let j = 0; j < n; j++) {
+    const l = w.riders[j] as Ledge
+    if ((next[j] as number) !== l.row) dirty[j] = 1
+  }
+  // Propagate to any stationary rider whose carried box overlaps a moving or landing rider.
+  let expanded = true
+  while (expanded) {
+    expanded = false
+    for (let j = 0; j < n; j++) {
+      if (dirty[j]) continue
+      const b = w.riders[j] as Ledge
+      const bd = b.box?.depth ?? 0
+      const bTop = b.row - bd
+      const bBot = b.row
+      for (let k = 0; k < n; k++) {
+        if (!dirty[k]) continue
+        const a = w.riders[k] as Ledge
+        if (!ridersOverlapX(a, b)) continue
+        const ad = a.box?.depth ?? 0
+        const oldTop = (a.shown >= 0 ? a.shown : a.row) - ad
+        const oldBot = a.shown >= 0 ? a.shown : a.row
+        const toA = next[k] as number
+        const newBot = toA < 0 ? rowOf(w, a.top) : toA
+        const newTop = newBot - ad
+        if ((bTop <= oldBot && bBot >= oldTop) || (bTop <= newBot && bBot >= newTop)) {
+          dirty[j] = 1
+          expanded = true
+          break
+        }
+      }
+    }
+  }
+  // Only hide and repaint riders that moved, landed, or overlap one that did.
   let landed = false
-  for (const l of w.riders) hideBox(w, l)
+  for (let j = 0; j < n; j++) {
+    if (dirty[j]) hideBox(w, w.riders[j] as Ledge)
+  }
   kept = 0
-  for (let j = 0; j < next.length && j < w.riders.length; j++) {
+  for (let j = 0; j < n; j++) {
     const l = w.riders[j] as Ledge
     const to = next[j] as number
     if (to < 0) {
-      land(w, l)
+      land(w, l, true)
       landed = true
     } else {
       l.row = to
@@ -1852,7 +1801,7 @@ function settle(w: SnowWorld, rand: () => number): void {
   for (const l of w.ledges.values()) {
     if (!l.solid) continue
     settleLedge(w, l, rand, false)
-    if (l.col !== 'work' && cardDustRoom) dust(w, l, rand)
+    if (w.snowing && l.col !== 'work' && cardDustRoom) dust(w, l, rand)
   }
   // Near the cap the floor gives way first: its grains are the ones nobody is looking at.
   const floorPressed =
@@ -1861,7 +1810,14 @@ function settle(w: SnowWorld, rand: () => number): void {
       : w.grains > w.maxGrains * 0.9
   if (w.floor?.solid) {
     settleLedge(w, w.floor, rand, floorPressed)
-    if (!w.floorClearing && !floorPressed && w.width > 0 && w.height > 0 && w.tick % FLOOR_DUST_TICKS === 0) {
+    if (
+      w.snowing &&
+      !w.floorClearing &&
+      !floorPressed &&
+      w.width > 0 &&
+      w.height > 0 &&
+      w.tick % FLOOR_DUST_TICKS === 0
+    ) {
       dustFloor(w, w.floor, rand)
     }
   }
@@ -1974,7 +1930,7 @@ function dust(w: SnowWorld, l: Ledge, rand: () => number): void {
 
 function stepFlakes(w: SnowWorld, dt: number, rand: () => number): void {
   if (w.width <= 0 || w.height <= 0) return
-  const wind = Math.sin(w.time * 0.11) * 5.5 + Math.sin(w.time * 0.043) * 3
+  const wind = Math.sin(w.time * 0.11) * 5.5 + Math.sin(w.time * 0.043) * 3 + (w.crosswind ?? 0) * 46
   const target = targetFlakeCount(w.width, w.height, w.maxFlakes)
   if (w.flakes.length > w.maxFlakes) w.flakes.length = w.maxFlakes
   let spawns = Math.min(2, Math.max(0, target - w.flakes.length))
@@ -1983,13 +1939,14 @@ function stepFlakes(w: SnowWorld, dt: number, rand: () => number): void {
   }
 
   const { kind, cols } = w
-  const kept: Flake[] = []
+  let kept = 0
   for (let n = 0; n < w.flakes.length; n++) {
     const f = w.flakes[n]
     if (!f) continue
     const sway = Math.sin(w.time * f.driftFreq + f.phase) * f.driftAmp
     f.x += (wind * (0.35 + f.depth * 0.65) + sway + f.vx) * dt
     f.y += f.vy * dt
+    if (f.layer > 0) f.angle += (f.spin + sway * 0.015) * dt
     if (f.x < -12) f.x = w.width + 12
     else if (f.x > w.width + 12) f.x = -12
 
@@ -2021,11 +1978,11 @@ function stepFlakes(w: SnowWorld, dt: number, rand: () => number): void {
     }
 
     if (landed || f.y > w.height + 10) {
-      if (kept.length + (w.flakes.length - n - 1) < target)
-        kept.push(spawnFlake(w.width, w.height, { fromTop: true, rand }))
-    } else kept.push(f)
+      if (kept + (w.flakes.length - n - 1) < target)
+        w.flakes[kept++] = spawnFlake(w.width, w.height, { fromTop: true, rand })
+    } else w.flakes[kept++] = f
   }
-  w.flakes = kept
+  w.flakes.length = kept
 }
 
 /** One frame: the flakes by `dt`, the grid by as many of its ticks as fit. */
@@ -2034,9 +1991,9 @@ export function stepSnow(w: SnowWorld, dtSeconds: number, rand: () => number = M
   if (dt === 0) return
   w.time += dt
   if (w.sprayCount > 0) stepSpray(w, dt)
-  stepFlakes(w, dt, rand)
+  if (w.snowing) stepFlakes(w, dt, rand)
   if (w.cols === 0) return
-  if (w.floor?.solid && !w.still && !w.floorClearing) {
+  if (w.snowing && w.floor?.solid && !w.still && !w.floorClearing) {
     w.floorAge += dt
     const nextPeak = floorCapPeak(w.floorAge)
     if (nextPeak !== w.floorPeak) {
@@ -2165,7 +2122,6 @@ const MOTE_ALPHA = 0.74
 const body = new Float32Array(BODY_W * FIELD_H)
 const air = new Float32Array(BODY_W * FIELD_H)
 const airShade = new Uint8Array(BODY_W * FIELD_H)
-const rowHasHeap = new Uint8Array(FIELD_H)
 const heap = new Float32Array(FIELD_W * FIELD_H)
 /** The motes in reach of one cell: where each is (canvas px from the cell's corner) and its radius. */
 const moteX = new Float32Array(9)
@@ -2180,9 +2136,8 @@ function fills(k: number, shade: number): number {
     : (size * (FADE_LAST + 1 - k)) / (FADE_LAST - GRAIN + 1)
 }
 
-/** Whether the grain at `i` has another to its left or right. */
-function beside(kind: Uint8Array, cols: number, i: number): boolean {
-  const x = i % cols
+/** Whether the grain at `i` (at column `x`) has another to its left or right. */
+function beside(kind: Uint8Array, cols: number, i: number, x: number): boolean {
   return (
     (x > 0 && ((kind[i - 1] as number) & KIND) >= GRAIN) || (x < cols - 1 && ((kind[i + 1] as number) & KIND) >= GRAIN)
   )
@@ -2195,13 +2150,6 @@ function between(field: Float32Array, at: number, side: number, row: number): nu
     0.1875 * ((field[at + side] as number) + (field[at + row] as number)) +
     0.0625 * (field[at + side + row] as number)
   )
-}
-
-function ramp(v: number, low: number, high: number): number {
-  if (v <= low) return 0
-  if (v >= high) return 1
-  const t = (v - low) / (high - low)
-  return t * t * (3 - 2 * t)
 }
 
 /**
@@ -2219,88 +2167,113 @@ export function paintTile(w: SnowWorld, tile: number, out: Uint8ClampedArray, da
   const tx = tile % tilesX
   const ty = (tile / tilesX) | 0
   let near = 0
-  for (let y = Math.max(0, ty - 1); y <= Math.min(w.tilesY - 1, ty + 1); y++) {
-    for (let x = Math.max(0, tx - 1); x <= Math.min(tilesX - 1, tx + 1); x++)
-      near += tileGrains[y * tilesX + x] as number
+  const yStart = Math.max(0, ty - 1)
+  const yEnd = Math.min(w.tilesY - 1, ty + 1)
+  const xStart = Math.max(0, tx - 1)
+  const xEnd = Math.min(tilesX - 1, tx + 1)
+  for (let y = yStart; y <= yEnd; y++) {
+    const rowBase = y * tilesX
+    for (let x = xStart; x <= xEnd; x++) near += tileGrains[rowBase + x] as number
   }
   if (near === 0) {
     out.fill(0)
     return false
   }
   const P = dark ? DARK : LIGHT
+  const crestR = P.crest[0]
+  const crestG = P.crest[1]
+  const crestB = P.crest[2]
+  const deepR = P.deep[0]
+  const deepG = P.deep[1]
+  const deepB = P.deep[2]
+  const baseR = P.base[0]
+  const baseG = P.base[1]
+  const baseB = P.base[2]
+  const looseR = P.loose[0]
+  const looseG = P.loose[1]
+  const looseB = P.loose[2]
+  const gritR = P.grit[0]
+  const gritG = P.grit[1]
+  const gritB = P.grit[2]
+  const shR = P.shadow[0]
+  const shG = P.shadow[1]
+  const shB = P.shadow[2]
+  const shadowAlpha = P.shadowAlpha
+  const rimAlpha = P.rimAlpha
   const x0 = tx * TILE
   const y0 = ty * TILE
 
   // Which cells are heap (a grain that lies on something, beside another) and which a grain on its own.
-  let anyHeap = false
-  let anyAir = false
+  // One bit per source row (FIELD_H = 21). A flurry around a single grain should not
+  // make us shade every row in its tile.
+  body.fill(0)
+  air.fill(0)
+  let heapRows = 0
+  let airRows = 0
+  const bxStart = Math.max(0, SMOOTH + 1 - x0)
+  const bxEnd = Math.min(BODY_W, cols + SMOOTH + 1 - x0)
   for (let fy = 0; fy < FIELD_H; fy++) {
     const y = y0 + fy - RIM_UP
-    let rowHeap = 0
-    for (let bx = 0; bx < BODY_W; bx++) {
+    if (y < 0 || y >= rows) continue
+    const bodyRow = fy * BODY_W
+    const rowOff = y * cols
+    for (let bx = bxStart; bx < bxEnd; bx++) {
       const x = x0 + bx - SMOOTH - 1
-      let inHeap = 0
-      let alone = 0
-      if (x >= 0 && x < cols && y >= 0 && y < rows) {
-        const i = y * cols + x
-        let k = (kind[i] as number) & KIND
-        let from = i
-        // A ledge under snow is the heap's base, over the card's edge.
-        if (k === LEDGE && y > 0 && ((kind[i - cols] as number) & KIND) >= GRAIN) {
-          from = i - cols
-          k = (kind[from] as number) & KIND
-        }
-        if (k >= GRAIN) {
-          // In a heap: it lies on the ledge, beside another grain, or on one that does. A grain in a
-          // falling thread is on its own, and so is one a card let go.
-          const under = from + cols
-          const lies = under >= kind.length || kind[under] !== EMPTY
-          const settled =
-            k === CARRIED ||
-            (lies &&
-              k !== DRIFTER &&
-              (under >= kind.length ||
-                kind[under] === LEDGE ||
-                beside(kind, cols, from) ||
-                (((kind[under] as number) & KIND) >= GRAIN && beside(kind, cols, under))))
-          const o = fills(k, shade[from] as number)
-          if (settled) inHeap = o
-          else if (from === i) {
-            alone = o
-            airShade[fy * BODY_W + bx] = shade[i] as number
-          }
-        }
+      const i = rowOff + x
+      const raw = kind[i] as number
+      if (raw === EMPTY) continue
+      let k = raw & KIND
+      let from = i
+      // A ledge under snow is the heap's base, over the card's edge.
+      if (k === LEDGE && y > 0 && ((kind[i - cols] as number) & KIND) >= GRAIN) {
+        from = i - cols
+        k = (kind[from] as number) & KIND
       }
-      body[fy * BODY_W + bx] = inHeap
-      air[fy * BODY_W + bx] = alone
-      if (inHeap > 0) {
-        anyHeap = true
-        rowHeap = 1
+      if (k < GRAIN) continue
+      // In a heap: it lies on the ledge, beside another grain, or on one that does. A grain in a
+      // falling thread is on its own, and so is one a card let go.
+      const under = from + cols
+      const lies = under >= kind.length || kind[under] !== EMPTY
+      const settled =
+        k === CARRIED ||
+        (lies &&
+          k !== DRIFTER &&
+          (under >= kind.length ||
+            kind[under] === LEDGE ||
+            beside(kind, cols, from, x) ||
+            (((kind[under] as number) & KIND) >= GRAIN && beside(kind, cols, under, x))))
+      const o = fills(k, shade[from] as number)
+      if (settled) {
+        body[bodyRow + bx] = o
+        heapRows |= 1 << fy
+      } else if (from === i) {
+        air[bodyRow + bx] = o
+        airShade[bodyRow + bx] = shade[i] as number
+        airRows |= 1 << fy
       }
-      if (alone > 0) anyAir = true
     }
-    rowHasHeap[fy] = rowHeap
   }
   // A tile beside one with snow often has none in reach of its own: nothing to smooth or shade.
-  if (!anyHeap && !anyAir) {
+  if (!heapRows && !airRows) {
     out.fill(0)
     return false
   }
   // The heap's cells smoothed along the ledge.
   const norm = (SMOOTH + 1) * (SMOOTH + 1)
-  if (!anyHeap) heap.fill(0)
-  for (let fy = 0; anyHeap && fy < FIELD_H; fy++) {
-    if (!rowHasHeap[fy]) {
-      heap.fill(0, fy * FIELD_W, (fy + 1) * FIELD_W)
+  for (let fy = 0; heapRows && fy < FIELD_H; fy++) {
+    const fRow = fy * FIELD_W
+    if (!(heapRows & (1 << fy))) {
+      heap.fill(0, fRow, fRow + FIELD_W)
       continue
     }
+    const bRow = fy * BODY_W + SMOOTH
     for (let hx = 0; hx < FIELD_W; hx++) {
-      const centre = fy * BODY_W + hx + SMOOTH
+      const centre = bRow + hx
       let sum = (SMOOTH + 1) * (body[centre] as number)
       for (let d = 1; d <= SMOOTH; d++) {
         sum += (SMOOTH + 1 - d) * ((body[centre - d] as number) + (body[centre + d] as number))
       }
-      heap[fy * FIELD_W + hx] = sum / norm
+      heap[fRow + hx] = sum / norm
     }
   }
 
@@ -2308,11 +2281,19 @@ export function paintTile(w: SnowWorld, tile: number, out: Uint8ClampedArray, da
   out.fill(0)
   let wrote = false
   for (let cy = 0; cy < TILE; cy++) {
+    // A surface samples three rows above and one below; air motes reach their 8 neighbours.
+    const anyHeap = (heapRows >> (cy + RIM_UP - 3)) & 31
+    const anyAir = (airRows >> (cy + RIM_UP - 1)) & 7
+    if (!anyHeap && !anyAir) continue
     const y = y0 + cy
+    const yValid = heapRows !== 0 && y < rows
+    const rowOff = y * cols
+    const fieldRow = (cy + RIM_UP) * FIELD_W
+    const bodyCenterRow = (cy + RIM_UP) * BODY_W + SMOOTH + 1
+    const outRow = cy * SCALE * line
     for (let cx = 0; cx < TILE; cx++) {
       const x = x0 + cx
-      const at = (cy + RIM_UP) * FIELD_W + cx + 1
-      // Most cells of a tile have no snow anywhere near them: nothing to work out.
+      const at = fieldRow + cx + 1
       let any = 0
       if (anyHeap) {
         for (let r = at - 3 * FIELD_W; r <= at + FIELD_W; r += FIELD_W) {
@@ -2322,10 +2303,11 @@ export function paintTile(w: SnowWorld, tile: number, out: Uint8ClampedArray, da
       // The motes that reach this cell: its own and those of the eight cells around it.
       let motes = 0
       if (anyAir) {
-        const c = (cy + RIM_UP) * BODY_W + cx + SMOOTH + 1
+        const c = bodyCenterRow + cx
         for (let dy = -1; dy <= 1; dy++) {
+          const dRow = c + dy * BODY_W
           for (let dx = -1; dx <= 1; dx++) {
-            const m = c + dy * BODY_W + dx
+            const m = dRow + dx
             const fill = air[m] as number
             if (fill === 0) continue
             const s = airShade[m] as number
@@ -2338,11 +2320,11 @@ export function paintTile(w: SnowWorld, tile: number, out: Uint8ClampedArray, da
         }
       }
       if (any === 0 && motes === 0) continue
-      const o = (cy * SCALE * TILE * SCALE + cx * SCALE) * 4
+      const o = outRow + cx * SCALE * 4
       let grit = 0
       let onEdge = false
-      if (anyHeap && x < cols && y < rows) {
-        const i = y * cols + x
+      if (yValid && x < cols) {
+        const i = rowOff + x
         const k = (kind[i] as number) & KIND
         if (k >= GRAIN) grit = (shade[i] as number) & 31
         else if (k === LEDGE && y > 0) {
@@ -2352,26 +2334,26 @@ export function paintTile(w: SnowWorld, tile: number, out: Uint8ClampedArray, da
       }
       for (let py = 0; py < SCALE; py++) {
         const row = py === 0 ? -FIELD_W : FIELD_W
+        const pyOff = o + py * line
         for (let px = 0; px < SCALE; px++) {
           const side = px === 0 ? -1 : 1
-          const p = o + py * line + px * 4
+          const p = pyOff + px * 4
           let alone = 0
           if (motes > 0) {
             let clear = 1
             for (let m = 0; m < motes; m++) {
               const mx = px + 0.5 - (moteX[m] as number)
               const my = py + 0.5 - (moteY[m] as number)
-              // A pixel's width of soft rim around each mote.
               const cover = (moteR[m] as number) + 0.5 - Math.sqrt(mx * mx + my * my)
               if (cover > 0) clear *= 1 - MOTE_ALPHA * Math.min(1, cover)
             }
             alone = Math.min(0.94, 1 - clear)
           }
-          if (!anyHeap) {
+          if (!heapRows) {
             if (alone > 0) {
-              out[p] = P.loose[0]
-              out[p + 1] = P.loose[1]
-              out[p + 2] = P.loose[2]
+              out[p] = looseR
+              out[p + 1] = looseG
+              out[p + 2] = looseB
               out[p + 3] = alone * 255
               if (out[p + 3]) wrote = true
             }
@@ -2380,29 +2362,45 @@ export function paintTile(w: SnowWorld, tile: number, out: Uint8ClampedArray, da
           const here = between(heap, at, side, row)
           const up1 = between(heap, at - FIELD_W, side, row)
           const up2 = between(heap, at - 2 * FIELD_W, side, row)
-          const inHeap = ramp(here, 0.36, 0.64)
+          let inHeap = 0
+          if (here >= 0.64) inHeap = 1
+          else if (here > 0.36) {
+            const t = (here - 0.36) / 0.28
+            inHeap = t * t * (3 - 2 * t)
+          }
           let alpha = alone
-          let r = P.loose[0]
-          let g = P.loose[1]
-          let b = P.loose[2]
+          let r = looseR
+          let g = looseG
+          let b = looseB
           if (inHeap >= alone) {
             // Deeper under the surface the snow is cooler, and coolest where it meets the card.
             const depth = Math.min(1, 0.6 * up1 + 0.4 * up2)
-            const to = onEdge ? P.base : P.deep
+            const toR = onEdge ? baseR : deepR
+            const toG = onEdge ? baseG : deepG
+            const toB = onEdge ? baseB : deepB
             alpha = inHeap
-            r = P.crest[0] + (to[0] - P.crest[0]) * depth - grit * P.grit[0]
-            g = P.crest[1] + (to[1] - P.crest[1]) * depth - grit * P.grit[1]
-            b = P.crest[2] + (to[2] - P.crest[2]) * depth - grit * P.grit[2]
+            r = crestR + (toR - crestR) * depth - grit * gritR
+            g = crestG + (toG - crestG) * depth - grit * gritG
+            b = crestB + (toB - crestB) * depth - grit * gritB
           }
           // The heap's shadow: its own shape, a cell lower and softer, and a breath of it right around the edge.
-          const cast =
-            alpha < 1
-              ? Math.max(
-                  P.shadowAlpha * ramp(0.55 * up1 + 0.25 * here + 0.2 * up2, 0.04, 0.9),
-                  P.rimAlpha * ramp(here, 0.03, 0.34),
-                ) *
-                (1 - alpha)
-              : 0
+          let cast = 0
+          if (alpha < 1) {
+            const sv = 0.55 * up1 + 0.25 * here + 0.2 * up2
+            let sr = 0
+            if (sv >= 0.9) sr = 1
+            else if (sv > 0.04) {
+              const t = (sv - 0.04) / 0.86
+              sr = t * t * (3 - 2 * t)
+            }
+            let rr = 0
+            if (here >= 0.34) rr = 1
+            else if (here > 0.03) {
+              const t = (here - 0.03) / 0.31
+              rr = t * t * (3 - 2 * t)
+            }
+            cast = Math.max(shadowAlpha * sr, rimAlpha * rr) * (1 - alpha)
+          }
           if (cast <= 0) {
             out[p] = r
             out[p + 1] = g
@@ -2412,9 +2410,9 @@ export function paintTile(w: SnowWorld, tile: number, out: Uint8ClampedArray, da
             continue
           }
           const both = alpha + cast
-          out[p] = (r * alpha + P.shadow[0] * cast) / both
-          out[p + 1] = (g * alpha + P.shadow[1] * cast) / both
-          out[p + 2] = (b * alpha + P.shadow[2] * cast) / both
+          out[p] = (r * alpha + shR * cast) / both
+          out[p + 1] = (g * alpha + shG * cast) / both
+          out[p + 2] = (b * alpha + shB * cast) / both
           out[p + 3] = both * 255
           if (out[p + 3]) wrote = true
         }
@@ -2425,14 +2423,6 @@ export function paintTile(w: SnowWorld, tile: number, out: Uint8ClampedArray, da
 }
 
 // ------------------------------------------------------------------ reduced motion
-
-function seededRand(seed: number): () => number {
-  let state = seed >>> 0 || 1
-  return () => {
-    state = (state * 1664525 + 1013904223) >>> 0
-    return state / 0x100000000
-  }
-}
 
 /**
  * The still picture for reduced motion: a few flakes that stay where they are (the same ones
@@ -2447,7 +2437,12 @@ export function seedStaticSnow(w: SnowWorld, rand?: () => number): void {
     w.staticSize = undefined
     return
   }
-  if (rand || w.flakes.length === 0 || w.staticSize?.width !== w.width || w.staticSize?.height !== w.height) {
+  if (
+    rand ||
+    w.flakes.length !== Math.min(w.maxFlakes, 32) ||
+    w.staticSize?.width !== w.width ||
+    w.staticSize?.height !== w.height
+  ) {
     const flakeRand = rand ?? seededRand(1053)
     w.flakes = []
     const count = Math.min(w.maxFlakes, 32)
@@ -2536,6 +2531,78 @@ export function floorSnowCount(w: SnowWorld): number {
     }
   }
   return count
+}
+
+/** How high the floor's snow stands in column `x`, cells; 0 with no floor. */
+export function floorHeight(w: SnowWorld, x: number): number {
+  return w.floor?.solid && x >= w.floor.x0 && x < w.floor.x1 ? heapHeight(w, w.floor, x) : 0
+}
+
+/** Takes up to `most` grains off the top of the floor's snow in column `x`, each one's shade handed to `take`. */
+export function takeFloorTop(w: SnowWorld, x: number, most: number, take: (shade: number) => void): number {
+  const height = floorHeight(w, x)
+  const count = Math.min(height, most)
+  if (count <= 0) return 0
+  const top = (w.floor as Ledge).row - height
+  for (let y = top; y < top + count; y++) {
+    const i = y * w.cols + x
+    take(w.shade[i] as number)
+    takeSnow(w, i, x, y)
+    wakeAround(w, i, x)
+  }
+  markRect(w, x, top, x, top + count, true)
+  return count
+}
+
+/**
+ * Snow let go in the air around (`px`, `py`), content px: `count` grains in free cells no further than
+ * `spread` px, which then fall and lie as any grain does. A snowball that burst (`through`) goes on
+ * down past part of the cards under it, as a heap a card let go. Returns how many found a place.
+ */
+export function scatterGrains(
+  w: SnowWorld,
+  px: number,
+  py: number,
+  count: number,
+  spread: number,
+  through = false,
+  rand: () => number = Math.random,
+): number {
+  let placed = 0
+  for (let tries = count * 4; placed < count && tries > 0; tries--) {
+    const angle = rand() * Math.PI * 2
+    const away = Math.sqrt(rand()) * spread
+    const x = Math.floor((px + Math.cos(angle) * away) / CELL)
+    const y = Math.floor((py + Math.sin(angle) * away) / CELL)
+    if (y >= w.rows - 1 || !placeGrain(w, x, y, (rand() * 256) | 0)) continue
+    if (through) w.kind[y * w.cols + x] = DRIFTER | QUEUED
+    placed++
+  }
+  return placed
+}
+
+/** A few flying specks at (`px`, `py`), thrown along (`vx`, `vy`) px/s: only a picture, no grain of the grid. */
+export function puffSnow(
+  w: SnowWorld,
+  px: number,
+  py: number,
+  vx: number,
+  vy: number,
+  count: number,
+  rand: () => number = Math.random,
+): void {
+  for (let n = 0; n < count && w.sprayCount < SPRAY_CAP; n++) {
+    const i = w.sprayCount++
+    const angle = rand() * Math.PI * 2
+    const speed = 30 + rand() * 130
+    w.sprayX[i] = px + (rand() - 0.5) * 6
+    w.sprayY[i] = py + (rand() - 0.5) * 6
+    w.sprayVx[i] = vx + Math.cos(angle) * speed
+    w.sprayVy[i] = vy + Math.sin(angle) * speed - 40
+    w.sprayR[i] = 1.2 + rand() * 1.7
+    w.sprayAge[i] = 0
+    w.sprayLife[i] = 0.3 + rand() * 0.4
+  }
 }
 
 export type ClearEasterEgg = 'none' | 'snowman' | 'wave' | 'beanie'
@@ -2745,4 +2812,26 @@ export function stepFloorFade(w: SnowWorld): boolean {
   if (w.fadingLen === 0) return false
   advanceFades(w)
   return w.fadingLen > 0
+}
+
+/** A tall board keeps the grid for the whole page, but only the pixels around the viewport.
+ * Small pages and narrow phones scroll as a single picture. The spare space lets a swipe cross
+ * several cards before another strip is needed. Heights and offsets are whole heap tiles.
+ */
+export function snowBandHeight(width: number, viewHeight: number): number {
+  // Cap heap raster memory (~1.4M px) while keeping generous scroll margin aligned to whole grid tiles.
+  const tileCss = TILE * CELL
+  const heapPx = SCALE / CELL
+  const budget = Math.min(MAX_ROWS * SCALE, 1_400_000 / Math.max(width * heapPx * heapPx, 1))
+  const pad = width < 640 ? 384 : 1024
+  return Math.ceil(Math.max(viewHeight + pad, Math.min(viewHeight * 2.2, budget)) / tileCss) * tileCss
+}
+
+export function snowBandTop(old: number, viewTop: number, viewH: number, bandH: number, layerH: number): number {
+  const tileCss = TILE * CELL
+  const last = Math.max(0, Math.ceil((layerH - bandH) / tileCss) * tileCss)
+  if (!last) return 0
+  if (old <= last && (old === 0 || viewTop >= old + 128) && (old === last || viewTop + viewH <= old + bandH - 128))
+    return old
+  return Math.max(0, Math.min(last, Math.floor((viewTop - (bandH - viewH) / 2) / tileCss) * tileCss))
 }

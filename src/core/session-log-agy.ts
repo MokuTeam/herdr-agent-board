@@ -9,10 +9,13 @@
 // compaction: its summary replaces every step before it). System messages reach the model as well,
 // wrapped as "<SYSTEM_MESSAGE>" text: the ones that carry work (a subagent's message, a background
 // task's notice) become notes, the harness's own (hook output, reminders, plan mode) are left out
-// and counted, as the target's harness gives its own. Error messages are left out and counted.
+// and counted, as the target's harness gives its own. An error message is a note when agy showed it its
+// model, else left out and counted; a call taken to the background gives the notice its model saw, and the
+// task's output, which it did not see there, is counted (#1174).
 import {
   type AgyCall,
   type AgyMedia,
+  type AgyMediaFile,
   type AgyStep,
   type AgyStepRow,
   decodeStep,
@@ -27,6 +30,7 @@ import {
   userInputStep,
   watermarkIdx,
 } from './agy-steps.ts'
+import { translator } from './i18n/translator.ts'
 import { imageSize } from './image-size.ts'
 import {
   blobName,
@@ -187,6 +191,25 @@ const iso = (ms: number): string => new Date(ms).toISOString()
 /** The furthest a Date reaches from 1970, in ms: a step's time beyond it is counted and the time before it kept. */
 const MAX_DATE_MS = 8.64e15
 
+/**
+ * Why an image agy keeps in a file is not carried (switch.image.*): the file is gone, of another size
+ * than the step says, no image, over a limit alone or with the others, not agy's own plain file, not
+ * readable, or not named at all.
+ */
+export type LostImageWhy = 'gone' | 'size' | 'notImage' | 'large' | 'total' | 'place' | 'unread' | 'noFile'
+
+/** Gives the image of a file a step names, its type by its own bytes, or why it cannot be carried (adapters/agy-images.ts). */
+export type ReadAgyImage = (file: AgyMediaFile) => { mime: string; bytes: Uint8Array } | LostImageWhy
+
+const en = translator('en')
+
+/** What stands in the conversation where an image was that is not carried. */
+const lostImage = (name: string, why: LostImageWhy): Part => ({
+  type: 'text',
+  text: `[Image not carried over: ${name}, ${en(`switch.image.${why}`)}]`,
+  lost: { name, why },
+})
+
 /** The statuses agy 1.5.24 leaves steps in at rest (done, 5, canceled, error, 8); 2 is running, any other is taken as not settled. */
 const SETTLED: ReadonlySet<number> = new Set([STEP_STATUS.DONE, 5, STEP_STATUS.CANCELED, STEP_STATUS.ERROR, 8])
 
@@ -199,9 +222,16 @@ const SETTLED: ReadonlySet<number> = new Set([STEP_STATUS.DONE, 5, STEP_STATUS.C
  * not read and is counted ('unsettled_step:<type>:<status>'); the steps after it are read, and `upTo`
  * names the last settled step, so a step that settles later is not taken for a rewind. The board moves
  * a session only while agy is idle with no background task running, so a step not settled then is
- * one agy died in.
+ * one agy died in. An image agy keeps in a file (#1475) comes from `image`, the newest first, so that
+ * what a limit leaves out is the oldest; one that cannot be carried is a text in its place that says so
+ * (Part.lost), never a refusal: its file will not come back, and the session could never move again.
  */
-export function importAgy(session: string, rows: readonly AgyStepRow[], since: string | null): ImportResult {
+export function importAgy(
+  session: string,
+  rows: readonly AgyStepRow[],
+  since: string | null,
+  image: ReadAgyImage = () => 'unread',
+): ImportResult {
   const ordered = [...rows].sort((a, b) => a.idx - b.idx)
   let start = 0
   if (since !== null) {
@@ -215,19 +245,22 @@ export function importAgy(session: string, rows: readonly AgyStepRow[], since: s
   const events: SessionEvent[] = []
   const blobs = new Map<string, Uint8Array>()
   const left: Record<string, number> = {}
-  /** Image parts of inline media, the bytes into blobs; media without a mime type or bytes is counted. */
-  const imageParts = (media: readonly AgyMedia[]): Part[] => {
-    const parts: Part[] = []
+  const imagePart = (mime: string, bytes: Uint8Array): Part => {
+    const blob = blobName(bytes)
+    blobs.set(blob, bytes)
+    return { type: 'image', mime, blob }
+  }
+  /** The images kept in files, each with its place in its event's parts: read once the steps are. */
+  const files: { parts: Part[]; at: number; file: AgyMediaFile }[] = []
+  /** Adds the images of a step to its parts; inline media without a mime type is counted. */
+  const addImages = (parts: Part[], media: readonly AgyMedia[]): void => {
     for (const m of media) {
-      if (!m.mime) leave(left, 'media_without_mime')
-      else if (!m.bytes.length) leave(left, 'media_without_bytes')
-      else {
-        const blob = blobName(m.bytes)
-        blobs.set(blob, m.bytes)
-        parts.push({ type: 'image', mime: m.mime, blob })
-      }
+      if (m.file) {
+        files.push({ parts, at: parts.length, file: m.file })
+        parts.push(lostImage(m.file.name, 'noFile'))
+      } else if (!m.mime) leave(left, 'media_without_mime')
+      else parts.push(imagePart(m.mime, m.bytes))
     }
-    return parts
   }
   let lastAt = 0
   let last: AgyStepRow | undefined
@@ -269,11 +302,7 @@ export function importAgy(session: string, rows: readonly AgyStepRow[], since: s
           break
         }
         const parts: Part[] = c.text ? [{ type: 'text', text: c.text }] : []
-        // shortcut: an image agy would hold by its path only (19.9.5, no bytes) is counted as
-        // media_without_bytes and not carried; agy 1.5.24 was never seen to write one (small, large and
-        // scaled images are all inline, and its own compact reclaims nothing from them); read the file
-        // 19.9.5 names if one ever appears.
-        parts.push(...imageParts(c.media))
+        addImages(parts, c.media)
         if (parts.length) events.push({ ...base, kind: 'user', parts })
         else leave(left, 'empty_user_input')
         break
@@ -307,11 +336,16 @@ export function importAgy(session: string, rows: readonly AgyStepRow[], since: s
           leave(left, 'tool_result_without_call')
           break
         }
+        if (c.notice !== undefined) {
+          if (c.output || c.error || c.media.length) leave(left, 'background_task_output')
+          events.push({ ...base, kind: 'tool_result', call: c.call.id, parts: [{ type: 'text', text: c.notice }] })
+          break
+        }
         const parts: Part[] = []
         // A failed call's error text is what the model was given when there is no output (all 43 such steps checked).
         const text = c.error && !c.output.includes(c.error) ? [c.output, c.error].filter(Boolean).join('\n') : c.output
         if (text) parts.push({ type: 'text', text })
-        parts.push(...imageParts(c.media))
+        addImages(parts, c.media)
         events.push({ ...base, kind: 'tool_result', call: c.call.id, parts, ...(!done && { error: true }) })
         break
       }
@@ -325,12 +359,18 @@ export function importAgy(session: string, rows: readonly AgyStepRow[], since: s
         else skip()
         break
       case 'error':
-        leave(left, 'error_message')
+        if (done && c.shown) events.push({ ...base, kind: 'note', text: c.shown, source: 'error_message' })
+        else leave(left, 'error_message')
         break
       case 'unknown':
         leave(left, `unknown_step:${row.step_type}`)
         break
     }
+  }
+  for (const { parts, at, file } of files.reverse()) {
+    if (!file.uri) continue
+    const got = image(file)
+    parts[at] = typeof got === 'string' ? lostImage(file.name, got) : imagePart(got.mime, got.bytes)
   }
   return { events, blobs, upTo: last ? stepWatermark(last) : since, left }
 }

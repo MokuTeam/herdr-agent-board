@@ -3,6 +3,7 @@
 // the owner outside any. Asked only by --thread.
 import { readCard } from '../../adapters/cards.ts'
 import { type HerdrPane, snapshot } from '../../adapters/herdr.ts'
+import { runningCodexDay } from '../../adapters/mokupilot-day.ts'
 import type { Party } from '../../core/work-threads.ts'
 import { ownSessionOf } from '../own-session.ts'
 
@@ -23,6 +24,13 @@ export async function caseCaller(
     nameOf: key => {
       const name = readCard(key)?.name
       return typeof name === 'string' && name ? name : undefined
+    },
+    codexDayOf: id => {
+      const day = runningCodexDay(id)
+      if (!day) return null
+      const card = readCard(day.session)
+      const name = (typeof card?.name === 'string' && card.name) || day.name || day.session.slice(0, 8)
+      return { key: day.session, name, cwd: day.cwd || '' }
     },
   })
   return s ? { kind: 'session', ...s } : { kind: 'owner' }

@@ -1,17 +1,18 @@
-// The setup note and its list against upstream's (web/setup.js at its merge, run on a fake DOM):
-// the same summary and the same answer from /api/setup give the same markup; where the list
-// hangs from the note; and the model's rules on their own.
+// The setup check's list against upstream's (web/setup.js at its merge, run on a fake DOM): the same
+// summary and the same answer from /api/setup give the same markup; where the list hangs from what
+// opened it; and the model's rules on their own. The Status popover's "Setup incomplete", which opens
+// it, is in status-popover.test.tsx.
 import { afterEach, describe, expect, test } from 'bun:test'
 import { createRef } from 'react'
 import { translator } from '../../src/core/i18n/translator.ts'
 import { type InstallPaths, planSettings } from '../../src/core/install-plan.ts'
 import { boardFiles, checkSetup, type SetupCheck, type SetupFacts, setupSummary } from '../../src/core/setup.ts'
-import { SetupNote } from '../../web/src/components/SetupNote.tsx'
 import { SetupPop } from '../../web/src/components/SetupPop.tsx'
 import type { SetupNoteState } from '../../web/src/hooks/useSetupNote.ts'
 import { isSetupReply, noteShown, setupList, setupPopPlace } from '../../web/src/models/setup.ts'
 import { board, renderInBoard } from './support/board.tsx'
 import { box } from './support/fake-dom.ts'
+import { byId, findAll, hasClass, type Node } from './support/markup.ts'
 import { newMarkup, OldSetup, oldMarkup, type SetupServer } from './support/old-setup.ts'
 
 const ROOT = 'C:\\plugins\\agent-board'
@@ -72,7 +73,6 @@ function state(fields: Partial<SetupNoteState>): SetupNoteState {
   }
 }
 
-const reactNote = (s: SetupNoteState, lang = 'en') => newMarkup(renderInBoard(<SetupNote setup={s} />, board(), lang))
 const reactPop = (s: SetupNoteState, lang = 'en') => newMarkup(renderInBoard(<SetupPop setup={s} />, board(), lang))
 
 let running: OldSetup | null = null
@@ -86,23 +86,12 @@ afterEach(() => {
   running = null
 })
 
-describe('setup note markup parity', () => {
-  test('something needs a look: the note in the toolbar, the list not drawn yet', async () => {
+describe('setup list markup parity', () => {
+  test('something needs a look: the list not drawn yet', async () => {
     const old = await oldSide('en', 'pending')
     old.render({ todo: 2, sig: 'hooks:error:x|key:warn:y' })
     const s = state({ shown: true, summary: { todo: 2, sig: 'hooks:error:x|key:warn:y' } })
-    expect(reactNote(s)).toBe(oldMarkup(old.note))
     expect(reactPop(s)).toBe(oldMarkup(old.pop))
-  })
-
-  test('nothing to look at, or hidden until something changes: no note', async () => {
-    const old = await oldSide('en', 'pending')
-    old.render({ todo: 0, sig: '' })
-    expect(reactNote(state({}))).toBe(oldMarkup(old.note))
-    old.storage.set('board.setupHidden', 'a|b')
-    old.render({ todo: 2, sig: 'a|b' })
-    expect(reactNote(state({ summary: { todo: 2, sig: 'a|b' } }))).toBe(oldMarkup(old.note))
-    expect(noteShown(false, { todo: 2, sig: 'a|b' }, 'a|b')).toBe(false)
   })
 
   for (const lang of ['en', 'ru']) {
@@ -119,7 +108,6 @@ describe('setup note markup parity', () => {
         checks: r.checks,
         summary: { todo: r.todo, sig: r.sig },
       })
-      expect(reactNote(s, lang)).toBe(oldMarkup(old.note))
       expect(reactPop(s, lang)).toBe(oldMarkup(old.pop))
     })
   }
@@ -190,7 +178,49 @@ describe('setup note markup parity', () => {
       summary: { todo: 0, sig: '' },
     })
     expect(reactPop(s)).toBe(oldMarkup(old.pop))
-    expect(reactNote(s)).toBe(oldMarkup(old.note))
+  })
+})
+
+describe('on a board with nodes (#761)', () => {
+  const words = (nodes: Node[]): string => nodes.map(n => (n.kind === 'text' ? n.text : words(n.children))).join('')
+  const missing: Partial<SetupFacts> = { mokupilot: { state: 'missing', configured: false, file: 'meet' } }
+  const open = (lang: string, machine?: string) => {
+    const f = { ...facts(), ...missing }
+    const checks = checkSetup(f, translator(lang), machine ? { away: true, nodePilot: false } : undefined)
+    const summary = { ...setupSummary(checkSetup(f)), ...(machine && { machine }) }
+    const s = state({ open: true, opened: true, shown: true, hidden: false, checks, summary })
+    const nodes = renderInBoard(<SetupPop setup={s} />, board(), lang)
+    return {
+      checks,
+      title: words(byId(nodes, 'setup-title').children),
+      cli: words(findAll(nodes, el => hasClass(el, 'setup-cli'))),
+      rows: findAll(nodes, el => hasClass(el, 'setup-text')).map(row => words(row.children)),
+    }
+  }
+
+  test('the title, every row about this computer and the terminal line name it', () => {
+    const en = open('en', 'server-1')
+    expect(en.title).toBe('Setup check: server-1')
+    expect(en.cli).toBe('The same in a terminal on server-1: board doctor')
+    expect(en.rows).toHaveLength(en.checks.length)
+    const about = (row: string) => en.checks.find(c => row.startsWith(c.title))
+    for (const row of en.rows) {
+      const c = about(row)
+      expect(row.startsWith(`${c?.title} · server-1`)).toBe(!c?.elsewhere)
+    }
+    // MokuPilot is about the computer the call is made from, so it is not said of this one.
+    expect(en.rows.filter(r => !r.includes(' · server-1'))).toEqual([
+      expect.stringContaining('MokuPilot is needed on the computer you call from'),
+    ])
+    const ru = open('ru', 'server-1')
+    expect(ru.title).toBe('Проверка: server-1')
+    expect(ru.rows.some(r => r.startsWith('MokuPilot нужен на компьютере, с которого ты звонишь'))).toBe(true)
+  })
+
+  test('without nodes nothing names a computer', () => {
+    const en = open('en')
+    expect([en.title, en.cli]).toEqual(['Setup', 'The same in a terminal: board doctor'])
+    expect(en.rows.some(r => r.includes('MokuPilot is not on this computer'))).toBe(true)
   })
 })
 
@@ -255,6 +285,8 @@ describe('the setup model', () => {
     expect(isSetupReply(r)).toBe(true)
     expect(isSetupReply({ ...r, checks: [{ ...r.checks[0], level: 'bad' }] })).toBe(false)
     expect(isSetupReply({ checks: [], todo: '1', sig: '' })).toBe(false)
+    expect(isSetupReply({ ...r, machine: 'server-1' })).toBe(true)
+    expect(isSetupReply({ ...r, machine: 2 })).toBe(false)
     expect(isSetupReply(null)).toBe(false)
   })
 })

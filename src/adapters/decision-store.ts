@@ -5,7 +5,7 @@
 import type { BoardDb } from './db.ts'
 
 export type AnsweredBy = 'owner' | 'default' | 'withdrawn'
-export type Via = 'button' | 'text' | 'prompt' | 'default' | 'replaced' | 'cleared'
+export type Via = 'button' | 'text' | 'prompt' | 'default' | 'replaced' | 'cleared' | 'service'
 
 export interface DecisionRow {
   id: string
@@ -109,6 +109,16 @@ export function closeDecision(
       .run(close.answer, close.answeredBy, close.via, close.at, id)
     tx.journal({ store: 'decisions', op: 'close', ref: id, before, after: getDecision(db, id) })
     return true
+  })
+}
+
+/** A service's answer that never reached its session (#1402): the record says so in place of its words. */
+export function voidAnswer(db: BoardDb, id: string, answer: string, by: string): void {
+  db.write(by, tx => {
+    const before = getDecision(db, id)
+    if (before?.via !== 'service') return
+    tx.db.query('UPDATE decisions SET answer = ? WHERE id = ?').run(answer, id)
+    tx.journal({ store: 'decisions', op: 'close', ref: id, before, after: getDecision(db, id) })
   })
 }
 

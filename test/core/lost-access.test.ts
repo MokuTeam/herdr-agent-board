@@ -307,10 +307,12 @@ describe('board routing, node serialization, and guards', () => {
     expect(part?.items[0]?.lostAccess).toEqual(lost)
   })
 
-  test('housekeeping treats attention=access as waiting on owner', () => {
+  test.each([false, true])('housekeeping preserves owner waits but allows quota-idle AGY, agy=%s', agy => {
     const it = item({
-      agent: 'claude',
+      agent: agy ? 'agy' : 'claude',
       status: 'idle',
+      ...(agy && { lostAccess: { ...lost, source: 'agy-quota' } }),
+      activity: REF - 60 * 60_000,
       context: 180_000,
       contextSize: 200_000,
     })
@@ -334,7 +336,12 @@ describe('board routing, node serialization, and guards', () => {
       warned: false,
       now: REF,
     })
-    expect(hk.candidates).toEqual([])
-    expect(hk.skipped).toEqual([{ key: 's1', name: 'anna', reason: 'waiting-on-owner' }])
+    if (agy) {
+      expect(hk.skipped).toEqual([])
+      expect(hk.candidates).toMatchObject([{ key: 's1', agent: 'agy' }])
+    } else {
+      expect(hk.candidates).toEqual([])
+      expect(hk.skipped).toEqual([{ key: 's1', name: 'anna', reason: 'waiting-on-owner' }])
+    }
   })
 })

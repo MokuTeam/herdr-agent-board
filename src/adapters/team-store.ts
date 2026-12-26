@@ -661,6 +661,8 @@ export interface ChannelNoticeOutboxItem {
 }
 
 export const KEEP_CHANNEL_NOTICES = 200
+/** Channels gone from this board that it remembers (#856, #1422), the latest: about 200 bytes each, and 90 more for each member told of the leaving. */
+export const KEEP_DELETED_CHANNELS = 500
 
 /** A thread as this board keeps it: in a pair (scope: the peer's id) or the team (scope: `team`). */
 export interface ThreadRecord {
@@ -684,7 +686,20 @@ export interface ThreadRecord {
   /** Deleted by its creator (#854): kept locally as read-only archive until removed or restored. */
   archived?: ChannelArchive
 }
-type ThreadsFile = { v: 1; threads: Record<string, ThreadRecord>; notices?: ChannelNoticeOutboxItem[] }
+/**
+ * A channel gone from this board, so that no late copy starts it here again. One this board started
+ * and deleted (#856): when. One it left, or whose archived copy it removed (#1422): also whose copy
+ * started it here, and by member who was told of the leaving: the notice's id, and once their board
+ * has taken it, when, by its own clock (as the times of its posts are).
+ */
+export type GoneChannel = number | { at: number; by: string; told?: Record<string, string | number> }
+type GoneChannels = Record<string, GoneChannel>
+type ThreadsFile = {
+  v: 1
+  threads: Record<string, ThreadRecord>
+  notices?: ChannelNoticeOutboxItem[]
+  deleted?: GoneChannels
+}
 const isThreads = (v: unknown): v is ThreadsFile =>
   isRecord(v) && v.v === 1 && isRecord(v.threads) && (v.notices === undefined || Array.isArray(v.notices))
 
@@ -692,25 +707,59 @@ const isThreads = (v: unknown): v is ThreadsFile =>
 export const readThreads = (): Record<string, ThreadRecord> =>
   bare(readJson(teamThreadsFile(), isThreads)?.threads ?? {})
 
-/** Changes the threads under their lock: `fn` edits the map in place. */
-export function changeThreads<R>(fn: (threads: Record<string, ThreadRecord>) => R): R {
+const goneOf = (f: ThreadsFile | null): GoneChannels => bare(isRecord(f?.deleted) ? f.deleted : {})
+
+/** The channel `key` as this board remembers it once it is gone from here (#856, #1422), else null. */
+export const goneChannel = (key: string): GoneChannel | null => {
+  const all = goneOf(readJson(teamThreadsFile(), isThreads))
+  return Object.hasOwn(all, key) ? (all[key] ?? null) : null
+}
+
+/** The latest KEEP_DELETED_CHANNELS of them. */
+const keptGone = (all: GoneChannels): GoneChannels => {
+  const at = (g: GoneChannel): number => (typeof g === 'number' ? g : g.at)
+  return Object.fromEntries(
+    Object.entries(all)
+      .sort((a, b) => at(b[1]) - at(a[1]))
+      .slice(0, KEEP_DELETED_CHANNELS),
+  )
+}
+
+/** Changes the threads under their lock: `fn` edits the map, and the channels gone from here (#856), in place. */
+export function changeThreads<R>(fn: (threads: Record<string, ThreadRecord>, gone: GoneChannels) => R): R {
   mkdirSync(stateDir(), { recursive: true })
   let result: R | undefined
   updateJson(
     teamThreadsFile(),
     (cur: ThreadsFile | null) => {
       const threads = bare(cur?.threads ?? {})
-      result = fn(threads)
+      const gone = goneOf(cur)
+      result = fn(threads, gone)
       return {
         v: 1 as const,
         threads,
         ...(cur?.notices?.length && { notices: cur.notices }),
+        ...(Object.keys(gone).length && { deleted: keptGone(gone) }),
       }
     },
     isThreads,
     PRIVATE,
   )
   return result as R
+}
+
+/**
+ * A member's board took the leave notice `id` of a left channel at `ts` (#1422): what it sends after
+ * that was sent knowing of it. Writes nothing for any other notice.
+ */
+export function noteLeaveTaken(id: string, ts: number): void {
+  const toldBy = (all: GoneChannels) =>
+    Object.values(all).flatMap(g => (typeof g !== 'number' && g.told ? [g.told] : []))
+  const has = (told: Record<string, string | number>) => Object.values(told).includes(id)
+  if (!toldBy(goneOf(readJson(teamThreadsFile(), isThreads))).some(has)) return
+  changeThreads((_, gone) => {
+    for (const told of toldBy(gone)) for (const [peer, v] of Object.entries(told)) if (v === id) told[peer] = ts
+  })
 }
 
 /** Outgoing channel notices kept on this board (#854). Creates nothing. */
@@ -724,6 +773,7 @@ function changeChannelNotices<R>(fn: (notices: ChannelNoticeOutboxItem[]) => R):
     (cur: ThreadsFile | null) => {
       const threads = bare(cur?.threads ?? {})
       const notices = [...(cur?.notices ?? [])]
+      const rest = cur?.deleted ? { deleted: cur.deleted } : {}
       result = fn(notices)
       if (notices.length > KEEP_CHANNEL_NOTICES) {
         const settled = notices
@@ -733,9 +783,9 @@ function changeChannelNotices<R>(fn: (notices: ChannelNoticeOutboxItem[]) => R):
         const excess = notices.length - KEEP_CHANNEL_NOTICES
         const drop = new Set(settled.slice(0, excess).map(x => x.i))
         const trimmed = notices.filter((_, i) => !drop.has(i))
-        return { v: 1 as const, threads, ...(trimmed.length && { notices: trimmed }) }
+        return { v: 1 as const, threads, ...(trimmed.length && { notices: trimmed }), ...rest }
       }
-      return { v: 1 as const, threads, ...(notices.length && { notices }) }
+      return { v: 1 as const, threads, ...(notices.length && { notices }), ...rest }
     },
     isThreads,
     PRIVATE,
@@ -879,6 +929,10 @@ export interface DirectoryState {
   /** This board's handles, by session key: kept, so an address stays the session's. */
   handles: Record<string, string>
   aliases: Record<string, string>
+  /** Words that were an alias or another session's handle before (#1656), by the session that had each. */
+  former?: Record<string, string>
+  /** Words that were a session's handle before an alias took them. */
+  took?: string[]
 }
 type DirectoryFile = { v: 1 } & Partial<DirectoryState>
 const isDirectoryFile = (v: unknown): v is DirectoryFile => isRecord(v) && v.v === 1
@@ -905,7 +959,18 @@ function directoryFrom(f: DirectoryFile | null): DirectoryState {
   for (const [key, h] of Object.entries(isRecord(f?.handles) ? f.handles : {})) if (validCode(h)) handles[key] = h
   for (const [key, alias] of Object.entries(isRecord(f?.aliases) ? f.aliases : {}))
     if (validAlias(alias)) aliases[key] = alias
-  return { sent, got, handles, aliases }
+  const former = bare<string>({})
+  for (const [word, key] of Object.entries(isRecord(f?.former) ? f.former : {}))
+    if (validCode(word) && typeof key === 'string') former[word] = key
+  const took = Array.isArray(f?.took) ? f.took.filter(validCode) : []
+  return {
+    sent,
+    got,
+    handles,
+    aliases,
+    ...(Object.keys(former).length && { former }),
+    ...(took.length && { took }),
+  }
 }
 
 /** The directories sent and received, and the handles; empty while there is no file. Creates nothing. */

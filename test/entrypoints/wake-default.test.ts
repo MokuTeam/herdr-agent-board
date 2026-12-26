@@ -24,7 +24,6 @@ import {
   twoProfiles,
 } from '../support/sleeper-fixtures.ts'
 import { endWithSandbox, wakeSandbox, writeBoardConfig } from '../support/wake-process.ts'
-import { oldSource } from '../web/support/old-app.ts'
 
 setDefaultTimeout(40_000)
 
@@ -129,31 +128,32 @@ test('with no wake section, wake starts: its start opens the pane', async () => 
   expect(box.calls()).toEqual(FIRST_START_CALLS)
 })
 
-// The newest main merged into this work: the board's manifest entries before wake's.
-const MAIN = '9296038'
-// The board's start (open.ts, run.ts) as of #188, which has open.ts read board.json's host. A later
-// change to the board's own start moves this pin.
-const START = 'b028e87'
 type Entry = { id?: string; command: string[] }
 type Manifest = Record<string, unknown> & Partial<Record<'build' | 'startup' | 'actions' | 'panes', Entry[]>>
 const LISTS = ['build', 'startup', 'actions', 'panes'] as const
+const WAKE = /wake/i
 
-test('the board’s start is today’s: open.ts, run.ts, the board’s manifest entries', () => {
+// Only what wake adds is looked at, not the text of the board's own start: that one changes for its
+// own reasons (#1167), and test/entrypoints/open.test.ts and test/manifest.test.ts hold it.
+test('wake’s start is its own: nothing of it in open.ts, run.ts or the board’s manifest entries', () => {
+  // Without the comments, which may speak of wake.
+  const code = new Bun.Transpiler({ loader: 'ts' })
   for (const file of ['src/entrypoints/open.ts', 'src/entrypoints/run.ts'])
-    expect(readFileSync(join(root, file), 'utf8').replace(/\r\n/g, '\n')).toBe(oldSource(file, START))
+    expect(code.transformSync(readFileSync(join(root, file), 'utf8'))).not.toMatch(WAKE)
 
-  const before = Bun.TOML.parse(oldSource('herdr-plugin.toml', MAIN)) as Manifest
-  const now = Bun.TOML.parse(readFileSync(join(root, 'herdr-plugin.toml'), 'utf8')) as Manifest
-  // The plugin's own fields as they were.
-  const fields = (m: Manifest) =>
-    Object.fromEntries(Object.entries(m).filter(([k]) => !(LISTS as readonly string[]).includes(k)))
-  expect(fields(now)).toEqual(fields(before))
-  // The board's entries first, as they were; wake's after them.
+  const manifest = Bun.TOML.parse(readFileSync(join(root, 'herdr-plugin.toml'), 'utf8')) as Manifest
+  // Nothing of wake in the plugin's own fields.
+  const fields = Object.entries(manifest).filter(([k]) => !(LISTS as readonly string[]).includes(k))
+  expect(JSON.stringify(fields)).not.toMatch(WAKE)
+  // The board's entries first, with nothing of wake in them; wake's after them.
   const added: Record<string, Entry[]> = {}
   for (const key of LISTS) {
-    const board = before[key] ?? []
-    expect((now[key] ?? []).slice(0, board.length)).toEqual(board)
-    added[key] = (now[key] ?? []).slice(board.length)
+    const all = manifest[key] ?? []
+    const first = all.findIndex(e => WAKE.test(e.command.join(' ')))
+    const board = first < 0 ? all : all.slice(0, first)
+    expect(board.length).toBeGreaterThan(0)
+    expect(JSON.stringify(board)).not.toMatch(WAKE)
+    added[key] = all.slice(board.length)
   }
   expect(added.build).toEqual([])
   expect(added.startup?.map(s => s.command)).toEqual([['bun', 'src/entrypoints/wake-start.ts']])

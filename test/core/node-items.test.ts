@@ -3,6 +3,7 @@
 // types, strings cut to the board's own lengths, and nothing of the node's payload but its items,
 // launches and schedule entries.
 import { describe, expect, test } from 'bun:test'
+import { MAX_DAY_FROM } from '../../src/core/mokupilot-day.ts'
 import { nodePart } from '../../src/core/node-items.ts'
 
 const SID = '1f0e3c1a-5b7d-4c2e-9a10-3c4b5d6e7f80'
@@ -50,6 +51,29 @@ const launch = (fields: Record<string, unknown> = {}): Record<string, unknown> =
 })
 
 describe('nodePart', () => {
+  test('only an agy limit carries the quota source to the scheduler', () => {
+    const lostAccess = { kind: 'limit', source: 'agy-quota', agyPicker: true, at: 1, resetsAt: 2 } as const
+    const items = [
+      item({ agent: 'agy', lostAccess }),
+      item({ agent: 'claude', key: OTHER, lostAccess }),
+      item({ agent: 'agy', key: 'pane-1', lostAccess: { ...lostAccess, kind: 'expired' } }),
+      item({ agent: 'agy', key: 'pane-2', lostAccess: { ...lostAccess, source: 'unknown' } }),
+    ]
+    const got = nodePart({ items }, 'server-2')
+    expect(got?.items[0]?.lostAccess).toEqual(lostAccess)
+    expect(got?.items.map(i => i.lostAccess?.source)).toEqual(['agy-quota', undefined, undefined, undefined])
+    expect(got?.items.map(i => i.lostAccess?.agyPicker)).toEqual([true, undefined, undefined, undefined])
+  })
+
+  test('a day card names the conversations before it, prefixed; of too many the oldest go, the card stays (#1358)', () => {
+    const ids = Array.from({ length: MAX_DAY_FROM + 50 }, (_, i) => `day-${i}`)
+    const from = (dayFrom: unknown) => nodePart({ items: [item({ day: true, dayFrom })] }, 'server-1')?.items
+    expect(from(['a', 5, 'b'])?.[0]?.dayFrom).toEqual(['@server-1:a', '@server-1:b'])
+    expect(from(ids)?.[0]?.dayFrom).toEqual(ids.slice(50).map(s => `@server-1:${s}`))
+    expect(from('a')).toHaveLength(1)
+    expect(from('a')?.[0]).not.toHaveProperty('dayFrom')
+  })
+
   test('keys prefixed, each item a device; pane-1 of two devices stays two keys', () => {
     const payload = { items: [item(), item({ key: 'pane-1', session: null, name: 'shell' })] }
     const one = nodePart(payload, 'server-1')
@@ -126,6 +150,42 @@ describe('nodePart', () => {
     ])
   })
 
+  test("a node's wait behind unsent text keeps its held flag for the master's card (#1327)", () => {
+    const got = nodePart(
+      {
+        items: [item()],
+        launches: [],
+        schedules: [
+          { id: 'a1b2c3', key: SID, text: 'check', next: 5, why: 'draft', held: true },
+          { id: 'd4e5f6', key: SID, text: 'check', next: 5, why: 'draft', held: 'yes' },
+        ],
+      },
+      'server-1',
+    )
+    expect(got?.schedules.map(e => [e.id, e.why, e.held])).toEqual([
+      ['@server-1:a1b2c3', 'draft', true],
+      ['@server-1:d4e5f6', 'draft', undefined],
+    ])
+  })
+
+  test("a node's session that does not take what is due for it says so on the master's card (#1389)", () => {
+    const got = nodePart(
+      {
+        items: [item()],
+        launches: [],
+        schedules: [
+          { id: 'a1b2c3', key: SID, text: 'x', next: 5, stuck: true, stuckSince: 7, stuckWhy: 'dialog' },
+          { id: 'd4e5f6', key: SID, text: 'x', next: 5, stuck: 1, stuckSince: '7', stuckWhy: {} },
+        ],
+      },
+      'server-1',
+    )
+    expect(got?.schedules.map(e => [e.stuck, e.stuckSince, e.stuckWhy])).toEqual([
+      [true, 7, 'dialog'],
+      [undefined, undefined, undefined],
+    ])
+  })
+
   test('a field that is not what the type says is dropped, not passed on', () => {
     const got = nodePart(
       {
@@ -179,6 +239,29 @@ describe('nodePart', () => {
       expect([k, k in it]).toEqual([k, false])
     expect(it.tool).toEqual({ id: 't1', name: 'Bash', label: 'ls', pending: true })
     expect(it.todos).toEqual([{ id: 'x', text: 'ok', owner: 'user', by: 'user', at: 1 }])
+  })
+
+  test('background tasks come along whole; a wrong shape is left out, the card stays (#717)', () => {
+    const shown = (bgTasks: unknown) => {
+      const it = nodePart({ items: [item({ bgTasks })] }, 'server-1')?.items[0]
+      expect(it?.name).toBe('atlas 12')
+      return it?.bgTasks
+    }
+    const one = { count: 1, since: 1_796_000_000_000, detail: 'Load test', stuckMin: 30 }
+    for (const same of [one, { ...one, since: null }, { ...one, stuck: true }, { ...one, count: 3, stuckMin: 0 }])
+      expect(shown(same)).toEqual(same)
+    expect(shown({ ...one, detail: 'x'.repeat(300) })?.detail).toHaveLength(160)
+    expect(shown({ ...one, stuck: 'yes', log: '/home/owner/task.log' })).toEqual(one)
+    const wrong: unknown[] = [
+      ...[0, -1, 1.5, '1', null].map(count => ({ ...one, count })),
+      ...[undefined, '2026-11-24', Number.NaN].map(since => ({ ...one, since })),
+      ...[undefined, null, 7].map(detail => ({ ...one, detail })),
+      ...[undefined, -1, '30'].map(stuckMin => ({ ...one, stuckMin })),
+      [one],
+      'one task',
+      null,
+    ]
+    for (const w of wrong) expect([w, shown(w)]).toEqual([w, undefined])
   })
 
   test('strings are cut to the lengths the board carries', () => {
@@ -368,6 +451,30 @@ describe('nodePart', () => {
       ['@server-1:num', undefined],
     ])
   })
+  test('#1342: which Codex a card with no session is comes along as it is; a wrong shape is left out', () => {
+    const got = nodePart(
+      { items: [item({ key: 'pane-p1', codexRun: '11,12@term_1' }), item({ key: 'pane-p2', codexRun: { pid: 11 } })] },
+      'server-1',
+    )
+    expect(got?.items[0]).toMatchObject({ key: '@server-1:pane-p1', codexRun: '11,12@term_1' })
+    expect(got?.items[1]).not.toHaveProperty('codexRun')
+  })
+  test('#1446: the terminal of a pane comes along as it is; a wrong shape is left out', () => {
+    const got = nodePart(
+      { items: [item({ key: 'pane-p1', terminal: 'term_1' }), item({ key: 'pane-p2', terminal: 7 })] },
+      'server-1',
+    )
+    expect(got?.items[0]).toMatchObject({ key: '@server-1:pane-p1', terminal: 'term_1' })
+    expect(got?.items[1]).not.toHaveProperty('terminal')
+  })
+  test('#1446: a card that goes by a sleeper’s id until its session is named says so; a wrong shape is left out', () => {
+    const got = nodePart(
+      { items: [item({ unnamed: true }), item({ key: OTHER, session: OTHER, unnamed: 'yes' })] },
+      'server-1',
+    )
+    expect(got?.items[0]).toMatchObject({ unnamed: true })
+    expect(got?.items[1]).not.toHaveProperty('unnamed')
+  })
   test('#1207: a queued wake on an item and a queued launch say why; a wrong shape is left out', () => {
     const queued = { kind: 'memory', freeMb: 812, needMb: 2048 }
     const turn = { kind: 'starts', running: 2, max: 2 }
@@ -381,5 +488,28 @@ describe('nodePart', () => {
     expect(part?.items[0]).toMatchObject({ queued })
     expect(part?.items[1]).not.toHaveProperty('queued')
     expect(part?.launches[0]).toMatchObject({ step: 'queue', turn })
+  })
+})
+
+describe('sub-lanes (#1251)', () => {
+  test('#1407: the dialog a fork waits at comes along; a wrong shape is left out', () => {
+    const dialog = 'Codex update question (Esc skips it)'
+    const part = nodePart({ launches: [launch({ dialog }), launch({ id: 'l-2', dialog: 7 })] }, 'server-1')
+    expect(part?.launches.map(l => l.dialog)).toEqual([dialog, undefined])
+  })
+
+  test("a node's items and launches keep their sub-lane on the master; one of no sub-lane id's shape is left out", () => {
+    const part = nodePart(
+      {
+        items: [item({ subLane: 'ui' }), item({ key: OTHER, session: OTHER, subLane: 'Bad Sub' })],
+        launches: [launch({ subLane: 'api' }), launch({ id: 'l-2', subLane: 'a/b' })],
+      },
+      'server-1',
+    )
+    expect(part?.items.map(i => i.subLane)).toEqual(['ui', undefined])
+    expect(part?.items[1]).not.toHaveProperty('subLane')
+    expect(part?.launches.map(l => l.subLane)).toEqual(['api', undefined])
+    // Without one, nothing new.
+    expect(nodePart({ items: [item()] }, 'server-1')?.items[0]).not.toHaveProperty('subLane')
   })
 })

@@ -79,6 +79,8 @@ async function useBoard(
     key?: () => string | null
     pack?: () => Promise<BoardPack | null>
     head?: () => Promise<LocalVersion | null>
+    /** Test connection's answer; the domain answers without it. */
+    test?: () => TestStep[]
   } = {},
 ) {
   const fake = await useFakeSsh()
@@ -116,7 +118,6 @@ async function useBoard(
   const turned: boolean[] = []
   const setup = createServerSetup({
     cfg,
-    webPort: 12390,
     ssh: () => fake.bin,
     sshVersion: bin => {
       versions++
@@ -131,7 +132,7 @@ async function useBoard(
     },
     test: async () => {
       tests++
-      return DOMAIN_OK
+      return o.test?.() ?? DOMAIN_OK
     },
     onChange: () => {
       changes++
@@ -468,6 +469,16 @@ for (const distro of DISTROS) {
       expect(b.tunnel().setup).toBeUndefined()
     })
 
+    test('another run holds the server’s lock: Look says so, with no plan that would only meet it', async () => {
+      const b = await useBoard({ uid: 0, flavor })
+      b.server({ fixture: withRecord(b.fake.dir, distro, 'bare', { state: 'running' }, 'held') })
+      expect(await b.look()).toMatchObject({ status: 409, body: { hint: 'busy' } })
+      expect(b.setup.view()).toMatchObject({ hint: 'busy', plan: null })
+      // it ended: Look goes on
+      b.server({ fixture: withRecord(b.fake.dir, distro, 'bare', {}, 'free') })
+      expect(await b.look()).toEqual(OK)
+    })
+
     test('this board’s record for another domain: an update; config.json’s summary filled from the record', async () => {
       const b = await useBoard({ uid: 0, flavor })
       const old = withRecord(b.fake.dir, distro, 'bare', {
@@ -509,6 +520,20 @@ for (const distro of DISTROS) {
         at: '2026-10-21T10:04:00.000Z',
       })
       expect(b.tunnel().publicPort).toBe(8443)
+    })
+
+    test('the summary saved and the port not (the board ended between the two): the next Look takes it', async () => {
+      const setup = { case: '4a', address: 'https://board.example.com:8443', at: '2026-10-21T10:04:00.000Z' }
+      const b = await useBoard({ uid: 0, flavor }, { tunnel: { setup } })
+      const set = withRecord(b.fake.dir, distro, 'nginx-443', {
+        case: '4a',
+        publicPort: 8443,
+        address: setup.address,
+        items: [{ kind: 'container', name: 'agent-board-caddy', setup: 'r1' }],
+      })
+      b.server({ fixture: set })
+      expect(await b.look()).toEqual(OK)
+      expect(b.tunnel()).toMatchObject({ setup, publicPort: 8443 })
     })
   })
 
@@ -570,6 +595,28 @@ for (const distro of DISTROS) {
       expect(b.changes() - before).toBeGreaterThanOrEqual(p.steps.length * 2)
       // the run went with sudo -n, as Look did
       expect(b.commands().at(-1)?.startsWith('env LC_ALL=C sudo -n -- sh -c ')).toBe(true)
+    })
+
+    test('Apply done, the domain not answering yet: “testing”, no run any more; Cancel ends the wait, the setup stays', async () => {
+      const waiting: TestStep[] = [{ id: 'domain', ok: false, detail: 'TLS', hint: 'tls' }]
+      const b = await useBoard(
+        { sudo: 'nopasswd', flavor, fixture: fixture(distro, 'caddy-unit') },
+        { test: () => waiting },
+      )
+      expect(await b.look()).toEqual(OK)
+      const p = planOf(b.setup)
+      b.server({ run: { lines: goesThrough(p) } })
+      expect(await b.apply({ plan: p.id })).toEqual(OK)
+      await b.until(['testing', 'done', 'failed'])
+      expect(b.setup.view().phase).toBe('testing')
+      expect(b.tunnel().setup).toMatchObject({ case: '2' })
+      // one thing at a time still
+      expect(await b.look()).toMatchObject({ status: 409, body: { hint: 'busy' } })
+      for (const end = Date.now() + 10_000; b.tests() === 0 && Date.now() < end; ) await Bun.sleep(10)
+      expect(b.setup.cancel()).toEqual(OK)
+      expect(b.setup.view()).toMatchObject({ phase: 'done', setup: { case: '2' }, progress: { result: 'applied' } })
+      expect(b.turned()).toEqual([])
+      expect(await b.look()).toEqual(OK)
     })
 
     test('case 4a: the public port 8443 after Apply; the Undo of that record takes it away', async () => {

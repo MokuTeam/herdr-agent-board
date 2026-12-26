@@ -19,7 +19,7 @@ import type { LaunchContext } from '../../../web/src/models/launch-form.ts'
 import { modalFocusManager } from '../../../web/src/models/modal-focus.ts'
 import { reducedMotion, Spring } from '../../../web/src/models/spring.ts'
 import { box, type FakeElement, FakeWorld, type RectBox } from './fake-dom.ts'
-import { canonical, type Element, parseHtml, reactMarkup } from './markup.ts'
+import { addButtonTypes, canonical, type Element, parseHtml, reactMarkup } from './markup.ts'
 import { oldCode, oldFunction, oldModule } from './old-app.ts'
 import { asDom, clone, commit, first } from './react-commit.ts'
 import { type Host, hostElements, listenLikeReact } from './react-events.ts'
@@ -415,6 +415,14 @@ export function oldLaunch(world: FakeWorld, scene: LaunchScene, server: FakeServ
     if (typeof fn !== 'function') throw new Error(`no ${name}`)
     return Reflect.apply(fn, ui, args)
   }
+}
+
+/** What the old page's cardHTML or note made, ready to compare with the React card. */
+export function oldMarkup(html: unknown): string {
+  // The old page's dialogs always named Claude and passed no agent to the translator.
+  const nodes = parseHtml(String(html).replaceAll('{agent}', 'Claude'))
+  addButtonTypes(nodes)
+  return canonical(nodes)
 }
 
 /** A world for the window: the page it opens from installed, nothing else yet. */

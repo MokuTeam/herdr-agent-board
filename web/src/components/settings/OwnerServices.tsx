@@ -11,6 +11,7 @@ interface AttachmentChoice extends LocalAttachmentScope {
 
 type OwnerServiceAction =
   | { op: 'passkey' | 'add' | 'revoke'; name?: string; key?: string }
+  | { op: 'answer-grant' | 'answer-remove' | 'confirm-grant' | 'confirm-remove'; key: string }
   | ({ op: 'local-attachment-grant' | 'local-attachment-remove'; key: string } & LocalAttachmentScope)
 
 interface View {
@@ -100,7 +101,39 @@ export function OwnerServices({ scope = 'here' }: { scope?: SettingsScope } = {}
     <div className="set-group">
       {view?.services.map(service => (
         <div key={service.key} className="set-row">
-          <span>{service.name}</span>
+          <span>
+            {service.name}
+            {service.answersSince !== undefined && ` · ${t('ownerServices.answersOn')}`}
+            {service.confirmsSince !== undefined && ` · ${t('ownerServices.confirmsOn')}`}
+          </span>
+          {view.hasPasskey && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                void submit({
+                  op: service.answersSince === undefined ? 'answer-grant' : 'answer-remove',
+                  key: service.key,
+                })
+              }
+            >
+              {t(service.answersSince === undefined ? 'ownerServices.answersAllow' : 'ownerServices.answersStop')}
+            </button>
+          )}
+          {view.hasPasskey && service.answersSince !== undefined && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                void submit({
+                  op: service.confirmsSince === undefined ? 'confirm-grant' : 'confirm-remove',
+                  key: service.key,
+                })
+              }
+            >
+              {t(service.confirmsSince === undefined ? 'ownerServices.confirmsAllow' : 'ownerServices.confirmsStop')}
+            </button>
+          )}
           <button type="button" disabled={busy} onClick={() => void submit({ op: 'revoke', key: service.key })}>
             {t('ownerServices.revoke')}
           </button>

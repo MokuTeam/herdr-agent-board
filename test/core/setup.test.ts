@@ -103,6 +103,7 @@ describe('install: the settings it writes', () => {
       'UserPromptSubmit',
       'Stop',
       'StopFailure',
+      'SessionEnd',
       'PreToolUse',
     ])
   })
@@ -128,6 +129,7 @@ describe('install: the settings it writes', () => {
         UserPromptSubmit: [ourHook],
         Stop: [ourHook],
         StopFailure: [ourHook],
+        SessionEnd: [{ matcher: 'clear', ...ourHook }],
         PreToolUse: [ourAsk],
       })
     // Notifications going in: the board's entry in its place.
@@ -137,6 +139,7 @@ describe('install: the settings it writes', () => {
       SessionStart: [ourHook],
       Stop: [ourHook, { hooks: [notify] }],
       StopFailure: [ourHook],
+      SessionEnd: [{ matcher: 'clear', ...ourHook }],
       PreToolUse: [ourAsk, { matcher: 'AskUserQuestion', hooks: [notify] }],
       UserPromptSubmit: [ourHook],
       Notification: [{ matcher: 'permission_prompt|elicitation_dialog', hooks: [notify] }],
@@ -388,6 +391,28 @@ describe('doctor', () => {
     )
     assert.equal(level(gone, 'mokupilot'), 'warn')
     assert.match(check(gone, 'mokupilot').detail ?? '', /Under “Auto” a call asked from this computer fails/)
+  })
+
+  test('MokuPilot on a master with nodes (#761): asked from another computer, or with a node that has it', () => {
+    const missing = facts({ mokupilot: { state: 'missing', configured: false, file: 'meet' } })
+    const of = (f: SetupFacts, away: boolean, nodePilot: boolean) => checkSetup(f, undefined, { away, nodePilot })
+    // From another computer: it belongs there, and this one's config.json has nothing to do with it.
+    const away = check(of(missing, true, false), 'mokupilot')
+    assert.deepEqual([away.level, away.fix, away.code, away.elsewhere], ['off', '', '', true])
+    assert.equal(away.title, 'MokuPilot is needed on the computer you call from')
+    // A node has it: nothing to say. At this computer with no such node: as on any board.
+    assert.ok(!of(missing, true, true).some(c => c.id === 'mokupilot'))
+    assert.ok(!of(missing, false, true).some(c => c.id === 'mokupilot'))
+    assert.deepEqual(of(missing, false, false), checkSetup(missing))
+    // What this computer's own config.json asks for is said to everyone, and so is a MokuPilot found here.
+    for (const f of [
+      facts(),
+      facts({ mokupilot: { state: 'off', configured: true } }),
+      facts({ mokupilot: { state: 'link', configured: true } }),
+      facts({ mokupilot: { state: 'missing', configured: true, file: '/opt/mp/meet' } }),
+      facts({ mokupilot: { state: 'missing', configured: false, file: 'meet' }, mokupilotMode: 'local' }),
+    ])
+      assert.deepEqual(of(f, true, true), checkSetup(f))
   })
 
   test('MokuPilot by a link: a call from the viewer’s computer, no file, nothing to fix', () => {
@@ -892,8 +917,8 @@ describe('the wake line (#119)', () => {
       detail: 'did not end within 20 s',
       fix: `Settings → Sleep and wake… → Start. Its log: ${LOG}`,
     })
-    // Within its time it is starting: nothing to fix yet.
-    expect(wakeLine(wakeOn('starting'))).toMatchObject({ level: 'ok', title: 'Sleep and wake is starting' })
+    // Within its time it is starting: nothing to fix yet, and nothing said of a port it does not answer on.
+    expect(wakeLine(wakeOn('starting'))).toMatchObject({ level: 'ok', title: 'Sleep and wake is starting', detail: '' })
   })
 
   test('port taken', () => {
@@ -1013,6 +1038,43 @@ describe('the wake line (#119)', () => {
       expect(checkSetup({ ...wakeOn(state), settings: facts().settings }).some(c => c.id.startsWith('wakeHooks'))).toBe(
         false,
       )
+  })
+
+  test("the node's masters.json (#1232): none when it reads and nothing is set aside; an error when the board puts no copy back, a warning when it does or did", () => {
+    const file = '/home/u/.local/state/herdr/plugins/agent-board/node/masters.json'
+    expect(checkSetup(facts()).some(c => c.id === 'masters')).toBe(false)
+    expect(
+      checkSetup(facts({ nodeMasters: { file, reads: true, heals: false, damaged: [] } })).some(
+        c => c.id === 'masters',
+      ),
+    ).toBe(false)
+
+    const lost = check(checkSetup(facts({ nodeMasters: { file, reads: false, heals: false, damaged: [] } })), 'masters')
+    expect(lost.level).toBe('error')
+    expect(lost.title).toBe("The node's masters.json does not read")
+    expect(lost.detail).toContain(file)
+    expect(lost.detail).toContain('every master is refused')
+    expect(lost.fix).toContain('After a hand edit, fix the slip in it')
+    expect(lost.fix).toContain('board node token --name <master>')
+
+    const back = check(checkSetup(facts({ nodeMasters: { file, reads: false, heals: true, damaged: [] } })), 'masters')
+    expect(back.level).toBe('warn')
+    expect(back.detail).toContain('puts it back')
+
+    const aside = `${file}.damaged-2026-12-10T14-47-19-000Z`
+    const put = check(
+      checkSetup(facts({ nodeMasters: { file, reads: true, heals: false, damaged: [aside] } })),
+      'masters',
+    )
+    expect(put.level).toBe('warn')
+    expect(put.title).toBe("The node's masters.json was found damaged and put back from its good copy")
+    expect(put.detail).toContain(aside)
+
+    const ru = check(
+      checkSetup(facts({ nodeMasters: { file, reads: false, heals: false, damaged: [] } }), translator('ru')),
+      'masters',
+    )
+    expect(ru.title).toBe('masters.json узла не читается')
   })
 
   test('broken board config.json: error line naming the file, parse failure, and that nothing is written until fixed', () => {

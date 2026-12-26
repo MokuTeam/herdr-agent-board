@@ -320,7 +320,7 @@ function master(o: {
     } as never,
     exists: () => false,
   })
-  const start = (name: string, byHand = true, pin?: Launch['pin']): Launch => {
+  const start = (name: string, byHand = true, pin?: Launch['pin'], more: Partial<LaunchRequest> = {}): Launch => {
     const request = {
       name,
       label: '',
@@ -339,8 +339,9 @@ function master(o: {
       profileCommand: null,
       agent: 'claude',
       model: null,
+      ...more,
     } as LaunchRequest
-    const l = newLaunch(request, [])
+    const l = newLaunch(request)
     if (pin) l.pin = pin
     placer.take(l, byHand)
     return l
@@ -787,6 +788,20 @@ describe('a start on its way to a node survives a master restart (#588)', () => 
     await until(settledOf(l))
     expect(l.state).toBe('done')
     expect(m.queued.size).toBe(0)
+    m.close()
+  }, 15_000)
+
+  test("the queue keeps a start's sub-lane (#1251); a start without one keeps none", async () => {
+    const one = door('server-1')
+    const m = master({ nodes: [one] })
+    one.hold()
+    const l = m.start('atlas 1', true, undefined, { subLane: 'ui' })
+    const plain = m.start('atlas 2')
+    await until(() => m.queued.get(l.id)?.syncing === 'server-1' && m.queued.get(plain.id)?.syncing === 'server-1')
+    expect(m.queued.get(l.id)?.request.subLane).toBe('ui')
+    expect(m.queued.get(plain.id)?.request).not.toHaveProperty('subLane')
+    one.release()
+    await until(() => settledOf(l)() && settledOf(plain)())
     m.close()
   }, 15_000)
 

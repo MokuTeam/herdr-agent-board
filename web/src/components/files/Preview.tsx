@@ -143,7 +143,7 @@ export function Preview({
         return (
           <iframe
             className="ql-frame ql-html"
-            src={htmlUrl(htmlTicket)}
+            src={htmlUrl(htmlTicket, sessionKey)}
             sandbox="allow-scripts allow-popups"
             referrerPolicy="no-referrer"
             title={d.name ?? ''}
@@ -170,15 +170,25 @@ function LookImage({
 }) {
   const ref = useRef<HTMLImageElement>(null)
   const gone = useLatest(onGone)
+  const t = useT()
+  const [failed, setFailed] = useState(false)
   useEffect(() => {
     const img = ref.current
     return () => {
       if (img) gone.current?.(img)
     }
   }, [gone])
+  if (failed) return <LookEmpty icon="missing" text={t('ql.missing', { path: alt })} />
   return (
     <div className="ql-media ql-stage">
-      <img ref={ref} className="checker" src={src} alt={alt} onLoad={e => onLoad?.(e.currentTarget)} />
+      <img
+        ref={ref}
+        className="checker"
+        onError={() => setFailed(true)}
+        src={src}
+        alt={alt}
+        onLoad={e => onLoad?.(e.currentTarget)}
+      />
     </div>
   )
 }

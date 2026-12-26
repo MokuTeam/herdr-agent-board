@@ -1,12 +1,14 @@
 // The usage popover's text: what is used, where the reading comes from and how old it is.
 import { Fragment } from 'react'
-import { shortWhen } from '../../../src/core/when-format.ts'
+import { resetWhen, shortWhen } from '../../../src/core/when-format.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
 import {
   type AgyLimitInfo,
+  agyResetAt,
   agyWindowLabel,
   forecast,
   isAgyThirdParty,
+  isExhaustedGemini,
   type LimitInfo,
   windowLabel,
 } from '../models/limits.ts'
@@ -58,17 +60,18 @@ export function LimitsReport({ lim }: { lim: LimitInfo }) {
 }
 
 /** Antigravity (Gemini) usage report inside the popover (#647). */
-export function AgyLimitsReport({ lim }: { lim: AgyLimitInfo }) {
+export function AgyLimitsReport({ lim, now }: { lim: AgyLimitInfo; now: number }) {
   const t = useT()
   if (!lim.windows.length) return <p>{t('limits.agyUnavailable')}</p>
   const time = lim.observedAt
     ? new Date(lim.observedAt).toLocaleString(t.lang, { dateStyle: 'medium', timeStyle: 'short' })
     : t('limits.unknownTime')
-  const now = Date.now()
+  const exhausted = lim.windows.filter(isExhaustedGemini)
+  const ordinary = lim.windows.filter(w => !isExhaustedGemini(w))
   const at = (ms: number) => shortWhen(ms, t, now)
   const ahead = lim.stale
     ? []
-    : lim.windows.flatMap(w => {
+    : ordinary.flatMap(w => {
         const window = agyWindowLabel(w, t)
         const tip = isAgyThirdParty(w.id) ? t('limits.agyOtherModelsHint') : undefined
         if (typeof w.minutes === 'number') {
@@ -97,28 +100,74 @@ export function AgyLimitsReport({ lim }: { lim: AgyLimitInfo }) {
       })
   return (
     <>
-      <p>
-        <b>{t('limits.used')}</b>{' '}
-        {lim.windows.map((w, i) => {
-          const text = `${agyWindowLabel(w, t)}: ${Math.round(w.usedPercentage)}%`
-          const tip = isAgyThirdParty(w.id) ? t('limits.agyOtherModelsHint') : undefined
-          return (
-            <Fragment key={w.id}>
-              {i > 0 && ' · '}
-              {tip ? <span title={tip}>{text}</span> : text}
-            </Fragment>
-          )
-        })}
-      </p>
+      {exhausted.map(w => {
+        const reset = agyResetAt(w)
+        const passed = reset !== null && reset <= now
+        const minutes = reset === null ? 0 : Math.max(0, Math.ceil((reset - now) / 60_000))
+        const duration = [
+          minutes >= 60 ? t('ago.h', { n: Math.floor(minutes / 60) }) : '',
+          t('ago.min', { n: minutes % 60 }),
+        ]
+          .filter(Boolean)
+          .join(' ')
+        return (
+          <div className="limits-exhausted" key={w.id}>
+            <strong className={passed ? undefined : 'limits-exhausted-title'}>
+              {t(passed ? 'limits.agyPending' : 'limits.agyExhausted')}
+            </strong>{' '}
+            · {agyWindowLabel(w, t)}
+            {passed ? (
+              <div>{t('limits.agyResetPassed')}</div>
+            ) : (
+              <>
+                <div>
+                  <b>{t('limits.agyRemaining')}</b>
+                </div>
+                {reset === null ? (
+                  <div>{t('limits.agyResetUnknown')}</div>
+                ) : (
+                  <>
+                    <div>{t('limits.agyReset', { when: resetWhen(reset, t, now, true) })}</div>
+                    <div className="limits-countdown">{t('limits.agyCountdown', { duration })}</div>
+                  </>
+                )}
+              </>
+            )}
+          </div>
+        )
+      })}
+      {ordinary.length > 0 && (
+        <p>
+          <b>{t('limits.used')}</b>{' '}
+          {ordinary.map((w, i) => {
+            const text = `${agyWindowLabel(w, t)}: ${Math.round(w.usedPercentage)}%`
+            const tip = isAgyThirdParty(w.id) ? t('limits.agyOtherModelsHint') : undefined
+            return (
+              <Fragment key={w.id}>
+                {i > 0 && ' · '}
+                {tip ? <span title={tip}>{text}</span> : text}
+              </Fragment>
+            )
+          })}
+        </p>
+      )}
       {ahead.map(f => (
         <p key={f.key} className={f.out ? 'limits-warning' : ''} title={f.tip}>
           {f.text}
         </p>
       ))}
-      <p>{t(lim.source === 'statusline' ? 'limits.agyHint' : 'limits.unknownSource', { time })}</p>
-      <p className={lim.stale ? 'limits-warning' : ''}>
-        {t(lim.stale ? 'limits.agyStale' : 'limits.localReport', { time })}
-      </p>
+      {exhausted.length ? (
+        <p className={lim.stale ? 'limits-warning' : ''}>
+          {t(lim.stale ? 'limits.agyObservedStale' : 'limits.agyObserved', { time })}
+        </p>
+      ) : (
+        <>
+          <p>{t(lim.source === 'statusline' ? 'limits.agyHint' : 'limits.unknownSource', { time })}</p>
+          <p className={lim.stale ? 'limits-warning' : ''}>
+            {t(lim.stale ? 'limits.agyStale' : 'limits.localReport', { time })}
+          </p>
+        </>
+      )}
     </>
   )
 }

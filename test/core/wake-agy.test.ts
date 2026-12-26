@@ -3,11 +3,12 @@
 // `agySleeperPane`, `agySleepingOf`, `agyWoken`, `findAgySleeper`, and `agyProcessOf`.
 import { describe, expect, test } from 'bun:test'
 import { agyProcessOf } from '../../src/adapters/agy-processes.ts'
-import { agyDraft, agyFeedbackSurvey } from '../../src/core/dialogs/agy-dialogs.ts'
+import { agyDraft, agyFeedbackSurvey, agyQuotaScreen } from '../../src/core/dialogs/agy-dialogs.ts'
 import { inputDraft } from '../../src/core/dialogs/input-box.ts'
 import {
   type AgySleeper,
   type AgySnapshot,
+  agyReportArgs,
   agyResumeArgv,
   agySleeperPane,
   agySleepingOf,
@@ -24,7 +25,90 @@ const ID = '509dfc37-b58e-4851-9988-a8c7befe9f0d'
 const ID2 = '18fb0773-7c19-4e3d-8e9b-ceadaef29211'
 const RULE = '─'.repeat(50)
 
+describe('agyReportArgs (#1525)', () => {
+  const at = 1_760_000_000_123
+  const seqOn = (platform: string): string | undefined => agyReportArgs('w1:p2', ID, null, at, platform)[8]
+
+  test("the seq is in the unit herdr's own agy hook counts in: nanoseconds in its sh, milliseconds in its PowerShell", () => {
+    expect(seqOn('linux')).toBe('1760000000123000000')
+    expect(seqOn('darwin')).toBe('1760000000123000000')
+    expect(seqOn('win32')).toBe('1760000000123')
+  })
+
+  test("herdr takes the hook's next report after the board's, on each platform", () => {
+    // herdr drops a report whose seq is not greater than the last one's. The hook's, a millisecond later.
+    const next = { linux: 1_760_000_000_124_000_000n, darwin: 1_760_000_000_124_000_000n, win32: 1_760_000_000_124n }
+    for (const [platform, hook] of Object.entries(next)) expect(hook).toBeGreaterThan(BigInt(seqOn(platform) ?? 0))
+  })
+
+  test('the rest as before: the source, the agent, the conversation, and its transcript when there is one', () => {
+    const args = [
+      'pane',
+      'report-agent-session',
+      'w1:p2',
+      '--source',
+      'herdr:antigravity_cli',
+      '--agent',
+      'agy',
+      '--seq',
+    ]
+    expect(agyReportArgs('w1:p2', ID, null, at, 'linux')).toEqual([
+      ...args,
+      '1760000000123000000',
+      '--agent-session-id',
+      ID,
+    ])
+    expect(agyReportArgs('w1:p2', ID, '/home/me/a b.jsonl', at, 'linux').slice(9)).toEqual([
+      '--agent-session-id',
+      ID,
+      '--agent-session-path',
+      '/home/me/a b.jsonl',
+    ])
+  })
+})
+
 describe('agyDraft', () => {
+  const auto = 'Auto mode: edits & safe commands auto-approved (shift+tab to cycle)'
+  const box = (text: string) => [RULE, `\x1b[38;5;12m>\x1b[0m ${text}`, RULE].join('\n')
+
+  test.each([
+    auto,
+    'Accept-edits mode: file edits auto-approved (shift+tab to cycle)',
+    'Plan mode: research & plan only (shift+tab to cycle)',
+    'Best-of-N mode: parallel arms, /model to pick models (shift+tab to cycle)',
+  ])('only ignores the coloured mode placeholder: %s', hint => {
+    expect(agyDraft(box(`\x1b[38;5;8m${hint}\x1b[0m`))).toBe('')
+    expect(agyDraft(box(`\x1b[90m${hint}\x1b[39m`))).toBe('')
+    expect(agyDraft(box(hint))).toBe(hint)
+  })
+
+  test.each(['38;2;128;128;128', '97', '0;90'])('recognises a mode hint in SGR %s', colour => {
+    expect(agyDraft(box(`\x1b[${colour}m${auto}\x1b[0m`))).toBe('')
+  })
+
+  test.each([27, 0])('distinguishes a hint from a typed copy after a reverse cursor and SGR %i', reset => {
+    const cursor = `\x1b[7mA\x1b[${reset}m`
+    expect(agyDraft(box(`${cursor}\x1b[38;5;8m${auto.slice(1)}\x1b[0m`))).toBe('')
+    expect(agyDraft(box(cursor + auto.slice(1)))).toBe(auto)
+  })
+
+  test('keeps typed words, mixed colours and unrelated grey text', () => {
+    expect(agyDraft(box(`${auto} please`))).toBe(`${auto} please`)
+    expect(agyDraft(box(`explain ${auto}`))).toBe(`explain ${auto}`)
+    expect(agyDraft(box(`\x1b[90m${auto.replace('mode:', 'mode:\x1b[39m')}`))).toBe(auto)
+    expect(agyDraft(box(`\x1b[48;5;8m${auto}`))).toBe(auto)
+    expect(agyDraft(box('\x1b[90mcheck the PR'))).toBe('check the PR')
+    expect(agyDraft(box(`\x1b[90m${auto}\x1b[0m\n  draft`))).toBe(`${auto}\n  draft`)
+  })
+
+  test('a wrapped mode hint leaves the quota warning at the bottom, a typed copy does not', () => {
+    const id = 'a0a00000-0000-4000-8000-000000000003-1'
+    const banner = `\x1b[31m⚠ Individual quota reached. Please upgrade your subscription to increase your limits.\n\x1b[90mError ID: ${id}\n`
+    const wrapped = auto.replace(' (shift', '\x1b[0m\n  \x1b[90m(shift')
+    expect(agyQuotaScreen(banner + box(`\x1b[90m${wrapped}`)).bottom?.id).toBe(id)
+    expect(agyQuotaScreen(banner + box(auto)).bottom).toBeNull()
+  })
+
   test('reads empty box, dim placeholder, and user-typed text without affecting Claude inputDraft', () => {
     const empty = [
       '● Done.',

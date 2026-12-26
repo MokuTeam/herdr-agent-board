@@ -6,9 +6,12 @@ import {
   DEFAULT_CONFIG,
   itemLane,
   LANE_ID,
+  laneFor,
   laneRank,
   normalizeConfig,
   resolveSpawnLane,
+  resolveSpawnSub,
+  subLanesIn,
 } from '../../src/core/categories.ts'
 import { useLanguage } from '../../src/core/lang.ts'
 import type { Config } from '../../src/core/types.ts'
@@ -113,4 +116,56 @@ test('itemLane, LANE_ID and resolveSpawnLane (#903)', () => {
   assert.equal(resolveSpawnLane({ explicit: undefined, folderLane: 'acme', callerLane: 'personal' }), 'acme')
   assert.equal(resolveSpawnLane({ explicit: null, folderLane: null, callerLane: 'personal' }), 'personal')
   assert.equal(resolveSpawnLane({ explicit: null, folderLane: null, callerLane: null }), undefined)
+})
+
+test('laneFor (#1251): a sub-lane folder routes to its lane and sub-lane only while sub-lanes are on', () => {
+  const subs = {
+    categories: [
+      {
+        id: 'acme',
+        title: 'Acme',
+        color: 'blue',
+        paths: ['C:\\Clients'],
+        subLanes: [
+          { id: 'ui', paths: ['C:\\Clients\\Web'] },
+          { id: 'api', paths: ['D:\\Api'] },
+        ],
+      },
+      { id: 'globex', title: 'Globex', color: 'blue', paths: ['C:\\Clients\\Web\\Globex'] },
+    ],
+  }
+  // Off: the lanes' own folders only, as before.
+  assert.deepEqual(laneFor(subs, 'C:\\Clients\\Web\\x'), { lane: 'acme' })
+  assert.deepEqual(laneFor(subs, 'D:\\Api'), { lane: null })
+  assert.equal(categoryFor(subs, 'D:\\Api'), null)
+  const on = { ...subs, subLanes: true }
+  assert.deepEqual(laneFor(on, 'c:/clients/web/x'), { lane: 'acme', sub: 'ui' })
+  assert.deepEqual(laneFor(on, 'C:\\Clients\\Other'), { lane: 'acme' })
+  // A sub-lane's folder puts a session in its lane too; the longest folder still wins.
+  assert.deepEqual(laneFor(on, 'D:\\Api\\src'), { lane: 'acme', sub: 'api' })
+  assert.equal(categoryFor(on, 'D:\\Api'), 'acme')
+  assert.deepEqual(laneFor(on, 'C:\\Clients\\Web\\Globex'), { lane: 'globex' })
+  // What config.json lists that is no sub-lane is left out, a hand-edited id that is none too.
+  assert.deepEqual(
+    subLanesIn({ subLanes: [{ id: 'ui' }, null, 'x', { title: 'no id' }, { id: '' }] as never }).map(s => s.id),
+    ['ui'],
+  )
+  assert.deepEqual(
+    subLanesIn({ subLanes: [{ id: 'a/b' }, { id: 'Web App' }, { id: '-x' }, { id: 'web_2' }] as never }).map(s => s.id),
+    ['web_2'],
+  )
+  assert.deepEqual(subLanesIn(null), [])
+})
+
+test('resolveSpawnSub (#1251): the sub-lane of whatever gave the lane, never another', () => {
+  // --lane lane/sub; a bare --lane is the lane itself, whatever the caller's sub-lane.
+  assert.equal(resolveSpawnSub({ explicit: 'acme', explicitSub: 'ui', callerLane: 'acme', callerSub: 'api' }), 'ui')
+  assert.equal(resolveSpawnSub({ explicit: 'acme', callerLane: 'acme', callerSub: 'api' }), undefined)
+  // The folder's, when the folder gives the lane.
+  assert.equal(resolveSpawnSub({ folderLane: 'acme', folderSub: 'ui', callerLane: 'acme', callerSub: 'api' }), 'ui')
+  assert.equal(resolveSpawnSub({ folderLane: 'acme', callerLane: 'acme', callerSub: 'api' }), undefined)
+  // The caller's, only with the caller's lane.
+  assert.equal(resolveSpawnSub({ callerLane: 'acme', callerSub: 'api' }), 'api')
+  assert.equal(resolveSpawnSub({ callerSub: 'api' }), undefined)
+  assert.equal(resolveSpawnSub({}), undefined)
 })

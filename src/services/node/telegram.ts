@@ -136,25 +136,28 @@ export function createNodeTelegram(deps: NodeTelegramDeps): NodeTelegram {
                 },
               }),
           }),
-          wakePane: t =>
-            wakeClaudeEntry(
-              t.pane,
-              (waited ? readSessions()[t.pane] : undefined) ?? sessions[t.pane],
-              t.session ?? '',
-              {
-                herdr,
-                profiles: deps.profiles(),
-                tabs,
-                follow,
-                timeoutMs: wake.wakeTimeoutSec * 1000,
-                platform,
-                timing,
-                reuseLive: true,
-                onAwake: async (pane, wasFreed) => {
-                  if (!wasFreed) await herdr.rename(pane, null).catch(() => {})
-                },
+          wakePane: async t => {
+            const kept = sessions[t.pane]
+            const now = waited ? readSessions() : sessions
+            // Gone from wake's file while it waited (moved to another device, #681): not woken here any
+            // more; tried again, the message is routed anew.
+            if (kept && !Object.values(now).some(e => e.session === kept.session))
+              return { ok: false, why: 'busy', error: `${kept.session} is not kept here any more` }
+            return wakeClaudeEntry(t.pane, now[t.pane] ?? kept, t.session ?? '', {
+              herdr,
+              profiles: deps.profiles(),
+              tabs,
+              follow,
+              timeoutMs: wake.wakeTimeoutSec * 1000,
+              resumeLarge: wake.resumeLarge,
+              platform,
+              timing,
+              reuseLive: true,
+              onAwake: async (pane, wasFreed) => {
+                if (!wasFreed) await herdr.rename(pane, null).catch(() => {})
               },
-            ),
+            })
+          },
         })
         if ('ok' in result) deps.refresh?.()
         return { status: 200, body: { matched: true, result } }

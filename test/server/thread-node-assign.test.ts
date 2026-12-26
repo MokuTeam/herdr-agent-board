@@ -7,6 +7,9 @@
 // - Delivery failures past the wait (node offline, session gone) add a private system notice on
 //   the thread for the owner.
 // - Without `nodes`, `board thread` runs the exact local resolution code with zero board fetches.
+// - A thread handed to a pane (#1446): the session that starts in its terminal gets it, here and on a
+//   node, not the sleeper that had the pane, and after the scheduler gave its line up too; a node's
+//   `pane-<id>` is its own pane; one nobody knows is refused.
 import { expect, onTestFinished, test } from 'bun:test'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -73,7 +76,7 @@ interface ThreadApiView {
     key: string
     lane: string
     status: string
-    assignee: { kind: string; key?: string; name?: string } | null
+    assignee: { kind: string; key?: string; name?: string; terminal?: string } | null
     createdBy: { kind: string; key?: string; name?: string }
   }
   entries: { id: string; type: string; text: string; private?: boolean; author: { kind: string } }[]
@@ -321,9 +324,12 @@ test('owner post wakes and reaches a local sleeping assignee (or creator when un
 
   // Agent post by cleo on a thread created by ben (status watch only, noWake): must NOT wake ben or anna.
   expect((await cli(box, ['thread', 'post', '--session', CLEO, 'atlas-2', 'note from cleo'])).code).toBe(0)
+  // Awake cleo hears atlas-3 is its work (#1314); the sleepers' lines wait.
+  await until(() => prompts(box).length > 0, 15_000)
   await Bun.sleep(400)
   expect(wake.requests().filter(r => r.path === '/wake')).toEqual([])
-  expect(prompts(box)).toEqual([])
+  const handed = '[board reminder from threads] atlas-3 (handed to you) doing: Agent work. More: board thread changes'
+  expect(prompts(box).map(c => [c[2], c[3]])).toEqual([['p3', handed]])
 
   // Status-only owner post on atlas-4 must NOT wake sleeping dan.
   await postApi('/api/threads/atlas-4', { op: 'post', status: 'dropped' })
@@ -344,7 +350,7 @@ test('owner post wakes and reaches a local sleeping assignee (or creator when un
   await postApi('/api/threads/atlas-2', { op: 'post', text: 'please take a look' })
   await until(() => prompts(box, 'p2').some(c => (c[3] ?? '').includes('please take a look')), 15_000)
   expect(wake.requests().some(r => r.path === '/wake' && (r.body as { target?: string })?.target === 'p2')).toBe(true)
-  expect(prompts(box, 'p3')).toEqual([])
+  expect(prompts(box, 'p3').map(c => c[3])).toEqual([handed])
 }, 60_000)
 
 test('owner post wakes and reaches a sleeping node assignee through the node link', async () => {
@@ -568,3 +574,250 @@ test('without nodes: board thread goes down the exact local code with zero board
   expect(dup.stderr).toContain('give its pane')
   expect(fetched).toEqual([])
 })
+
+test('a thread handed to a pane reaches the session that starts there, with its line; an unknown pane is refused', async () => {
+  const box = await sandbox()
+  const cwd = box.dir
+  const NEW = '77777777-7777-4777-8777-777777777777'
+  const at = { pane_id: 'w5:pNZ', terminal_id: 'term-1', cwd }
+  // Only its shell yet, as `spawn-agent` leaves it for the first moments.
+  herdrOf(box, [at])
+  const { url } = await serveBoard(box, { language: 'en', threads: true, scheduleTickSec: 0.2 }, ENV)
+  writeConfig(box, { language: 'en', port: portOf(url), threads: true })
+  const made = await cli(box, ['thread', 'new', '--lane', 'atlas', '--to', 'pane-w5:pNZ', 'Map the prices'])
+  expect(made).toEqual({ code: 0, stdout: 'ok · atlas-1 · doing · w5:pNZ\n', stderr: '' })
+  expect((await thread(url, 'atlas-1'))?.head.assignee).toEqual({
+    kind: 'session',
+    key: 'pane-w5:pNZ',
+    name: 'w5:pNZ',
+    terminal: 'term-1',
+  })
+  const none = await cli(box, ['thread', 'set', 'atlas-1', '--assignee', 'pane-w5:pXX'])
+  expect(none.code).toBe(1)
+  expect(none.stderr).toContain('pane-w5:pXX')
+
+  // Another terminal's session in that pane first: nothing of it is typed there.
+  const agent = { agent: 'claude', agent_status: 'idle', terminal_title_stripped: 'mapper' }
+  herdrOf(box, [{ ...at, ...agent, terminal_id: 'term-2', agent_session: { value: DAN } }])
+  await boardHas(url, items => items.some(i => i.key === DAN))
+  await Bun.sleep(600)
+  expect(prompts(box)).toEqual([])
+  expect((await thread(url, 'atlas-1'))?.head.assignee?.key).toBe('pane-w5:pNZ')
+
+  herdrOf(box, [{ ...at, ...agent, agent_session: { value: NEW } }])
+  await waitFor('the line in the new session', async () => prompts(box, 'w5:pNZ').length > 0)
+  expect(prompts(box, 'w5:pNZ')[0]?.join(' ')).toContain('atlas-1 (handed to you) doing: Map the prices')
+  expect((await thread(url, 'atlas-1'))?.head.assignee).toEqual({ kind: 'session', key: NEW, name: 'mapper' })
+}, 60_000)
+
+test('the pane a sleeper had: handed to it, a thread is for the session that starts there, not for the sleeper', async () => {
+  const box = await sandbox()
+  const cwd = box.dir
+  const NEW = '77777777-7777-4777-8777-777777777777'
+  // Up, at a dialog, and not named by herdr yet: the board shows it as the sleeper whose record names the pane.
+  const at = { pane_id: 'w5:pNZ', terminal_id: 'term-1', cwd, agent: 'claude', agent_status: 'blocked' }
+  herdrOf(box, [at])
+  seedCard(box, ANNA, 'anna')
+  const wake = await fakeWake({ sleeping: [{ pane: 'w5:pNZ', session: ANNA, name: 'anna', cwd }] })
+  const cfg = { language: 'en', threads: true, wakeUrl: wake.url, scheduleTickSec: 0.2 }
+  const { url } = await serveBoard(box, cfg, ENV)
+  writeConfig(box, { ...cfg, port: portOf(url) })
+  await boardHas(url, items => items.some(i => i.key === ANNA && i.unnamed === true))
+  const toPane = { kind: 'session', key: 'pane-w5:pNZ', name: 'w5:pNZ', terminal: 'term-1' }
+  // As `spawn-agent` prints it, and as the pane alone.
+  for (const [i, word] of ['pane-w5:pNZ', 'w5:pNZ'].entries()) {
+    const made = await cli(box, ['thread', 'new', '--lane', 'atlas', '--to', word, `Part ${i + 1}`])
+    expect(made).toEqual({ code: 0, stdout: `ok · atlas-${i + 1} · doing · w5:pNZ\n`, stderr: '' })
+    expect((await thread(url, `atlas-${i + 1}`))?.head.assignee).toEqual(toPane)
+  }
+  // The sleeper by its own name is still the sleeper.
+  expect((await cli(box, ['thread', 'new', '--lane', 'atlas', '--to', 'anna', 'For anna'])).code).toBe(0)
+  expect((await thread(url, 'atlas-3'))?.head.assignee).toEqual({ kind: 'session', key: ANNA, name: 'anna' })
+  await Bun.sleep(600)
+  expect((await thread(url, 'atlas-1'))?.head.assignee).toEqual(toPane)
+
+  herdrOf(box, [
+    { ...at, agent_status: 'idle', terminal_title_stripped: 'mapper', agent_session: { value: NEW } },
+    { pane_id: 'w5:pAA', cwd },
+  ])
+  await waitFor('the line in the new session', async () => prompts(box, 'w5:pNZ').length > 0)
+  expect(prompts(box, 'w5:pNZ')[0]?.join(' ')).toContain('(handed to you) doing: Part 1')
+  for (const key of ['atlas-1', 'atlas-2'])
+    expect((await thread(url, key))?.head.assignee).toEqual({ kind: 'session', key: NEW, name: 'mapper' })
+  expect((await thread(url, 'atlas-3'))?.head.assignee?.key).toBe(ANNA)
+}, 60_000)
+
+test('a session that starts after the scheduler gave the line up hears of its work all the same', async () => {
+  const box = await sandbox()
+  const cwd = box.dir
+  const NEW = '77777777-7777-4777-8777-777777777777'
+  const lead = {
+    pane_id: 'p1',
+    cwd,
+    agent: 'claude',
+    agent_session: { value: BEN },
+    agent_status: 'idle',
+    terminal_title_stripped: 'ben',
+  }
+  const at = { pane_id: 'w5:pNZ', terminal_id: 'term-1', cwd }
+  herdrOf(box, [lead, at])
+  seedCard(box, BEN, 'ben')
+  // 0.02 min of patience: 1.2 s.
+  const cfg = { language: 'en', threads: { events: { gapSec: 0 } }, scheduleTickSec: 0.1, scheduleWaitMin: 0.02 }
+  const { url } = await serveBoard(box, cfg, ENV)
+  writeConfig(box, { ...cfg, port: portOf(url) })
+  await boardHas(url, items => items.some(i => i.key === BEN))
+  const argv = ['thread', 'new', '--session', BEN, '--lane', 'atlas', '--to', 'pane-w5:pNZ', 'Map the prices']
+  expect((await cli(box, argv)).code).toBe(0)
+  const waiting = async (): Promise<boolean> => {
+    const body = (await (await fetch(`${url}/api/board`)).json()) as { schedules: { key: string }[] }
+    return body.schedules.some(e => e.key === 'pane-w5:pNZ')
+  }
+  await waitFor('the line that waits for a session', waiting)
+  await waitFor('the line given up', async () => !(await waiting()))
+  expect(prompts(box, 'p1').filter(c => c[3]?.includes('no session started in w5:pNZ'))).toHaveLength(1)
+  expect((await thread(url, 'atlas-1'))?.head).toMatchObject({ status: 'doing', assignee: { key: 'pane-w5:pNZ' } })
+
+  const mapper = { agent: 'claude', agent_status: 'idle', terminal_title_stripped: 'mapper' }
+  herdrOf(box, [lead, { ...at, ...mapper, agent_session: { value: NEW } }])
+  await waitFor('the line in the late session', async () => prompts(box, 'w5:pNZ').length > 0)
+  await Bun.sleep(400)
+  expect(prompts(box, 'w5:pNZ').map(c => c[3])).toEqual([
+    '[board reminder from threads] atlas-1 (handed to you) doing: Map the prices. More: board thread changes',
+  ])
+  expect((await thread(url, 'atlas-1'))?.head.assignee).toEqual({ kind: 'session', key: NEW, name: 'mapper' })
+}, 60_000)
+
+test("a node's pane a sleeper had: the master knows it by its terminal until the session there is named", async () => {
+  const NEW = '88888888-8888-4888-8888-888888888888'
+  const annaPane = (cwd: string): FakePane => ({
+    pane_id: 'p1',
+    terminal_id: 'term-1',
+    agent: 'claude',
+    agent_session: { value: ANNA },
+    agent_status: 'idle',
+    terminal_title_stripped: 'anna',
+    cwd,
+  })
+  const next = (cwd: string, more: FakePane = {}): FakePane => ({
+    pane_id: 'p2',
+    terminal_id: 'term-2',
+    agent: 'claude',
+    agent_status: 'blocked',
+    cwd,
+    ...more,
+  })
+  const wake = await fakeWake()
+  const pair = await nodePair({
+    env: ENV,
+    masterCfg: { threads: true, scheduleTickSec: 0.2 },
+    nodeCfg: () => ({ wakeUrl: wake.url }),
+    panes: (_id, box) => [annaPane(box.dir), next(box.dir)],
+    masterPanes: () => [],
+    nodeSetup: (_id, box) => {
+      wake.sleeping = [{ pane: 'p2', session: CLEO, name: 'cleo', cwd: box.dir }]
+      seedCard(box, ANNA, 'anna')
+      seedCard(box, CLEO, 'cleo')
+    },
+  })
+  const node = pair.nodes[0] as PairNode
+  herdrOf(node.box, [annaPane(node.box.dir), next(node.box.dir)])
+  writeConfig(pair.master.box, { ...pair.masterConfig, port: portOf(pair.master.url) })
+  writeConfig(node.box, {
+    language: 'en',
+    port: portOf(node.url),
+    node: { id: node.id, port: node.doorPort, workRoot: node.box.dir },
+  })
+  await pair.waitDevice(node.id, d => d.link?.state === 'online', 10_000)
+  await boardHas(pair.master.url, items => items.some(i => i.key === `@${node.id}:${CLEO}` && i.unnamed === true))
+  const toPane = { kind: 'session', key: `@${node.id}:pane-p2`, name: 'p2', terminal: 'term-2' }
+  // By a session of the node, and on the master.
+  const made = await cli(node.box, ['thread', 'new', '--session', ANNA, '--lane', 'atlas', '--to', 'pane-p2', 'Prices'])
+  expect(made.code).toBe(0)
+  expect((await thread(pair.master.url, 'atlas-1'))?.head.assignee).toEqual(toPane)
+  for (const [i, word] of [`@${node.id}:pane-p2`, `@${node.id}:p2`].entries()) {
+    expect((await cli(pair.master.box, ['thread', 'new', '--lane', 'atlas', '--to', word, 'Rates'])).code).toBe(0)
+    expect((await thread(pair.master.url, `atlas-${i + 2}`))?.head.assignee).toEqual(toPane)
+  }
+  await Bun.sleep(600)
+  expect((await thread(pair.master.url, 'atlas-1'))?.head.assignee).toEqual(toPane)
+
+  herdrOf(node.box, [
+    annaPane(node.box.dir),
+    next(node.box.dir, {
+      agent_session: { value: NEW },
+      agent_status: 'idle',
+      terminal_title_stripped: 'mapper',
+    }),
+  ])
+  await waitFor('the thread at the new session', async () => {
+    const t = await thread(pair.master.url, 'atlas-1')
+    return t?.head.assignee?.key === `@${node.id}:${NEW}`
+  })
+}, 60_000)
+
+test("a node's pane: its own session hands work to it, and it goes to the session that starts there", async () => {
+  const NEW = '88888888-8888-4888-8888-888888888888'
+  const annaPane = (cwd: string): FakePane => ({
+    pane_id: 'p1',
+    terminal_id: 'term-1',
+    agent: 'claude',
+    agent_session: { value: ANNA },
+    agent_status: 'idle',
+    terminal_title_stripped: 'anna',
+    cwd,
+  })
+  const next = (cwd: string, more: FakePane = {}): FakePane => ({
+    pane_id: 'p2',
+    terminal_id: 'term-2',
+    agent: 'claude',
+    agent_status: 'idle',
+    terminal_title_stripped: 'mapper',
+    cwd,
+    ...more,
+  })
+  // At a dialog when the thread comes, so its line waits.
+  const atDialog = { agent_status: 'blocked' }
+  // The master has a pane of that very name: it is not the one the node's session means.
+  const pair = await nodePair({
+    env: ENV,
+    masterCfg: { threads: true, scheduleTickSec: 0.2 },
+    panes: (_id, box) => [annaPane(box.dir), next(box.dir, atDialog)],
+    masterPanes: box => [next(box.dir, { terminal_id: 'term-9', terminal_title_stripped: 'ben' })],
+    nodeSetup: (_id, box) => seedCard(box, ANNA, 'anna'),
+  })
+  const node = pair.nodes[0] as PairNode
+  herdrOf(node.box, [annaPane(node.box.dir), next(node.box.dir, atDialog)])
+  writeConfig(pair.master.box, { ...pair.masterConfig, port: portOf(pair.master.url) })
+  writeConfig(node.box, {
+    language: 'en',
+    port: portOf(node.url),
+    node: { id: node.id, port: node.doorPort, workRoot: node.box.dir },
+  })
+  await pair.waitDevice(node.id, d => d.link?.state === 'online', 10_000)
+  await boardHas(pair.master.url, items => items.some(i => i.key === `@${node.id}:pane-p2`))
+  const made = await cli(node.box, ['thread', 'new', '--session', ANNA, '--lane', 'atlas', '--to', 'pane-p2', 'Prices'])
+  expect(made.code).toBe(0)
+  expect((await thread(pair.master.url, 'atlas-1'))?.head.assignee).toMatchObject({
+    key: `@${node.id}:pane-p2`,
+    terminal: 'term-2',
+  })
+  const none = await cli(node.box, ['thread', 'set', '--session', ANNA, 'atlas-1', '--assignee', 'pane-p7'])
+  expect(none.code).toBe(1)
+
+  // Another agent in that pane, with no id either: nothing is typed into it.
+  herdrOf(node.box, [annaPane(node.box.dir), next(node.box.dir, { terminal_id: 'term-3' })])
+  await boardHas(pair.master.url, items =>
+    items.some(i => i.key === `@${node.id}:pane-p2` && i.terminal === 'term-3' && i.status !== 'blocked'),
+  )
+  await Bun.sleep(1000)
+  expect(prompts(node.box, 'p2')).toEqual([])
+
+  herdrOf(node.box, [annaPane(node.box.dir), next(node.box.dir, { agent_session: { value: NEW } })])
+  await waitFor('the thread at the new session', async () => {
+    const t = await thread(pair.master.url, 'atlas-1')
+    return t?.head.assignee?.key === `@${node.id}:${NEW}`
+  })
+  await waitFor('its line in the new session', async () => prompts(node.box, 'p2').length > 0)
+  expect(prompts(node.box, 'p2')[0]?.join(' ')).toContain('atlas-1 (handed to you) doing: Prices')
+}, 60_000)

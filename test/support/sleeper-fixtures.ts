@@ -57,7 +57,10 @@ export function transcript(dir: string, cwd: string, session = SID): void {
 }
 
 /** Wake's session file with the session asleep in p1 (its folder and listed id, when given); its text, to compare later. */
-export function asleepInFile(box: Sandbox, o: { cwd: string; profileDir?: string; profile?: string }): string {
+export function asleepInFile(
+  box: Sandbox,
+  o: { cwd: string; profileDir?: string; profile?: string; exited?: boolean },
+): string {
   mkdirSync(stateDir(box), { recursive: true })
   const text = JSON.stringify({
     p1: {
@@ -68,6 +71,7 @@ export function asleepInFile(box: Sandbox, o: { cwd: string; profileDir?: string
       slept_at: SLEPT,
       ...(o.profileDir && { profileDir: o.profileDir }),
       ...(o.profile && { profile: o.profile }),
+      ...(o.exited && { exited: true }),
     },
   })
   writeFileSync(wakeFile(box), text)
@@ -140,6 +144,8 @@ export function herdrAsleep(
       { result: { agent: { agent: 'claude', agent_status: 'idle', agent_session: { value: SID } } } },
     ),
     'agent read': { text: SCREEN },
+    // A wake reads it for Claude's large-session question and its input box (#1293, #1295).
+    'pane read': { text: SCREEN },
     'agent prompt': { result: {} },
     'pane process-info': woken(
       { result: { process_info: { shell_pid: SHELL_PID, foreground_processes: [{ pid: SHELL_PID, name: shell }] } } },

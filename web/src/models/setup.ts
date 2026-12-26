@@ -1,5 +1,5 @@
-// The setup note, the logic without a page: when the toolbar shows it, the list's order, the
-// command that fixes several things shown once on top, and where the list hangs from the note.
+// The setup note, the logic without a page: when the Status popover shows it, the list's order, the
+// command that fixes several things shown once on top, and where the list hangs from the Status button.
 // The server checks (src/core/setup.ts) and sends `setup: { todo, sig }` with the board.
 import type { SetupCheck, SetupLevel, SetupSummary } from '../../../src/core/setup.ts'
 
@@ -92,18 +92,15 @@ const isCheck = (v: unknown): v is SetupCheck =>
 
 /** The board payload's `setup` (null before the server's first check). */
 export const isSetupSummary = (v: unknown): v is SetupSummary =>
-  isRecord(v) && typeof v.todo === 'number' && typeof v.sig === 'string'
+  isRecord(v) &&
+  typeof v.todo === 'number' &&
+  typeof v.sig === 'string' &&
+  (v.machine === undefined || typeof v.machine === 'string')
 
 /** GET /api/setup: the checks, and the summary the board would send. */
-export interface SetupReply {
+export interface SetupReply extends SetupSummary {
   checks: SetupCheck[]
-  todo: number
-  sig: string
 }
 
 export const isSetupReply = (v: unknown): v is SetupReply =>
-  isRecord(v) &&
-  Array.isArray(v.checks) &&
-  v.checks.every(isCheck) &&
-  typeof v.todo === 'number' &&
-  typeof v.sig === 'string'
+  isRecord(v) && Array.isArray(v.checks) && v.checks.every(isCheck) && isSetupSummary(v)

@@ -37,9 +37,7 @@ describe("the sheet's spend tooltip", () => {
       '2026-11-23',
       en,
     )
-    expect(chained).toBe(
-      `${plain} · Counted 2 of 3 sessions of this card · 1 Antigravity session not counted: no spend for Antigravity yet`,
-    )
+    expect(chained).toBe(`${plain} · Counted 2 of 3 sessions of this card · No usage data for 1 Antigravity session`)
     expect(
       spendSheetTooltip(
         { ...SPEND, chain: { sessions: 2, counted: 2, agy: 0, missing: 0, elsewhere: 0 } },
@@ -54,9 +52,7 @@ describe("the sheet's spend tooltip", () => {
         '2026-11-23',
         ru,
       ),
-    ).toBe(
-      `${ruPlain} · Учтено 3 из 5 сессий карточки · 2 сессии Antigravity не учтены: расход Antigravity пока не считается`,
-    )
+    ).toBe(`${ruPlain} · Учтено 3 из 5 сессий карточки · Нет данных о расходе для 2 сессий Antigravity`)
   })
 
   test('names the sessions not read (no file here, or another agent) and the ones counted on another card', () => {

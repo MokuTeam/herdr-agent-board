@@ -219,7 +219,9 @@ export function ServerSetupBody({
   const { phase, plan, progress, facts, choice } = s
   const admin = s.admin.user || DEFAULT_LOGIN
   const running = phase === 'applying' || phase === 'undoing'
-  const busy = running || phase === 'looking'
+  // Apply is done, Test connection waits for the domain.
+  const waiting = phase === 'testing'
+  const busy = running || waiting || phase === 'looking'
   // The last Look was "Install the board on this server" (path B): its plan, its run, its link.
   const installing = s.target === 'install'
   // The last Look was "Remove the board from this server": its plan, its run.
@@ -527,7 +529,8 @@ export function ServerSetupBody({
         aria-label={label}
         // Uncontrolled: the typed password never becomes an attribute of the page.
         defaultValue=""
-        autoComplete="off"
+        // Keeps the browser from filling a saved password in; it may still offer to save the typed one.
+        autoComplete="new-password"
         spellCheck={false}
         disabled={!canEdit}
         onChange={e =>
@@ -570,7 +573,7 @@ export function ServerSetupBody({
   const needs = (p: Plan): boolean =>
     (p.ticks.includes('docker') && !state.docker) ||
     (s.sudo === 'password' && state.password === '' && state.sudoPassword === '' && held === null)
-  const ran = plan && progress && (running || phase === 'done' || phase === 'failed')
+  const ran = plan && progress && (running || waiting || phase === 'done' || phase === 'failed')
   const tunnelWhy = tunnelLookWhy && <p className="access-look-why">{tunnelLookWhy}</p>
   const boardWhy = boardLookWhy && <p className="access-look-why">{boardLookWhy}</p>
   const hostKey = hostKeyLine(s, t)
@@ -585,6 +588,12 @@ export function ServerSetupBody({
       />
       <span>{label}</span>
     </label>
+  )
+
+  const cancelButton = (
+    <button type="button" className="button" disabled={!canEdit} onClick={cancel}>
+      {t('access.cancel')}
+    </button>
   )
 
   // What the last Look's card shows: its hint, its plan, its run and how it ended.
@@ -690,9 +699,7 @@ export function ServerSetupBody({
               )}
             </button>
           )}
-          <button type="button" className="button" disabled={!canEdit} onClick={cancel}>
-            {t('access.cancel')}
-          </button>
+          {cancelButton}
         </div>
       )}
 
@@ -700,6 +707,13 @@ export function ServerSetupBody({
 
       {installing && s.install && (running || phase === 'done' || phase === 'failed') && (
         <InstallRun install={s.install} phase={phase} domain={installDomain} />
+      )}
+
+      {waiting && (
+        <>
+          <p className="access-result">{t('server.panel.testing')}</p>
+          <div className="access-actions">{cancelButton}</div>
+        </>
       )}
 
       {phase === 'failed' && (
@@ -740,7 +754,7 @@ export function ServerSetupBody({
       )}
 
       {phase === 'done' && plan?.kind === 'undo' && <p className="access-result">{t('server.panel.undone')}</p>}
-      {phase === 'done' && s.testAfter && (
+      {(phase === 'done' || waiting) && s.testAfter && (
         <div className="access-test-after">
           <p className="access-sub">{t('server.panel.testAfter')}</p>
           <ul className="access-steps access-after">
@@ -831,6 +845,7 @@ export function ServerSetupBody({
                     : t('server.panel.setUpServer')}
               </button>
             )}
+            {phase === 'looking' && tunnelTarget && cancelButton}
             {s.setup && phase !== 'looking' && (
               <TwoClicks
                 armed={state.undoArmed}
@@ -881,6 +896,7 @@ export function ServerSetupBody({
                   {phase === 'looking' && removing ? t('server.panel.looking') : t('install.remove.button')}
                 </button>
               )}
+              {phase === 'looking' && !tunnelTarget && cancelButton}
             </div>
           </>
         )}

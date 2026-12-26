@@ -7,6 +7,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { getDecision } from '../../src/adapters/decision-store.ts'
+import { noteAnswer } from '../../src/adapters/service-answers.ts'
 import type { AskSpec } from '../../src/core/decisions.ts'
 import { askDecision, holdOpen, withDecisionsDb } from '../../src/services/decisions.ts'
 import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
@@ -172,4 +173,16 @@ test('defaults turned off after the ask: the default already scheduled is droppe
   assert.deepEqual(prompts(box), [])
   assert.equal(runs(box).find(x => x.id === entry)?.result, 'cancelled')
   assert.equal(cardOf(box).ask, 'Merge now?')
+})
+
+// A service's answer taken while the default was already on its way (#1402): asked again right before typing.
+test('an owner service answered meanwhile: the default is not typed', async () => {
+  const box = await sandbox()
+  herdrIdle(box)
+  const r = askedLong(box)
+  inBox(box, () => noteAnswer(r.id, { service: 'trip', hash: 'h', at: Date.now() }))
+  const entry = rowOf(box, r.id)?.entry as string
+  await scheduler(box)
+  await until(() => runs(box).some(x => x.id === entry))
+  assert.deepEqual(prompts(box), [])
 })

@@ -24,7 +24,9 @@ import { agentGet } from '../../adapters/herdr.ts'
 import { createOutbox, type Outbox, type OutboxCall } from '../../adapters/node-outbox.ts'
 import { knobMs } from '../../adapters/pacing.ts'
 import { packSendBundle } from '../../adapters/send-files.ts'
-import { CODEX_AGENT, CODEX_THREAD_TURN, isCodexSession } from '../../core/codex.ts'
+import { AGY_AGENT, AGY_THREAD_TURN, isAgySession } from '../../core/agy.ts'
+import { CLAUDE_THREAD_TURN, CODEX_AGENT, CODEX_THREAD_TURN, isCodexSession } from '../../core/codex.ts'
+import { CLAUDE_AGENT } from '../../core/launch/agents.ts'
 import { SPAWN_FOLLOW_MAX_SEC } from '../../core/launch/spawn-node.ts'
 import {
   fileTooBig,
@@ -93,6 +95,8 @@ const publicOf = (c: OutboxCall): UplinkCall => ({
   files: c.files.map(({ n, name, size, sha256 }) => ({ n, name, size, sha256 })),
   ...(c.self && { self: c.self }),
   ...(c.claimed !== undefined && { claimed: c.claimed }),
+  ...(c.closed && { closed: true as const }),
+  ...(c.own !== undefined && { own: c.own }),
 })
 
 export function createNodeUplink(o: NodeUplinkOptions): NodeUplink {
@@ -179,12 +183,14 @@ export function createNodeUplink(o: NodeUplinkOptions): NodeUplink {
   async function call(raw: unknown): Promise<{ status: number; body: unknown }> {
     if (closed) return { status: 503, body: { error: 'node' } }
     if (!isObject(raw)) return bad('body')
-    const { id: given, cmd, argv, session, lane, files, self, claimed } = raw
+    const { id: given, cmd, argv, session, lane, files, self, claimed, closed: shut, own } = raw
     if (!isText(cmd) || !Array.isArray(argv) || !argv.every(isText) || !isText(session)) return bad('call')
     if (lane !== null && lane !== undefined && !isText(lane)) return bad('lane')
     if (files !== undefined && (!Array.isArray(files) || !files.every(isText))) return bad('files')
     if (given !== undefined && !isCallId(given)) return bad('id')
     if (claimed !== undefined && typeof claimed !== 'boolean') return bad('claimed')
+    if (shut !== undefined && typeof shut !== 'boolean') return bad('closed')
+    if (own !== undefined && typeof own !== 'boolean') return bad('own')
     let validatedSelf: UplinkSelf | undefined
     if (self !== undefined) {
       if ((cmd !== 'thread' && cmd !== 'threads') || argv[0] !== 'verdict') return bad('self')
@@ -204,13 +210,16 @@ export function createNodeUplink(o: NodeUplinkOptions): NodeUplink {
     let forwarded = argv as string[]
     if (turn) {
       const [, phase, stamp, wait, pane, nativeSid = session, marker] = forwarded
+      const agy = !!marker && AGY_THREAD_TURN.test(marker)
+      const claude = !!marker && phase === 'start' && CLAUDE_THREAD_TURN.test(marker)
       if (
         session.startsWith('@') ||
         !nativeSid ||
         nativeSid.startsWith('@') ||
         argv.length < 5 ||
         argv.length > 7 ||
-        (marker !== undefined && (!CODEX_THREAD_TURN.test(marker) || (phase === 'stop' && marker !== 'codex'))) ||
+        (marker !== undefined &&
+          (!(agy || claude || CODEX_THREAD_TURN.test(marker)) || (phase === 'stop' && marker.includes(':')))) ||
         !pane ||
         pane.length > 256 ||
         (phase !== 'start' && phase !== 'stop') ||
@@ -238,7 +247,11 @@ export function createNodeUplink(o: NodeUplinkOptions): NodeUplink {
         !agent?.kind ||
         agent.session !== nativeSid ||
         !knownKey ||
-        (marker && (agent.kind !== CODEX_AGENT || session !== nativeSid || !isCodexSession(nativeSid)))
+        (marker &&
+          (session !== nativeSid ||
+            (agy
+              ? agent.kind !== AGY_AGENT || !isAgySession(nativeSid)
+              : agent.kind !== (claude ? CLAUDE_AGENT : CODEX_AGENT) || !isCodexSession(nativeSid))))
       )
         return {
           status: 200,
@@ -268,6 +281,8 @@ export function createNodeUplink(o: NodeUplinkOptions): NodeUplink {
         files: got.files,
         ...(validatedSelf && { self: validatedSelf }),
         ...(claimed !== undefined && { claimed }),
+        ...(shut === true && { closed: true }),
+        ...(own !== undefined && { own }),
         keep,
         at: Math.max(Date.now(), lastQueuedAt + 1),
       }

@@ -23,13 +23,21 @@ type Settings = Record<string, unknown>
 
 // Ours, from any version: main wrote `node "…agent-board…\src\hook.mjs"` (this branch, until the
 // entrypoints moved, `bun "…"`); now `"<bun>" "…agent-board…/src/entrypoints/hook.ts"`. The file
-// name comes right after a separator, so `…/prehook.mjs` is someone else's.
-const OUR_HOOK = /agent-board.*[\\/](hook\.mjs|entrypoints[\\/]hook\.ts)/
-const OUR_STATUS_LINE = /agent-board.*[\\/](statusline\.mjs|entrypoints[\\/]statusline\.ts)/
-const OUR_TOAST = /agent-board.*[\\/]toast\.ps1/
+// name comes right after a separator, so `…/prehook.mjs` is someone else's. The .mjs names are
+// common ones: a home folder named like the board (/home/agent-board, a node's) does not make every
+// hook.mjs under it ours (#1168), however Windows spells Users (#1416).
+/** `common` in a folder named like the board, a home folder's own name left out, or `own` under any. */
+const ours = (common: string, own: string): RegExp =>
+  new RegExp(
+    String.raw`(?<![\\/](?:home|[Uu]sers|USERS)[\\/][^\\/]*)agent-board.*[\\/]${common}|agent-board.*[\\/]${own}`,
+  )
+const OUR_HOOK = ours(String.raw`hook\.mjs`, String.raw`entrypoints[\\/]hook\.ts`)
+const OUR_STATUS_LINE = ours(String.raw`statusline\.mjs`, String.raw`entrypoints[\\/]statusline\.ts`)
+// toast.ps1 is as common a name (#1416).
+const OUR_TOAST = ours(String.raw`toast\.ps1`, String.raw`integrations[\\/]toast\.ps1`)
 // On macOS the hook is the Bun entrypoint (boardFiles gives it there only); elsewhere such a hook,
 // in a settings.json copied from a Mac, is left alone as before.
-const OUR_MAC_TOAST = /agent-board.*[\\/](toast\.ps1|entrypoints[\\/]toast\.ts)/
+const OUR_MAC_TOAST = new RegExp(String.raw`${OUR_TOAST.source}|agent-board.*[\\/]entrypoints[\\/]toast\.ts`)
 const MAC_TOAST_FILE = /[\\/]entrypoints[\\/]toast\.ts$/
 export const BOARD_EVENTS = ['SessionStart', 'UserPromptSubmit', 'Stop'] as const
 export const CLAUDE_BOARD_EVENTS = [...BOARD_EVENTS, 'StopFailure'] as const
@@ -220,6 +228,7 @@ export function planSettings(
   const replaced: string[] = []
   const hook = { hooks: [{ type: 'command', command: bunCommand(paths.bun, paths.hook), timeout: 10 }] }
   for (const event of CLAUDE_BOARD_EVENTS) hooks[event] = withOurHook(hooks[event], hook, ours.hook, replaced)
+  hooks.SessionEnd = withOurHook(hooks.SessionEnd, { matcher: 'clear', ...hook }, ours.hook, replaced)
   const [asked, matcher] = QUESTION_HOOK
   hooks[asked] = withOurHook(hooks[asked], { matcher, ...hook }, ours.hook, replaced)
   // Desktop notifications: Windows PowerShell or, on macOS, entrypoints/toast.ts shows them, in the

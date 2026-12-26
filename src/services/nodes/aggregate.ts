@@ -29,9 +29,11 @@ import {
   nodesConfig,
   parseNodeKey,
   statusShown,
+  type UpdateWait,
 } from '../../core/nodes.ts'
 import type { BoardDevice } from '../../core/payload.ts'
 import type { Config, Item } from '../../core/types.ts'
+import { outdatedCloses } from '../closed-veil.ts'
 import { type Clock, realClock } from '../tunnel.ts'
 import { STATUS_MS } from './link.ts'
 import type { NodeLinks } from './links.ts'
@@ -68,6 +70,8 @@ export interface NodeAggregateOptions {
   hostName?: string
   /** A device's update to this board's commit (#590, services/nodes/update.ts), for its row. */
   update?: (id: string) => DeviceUpdate | null
+  /** What that update waits for before it goes by itself (#1454), for the same row. */
+  updateWaits?: (id: string) => UpdateWait | null
   /** Whether a node item is allowed to set `call.parent` to another device's card (#730). */
   allowCallParent?: (device: string, parentKey: string) => boolean
 }
@@ -222,6 +226,13 @@ export function createNodeAggregate(o: NodeAggregateOptions): NodeAggregate {
     return !!cfg?.devices[id]?.link
   }
 
+  /** A device's sessions, marked closed where its board is too old to say so itself (#1642). */
+  function held(id: string, items: Item[]): Item[] {
+    const status = o.links.view().devices.find(v => v.id === id)?.status
+    const shut = outdatedCloses(status, nodesConfig(o.cfg.nodes, host)?.devices[id]?.profiles ?? {})
+    return shut ? items.map(i => (shut(i.profile) ? { ...i, closed: true } : i)) : items
+  }
+
   return {
     part() {
       if (closed || !o.links.on()) return null
@@ -233,9 +244,11 @@ export function createNodeAggregate(o: NodeAggregateOptions): NodeAggregate {
         const got = view.id !== LOCAL && device?.link ? current(view.id) : null
         const status = view.id === LOCAL ? own : view.status
         const update = view.id === LOCAL ? null : (o.update?.(view.id) ?? null)
+        const updateWaits = view.id === LOCAL ? null : (o.updateWaits?.(view.id) ?? null)
         out.devices.push({
           ...boardDevice(view, device, got?.at ?? null, steady(view.id, status)),
           ...(update && { update }),
+          ...(updateWaits && { updateWaits }),
           // Its lanes as it has them (#923), for the device switch on it.
           ...(got?.part.lanes && { lanes: got.part.lanes }),
           ...(got?.part.mokupilotStatus && { mokupilotStatus: got.part.mokupilotStatus }),
@@ -243,7 +256,7 @@ export function createNodeAggregate(o: NodeAggregateOptions): NodeAggregate {
           ...(got?.part.switchTo && { switchTo: got.part.switchTo }),
         })
         if (!got) continue
-        out.items.push(...got.part.items)
+        out.items.push(...held(view.id, got.part.items))
         out.launches.push(...got.part.launches)
         out.schedules.push(...got.part.schedules)
       }
@@ -251,12 +264,14 @@ export function createNodeAggregate(o: NodeAggregateOptions): NodeAggregate {
     },
     devicePart(id) {
       if (closed || !o.links.on() || !remoteOf(id)) return null
-      return current(id)?.part ?? null
+      const part = current(id)?.part
+      return part ? { ...part, items: held(id, part.items) } : null
     },
     find(key) {
       const at = parseNodeKey(key)
       if (closed || !at || !o.links.on() || !remoteOf(at.device)) return undefined
-      return current(at.device)?.part.items.find(i => i.key === key)
+      const found = current(at.device)?.part.items.find(i => i.key === key)
+      return found && held(at.device, [found])[0]
     },
     close() {
       if (closed) return

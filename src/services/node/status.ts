@@ -14,6 +14,7 @@ import { CLAUDE_AGENT, launchAgents } from '../../core/launch/agents.ts'
 import { NODE_API } from '../../core/node-door.ts'
 import type { NodeConfig, NodeStatus } from '../../core/nodes.ts'
 import type { Profile } from '../../core/profiles.ts'
+import { MAX_SPEND_DAYS } from '../../core/spend.ts'
 import type { Item, LaunchSpec, LaunchView } from '../../core/types.ts'
 import { agyOnPath, codexOnPath, piOnPath } from '../launch/launches.ts'
 
@@ -23,6 +24,10 @@ export interface StatusSources {
   node: () => NodeConfig | null
   items: () => Item[]
   launches: () => LaunchView[]
+  /** The launches of the handoffs under way (services/handoff.ts): each counts as a start to its end (#1499). */
+  handoffs?: () => Iterable<string>
+  /** MokuPilot calls whose agent this board runs (#1454, services/node/pilot-call.ts); no `calls` without it. */
+  calls?: () => number
   /** The profiles shown on this board. */
   profiles: () => Profile[]
   /** A profile's applied bundle (services/node/bundle.ts); null before its first. */
@@ -155,11 +160,22 @@ export function createNodeStatus(src: StatusSources): { answer(): Promise<NodeSt
           working: awake.filter(i => i.status === 'working').length,
           asleep: items.length - awake.length,
         },
-        launches: src.launches().filter(l => LIVE.has(l.state)).length,
+        launches: new Set([
+          ...src
+            .launches()
+            .filter(l => LIVE.has(l.state))
+            .map(l => l.id),
+          ...(src.handoffs?.() ?? []),
+        ]).size,
+        ...(src.calls && { calls: src.calls() }),
         workRootFreeMb: (src.freeMb ?? freeMbUnder)(expandHome(node.workRoot, src.home ?? homedir())),
-        profiles: src
-          .profiles()
-          .map(p => ({ id: p.id, loggedIn: loggedIn(p.dir, platform, exists), bundle: src.bundle?.(p.id) ?? null })),
+        profiles: src.profiles().map(p => ({
+          id: p.id,
+          loggedIn: loggedIn(p.dir, platform, exists),
+          bundle: src.bundle?.(p.id) ?? null,
+          // Closed in this computer's own config.json (#1642): the main board sees where its own is not.
+          ...(p.closed && { closed: true as const }),
+        })),
         agents: agentsOf(
           src.launch(),
           src.piFound ?? piOnPath,
@@ -174,6 +190,10 @@ export function createNodeStatus(src: StatusSources): { answer(): Promise<NodeSt
         // Its own profiles (#802): the master starts here without a bundle. Absent: as before.
         ...(node.ownProfiles && { ownProfiles: true as const }),
         ...(functions && { functions }),
+        closedRule: true as const,
+        spendMaxDays: MAX_SPEND_DAYS,
+        answers: true as const,
+        confirms: true as const,
         at: (src.now ?? Date.now)(),
       }
     },

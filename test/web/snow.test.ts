@@ -4,6 +4,24 @@ import { join } from 'node:path'
 import { JSDOM } from 'jsdom'
 import { FROST_KINDS, FROST_SHAPES, frostPictures } from '../../web/src/models/frost.ts'
 import {
+  FADE_IN_SEC,
+  FADE_OUT_SEC,
+  IDLE_TIMEOUT_MS,
+  LIGHT_AFTER,
+  LIGHT_FRAME_MS,
+  MAX_DT,
+  MAX_FLAKES,
+  SLOW_AFTER,
+  SLOW_FRAME_MS,
+  type SnowPace,
+  shouldAnimateSnow,
+  smoothFade,
+  stepFade,
+  targetFlakeCount,
+  tooSlow,
+  viewScale,
+} from '../../web/src/models/season-pace.ts'
+import {
   BOTTOM_FADE_PX,
   brushSnow,
   type CardCol,
@@ -15,8 +33,7 @@ import {
   drainDirty,
   EASTER_EGG_ODDS,
   EMPTY,
-  FADE_IN_SEC,
-  FADE_OUT_SEC,
+  FLAKE_VARIANTS,
   FLOOR_CAP_MAX,
   FLOOR_CARD_GAP,
   FLOOR_EXTRA_GRAINS,
@@ -37,55 +54,44 @@ import {
   ICE_LIGHT_DPR,
   ICE_LIGHT_MAX_PIXELS,
   ICE_MAX_PIXELS,
-  IDLE_TIMEOUT_MS,
   iceLayerScale,
-  isWinterMonth,
   LAND_DEPTH_MIN,
   LEDGE,
   type Ledge,
-  LIGHT_AFTER,
-  LIGHT_FRAME_MS,
   LOW_CAP,
   MASS_LIMIT,
   MAX_CELLS,
-  MAX_DT,
-  MAX_FLAKES,
   MAX_GRAINS,
   MAX_ROWS,
   markAllDirty,
-  PHONE_QUERY,
   paintTile,
   placeGrain,
   planClearPasses,
   ROW_SLACK,
   removeGrain,
   resizeGrid,
-  resolveSnowEnabled,
-  resolveSnowLight,
   rollClearEasterEgg,
   SCALE,
-  SLOW_AFTER,
-  SLOW_FRAME_MS,
-  SNOW_KEY,
-  type SnowPace,
   type SnowWorld,
   SPRAY_CAP,
   seedStaticSnow,
-  shouldAnimateSnow,
-  smoothFade,
+  setSnowWeather,
   spawnFlake,
-  stepFade,
   stepFloorFade,
   stepSnow,
   syncCards,
   TILE,
   TILE_BUDGET_MS,
-  targetFlakeCount,
   tickGrid,
   tileBudget,
-  tooSlow,
-  viewScale,
 } from '../../web/src/models/snow.ts'
+import {
+  isWinterMonth,
+  PHONE_QUERY,
+  resolveSnowEnabled,
+  resolveSnowLight,
+  SNOW_KEY,
+} from '../../web/src/models/winter-choice.ts'
 
 function seqRand(values: readonly number[]): () => number {
   let i = 0
@@ -188,6 +194,9 @@ const flake = (f: Partial<Flake>): Flake => ({
   phase: 0,
   opacity: 0.8,
   seed: 1,
+  variant: 0,
+  angle: 0,
+  spin: 0.4,
   ...f,
 })
 
@@ -283,6 +292,45 @@ describe('flakes: area scaling, 3 depth layers, caps (#1053)', () => {
     expect(mid.vy).toBeLessThan(near.vy)
     expect(far.opacity).toBeLessThan(mid.opacity)
     expect(mid.opacity).toBeLessThan(near.opacity)
+  })
+
+  test('spawnFlake assigns deterministic sprite variants and spin by layer (#1229)', () => {
+    const rand = lcg(2026)
+    const variants = new Set<number>()
+    let sawMid = false
+    let sawNear = false
+    let sawFar = false
+    for (let i = 0; i < 80; i++) {
+      const f = spawnFlake(1440, 900, { rand })
+      expect(f.variant).toBeGreaterThanOrEqual(0)
+      expect(f.variant).toBeLessThan(FLAKE_VARIANTS)
+      expect(Number.isInteger(f.variant)).toBe(true)
+      expect(f.angle).toBeGreaterThanOrEqual(0)
+      expect(f.angle).toBeLessThan(Math.PI * 2)
+      variants.add(f.variant)
+      if (f.layer === 0) {
+        sawFar = true
+        expect(f.spin).toBe(0)
+      } else {
+        if (f.layer === 1) sawMid = true
+        else sawNear = true
+        expect(Math.abs(f.spin)).toBeGreaterThan(0.2)
+      }
+    }
+    expect(sawFar && sawMid && sawNear).toBe(true)
+    expect(variants.size).toBe(FLAKE_VARIANTS)
+
+    // Mid and near flakes rotate steadily in stepSnow while keeping their design; far flakes do not rotate.
+    const w = createSnowWorld(1440, 900, { prefill: false, maxFlakes: 3 })
+    const farF = flake({ x: 100, y: 100, layer: 0, depth: 0.2, radius: 1.3, spin: 0, angle: 1.0, variant: 2 })
+    const midF = flake({ x: 200, y: 100, layer: 1, depth: 0.55, radius: 2.5, spin: 0.5, angle: 1.0, variant: 4 })
+    const nearF = flake({ x: 300, y: 100, layer: 2, depth: 0.9, radius: 4.0, spin: -0.4, angle: 1.0, variant: 6 })
+    w.flakes.push(farF, midF, nearF)
+    for (let i = 0; i < 30; i++) stepSnow(w, 1 / 60, () => 0.5)
+    expect(farF.angle).toBe(1.0)
+    expect(midF.angle).not.toBe(1.0)
+    expect(nearF.angle).not.toBe(1.0)
+    expect([farF.variant, midF.variant, nearF.variant]).toEqual([2, 4, 6])
   })
 
   test('stepSnow clamps huge dt to MAX_DT so flakes do not teleport', () => {
@@ -1278,6 +1326,18 @@ describe('heaps and the layout (#1058)', () => {
     expect(w.dirtyLen).toBeGreaterThan(0)
   })
 
+  test('empty working cards demand no urgent tile paints when their column shifts (#1072)', () => {
+    const { w } = grid(1500, 1300)
+    const cards = (dy: number) =>
+      Array.from({ length: MASS_LIMIT + 2 }, (_, i) =>
+        card(`busy-${i}`, 20 + (i % 5) * 290, 160 + Math.floor(i / 5) * 300 + dy, 'work', 270),
+      )
+    syncCards(w, cards(0), { seed: true })
+    drainDirty(w, () => {})
+    syncCards(w, cards(100))
+    expect(drainDirty(w, () => {}, 0)).toBe(0)
+  })
+
   test('many cards pushed down at once do not ride: their heaps are put where the cards land (#1065)', () => {
     const { w, rand } = grid(1500, 1300)
     const n = MASS_LIMIT + 2
@@ -1617,8 +1677,9 @@ describe('frost by state and the layers (#1053, #1058, #1067)', () => {
     expect(beforeBase).not.toContain('border-radius: inherit')
     expect(beforeBase).toContain('border-radius: var(--r-md, var(--radius));')
     expect(beforeBase).not.toContain('content:')
-    expect(selectorRule(':root[data-snow="1"][data-look="terminal"] .card::before')).toContain(
-      'border-radius: var(--radius);',
+    // The Terminal style's corner is in its own sheet, the only one that reads data-look (look-style.test.ts).
+    expect(readFileSync(join(import.meta.dir, '../../web/styles/look-terminal.css'), 'utf8')).toContain(
+      '\n:root[data-look="terminal"][data-snow="1"] .card::before { border-radius: var(--radius); }\n',
     )
     for (const kind of ['me', 'ext', 'idle']) expect(rule(kind)).toContain('content: ""')
     // The melt and the freeze still fade the whole frost.
@@ -1696,6 +1757,41 @@ describe('frost by state and the layers (#1053, #1058, #1067)', () => {
 })
 
 describe('floor snowdrifts and snowblower clear (#1088)', () => {
+  test('a real snow depth seeds the floor, survives a dry spell and respects clearing (#1260)', () => {
+    const w = createSnowWorld(700, 500, { prefill: false })
+    resizeGrid(w, 700, 500)
+    syncCards(w, [card('a', 35, 120)], { seed: true })
+    const before = onLedge(w, ledgeOf(w, 'a'))
+    const rand = lcg(42)
+    setSnowWeather(w, false, 2)
+    const thin = floorSnowCount(w)
+    expect(thin).toBeGreaterThan(0)
+    setSnowWeather(w, false, 16)
+    const deep = floorSnowCount(w)
+    expect(deep).toBeGreaterThan(thin)
+    expect(onLedge(w, ledgeOf(w, 'a'))).toBe(before)
+    for (let i = 0; i < 600; i++) stepSnow(w, 1 / 30, rand)
+    expect(w.flakes).toHaveLength(0)
+    expect(floorSnowCount(w)).toBe(deep)
+    clearFloorRange(w, 0, w.width)
+    finishFloorClear(w)
+    setSnowWeather(w, false, 16)
+    for (let i = 0; i < 600; i++) stepSnow(w, 1 / 30, rand)
+    expect(floorSnowCount(w)).toBe(0)
+    setSnowWeather(w, true, 16)
+    for (let i = 0; i < 180; i++) stepSnow(w, 1 / 30, rand)
+    expect(w.flakes.length).toBeGreaterThan(0)
+    expect(floorSnowCount(w)).toBeGreaterThan(0)
+    const fallen = floorSnowCount(w)
+    setSnowWeather(w, false, 16)
+    expect(floorSnowCount(w)).toBe(fallen)
+    expect(w.flakes).toHaveLength(0)
+    setSnowWeather(w, false, 0)
+    expect(floorSnowCount(w)).toBe(0)
+    setSnowWeather(w, false, 1000)
+    expect(floorMaxHeight(w)).toBeLessThanOrEqual(FLOOR_CAP_MAX)
+  })
+
   test('floorCapPeak grows from HEAP_CAP.floor to FLOOR_CAP_MAX over FLOOR_GROW_SEC', () => {
     expect(floorCapPeak(0)).toBe(HEAP_CAP.floor)
     expect(floorCapPeak(-10)).toBe(HEAP_CAP.floor)
@@ -2237,20 +2333,20 @@ describe("the light winter and the canvases' pixels (#1206)", () => {
     expect(viewScale(3, true)).toBe(1)
     expect(viewScale(0, false)).toBe(1)
 
-    // The phone of the issue: 390 px wide, a board of 32 cards about 4000 px long, three pixels to one.
+    // The phone of the issue: 390 px wide, a board of 32 cards about 4000 px long (capped by band), three pixels to one.
     const phone = iceLayerScale(390, 3994, 3, true)
     expect(phone).toBeLessThanOrEqual(ICE_LIGHT_DPR)
     expect(390 * 3994 * phone * phone).toBeLessThanOrEqual(ICE_LIGHT_MAX_PIXELS)
-    expect(phone).toBeGreaterThanOrEqual(1)
+    expect(iceLayerScale(390, 1280, 3, true)).toBeGreaterThanOrEqual(1)
     // A short page in the light winter is drawn at ICE_LIGHT_DPR, never at the screen's 3.
     expect(iceLayerScale(390, 844, 3, true)).toBe(ICE_LIGHT_DPR)
     expect(iceLayerScale(390, 844, 1, true)).toBe(1)
 
-    // The full winter is as before on what fitted before: the view's scale, else 1.
+    // The full winter keeps within ICE_MAX_PIXELS while staying at 1x on desktop boards.
     expect(iceLayerScale(1378, 1587, 1, false)).toBe(1)
-    expect(iceLayerScale(1378, 1400, 2, false)).toBe(2)
+    expect(iceLayerScale(1378, 1400, 2, false)).toBe(1)
     expect(iceLayerScale(1378, 1587, 2, false)).toBe(1)
-    expect(iceLayerScale(390, 3994, 3, false)).toBe(2)
+    expect(iceLayerScale(390, 3994, 3, false)).toBe(1)
 
     // A page too long even for 1 (it had no limit): fewer pixels to a CSS pixel, and still within them.
     for (const light of [false, true]) {
@@ -2268,6 +2364,6 @@ describe("the light winter and the canvases' pixels (#1206)", () => {
         }
       }
     }
-    expect(iceLayerScale(1400, 12_000, 1, false)).toBe(0.5)
+    expect(iceLayerScale(1400, 12_000, 1, false)).toBe(0.35)
   })
 })

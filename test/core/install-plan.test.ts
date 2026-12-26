@@ -2,6 +2,7 @@ import { describe, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import {
   type InstallPaths,
+  isBoardCommand,
   isOurCommand,
   OLD_WAKE_HOOK,
   planSettings,
@@ -32,6 +33,7 @@ const statusCommand =
 const ourHook = { hooks: [{ type: 'command', command: hookCommand, timeout: 10 }] }
 // The same hook on a question form, before its dialog opens (core/held-question.ts).
 const ourAsk = { matcher: 'AskUserQuestion', ...ourHook }
+const ourClear = { matcher: 'clear', ...ourHook }
 const settingsOf = (settings: Record<string, unknown>) => settings.hooks as Record<string, unknown>
 const ourStatusLine = { type: 'command', command: statusCommand }
 
@@ -57,6 +59,7 @@ describe('planSettings', () => {
         UserPromptSubmit: [ourHook],
         Stop: [ourHook],
         StopFailure: [ourHook],
+        SessionEnd: [ourClear],
         PreToolUse: [ourAsk],
       },
       statusLine: ourStatusLine,
@@ -75,6 +78,7 @@ describe('planSettings', () => {
         SessionStart: [own, ourHook],
         Stop: [own, ourHook],
         StopFailure: [ourHook],
+        SessionEnd: [ourClear],
         UserPromptSubmit: [ourHook],
         PreToolUse: [ourAsk],
       },
@@ -110,6 +114,7 @@ describe('planSettings', () => {
       UserPromptSubmit: [ourHook],
       Stop: [ourHook],
       StopFailure: [ourHook],
+      SessionEnd: [ourClear],
       PreToolUse: [ourAsk],
     })
   })
@@ -125,6 +130,7 @@ describe('planSettings', () => {
       PreToolUse: [guard, ourAsk, toast],
       Stop: [ourHook, { hooks: [notify] }],
       StopFailure: [ourHook],
+      SessionEnd: [ourClear],
       Notification: [{ matcher: 'permission_prompt|elicitation_dialog', hooks: [notify] }],
     })
     // main's hook under PreToolUse, or ours from another copy: one entry of ours, this copy's.
@@ -175,6 +181,32 @@ describe('planSettings', () => {
     }
   })
 
+  test('a notification hook of someone else under a home folder named like the board stays (#1416)', () => {
+    const entry = (command: string) => ({ hooks: [{ type: 'command', command }] })
+    const theirs = [
+      'powershell -File "C:\\Users\\agent-board\\.claude\\hooks\\toast.ps1"',
+      'powershell -File "c:\\users\\agent-board\\tools\\toast.ps1"',
+      'pwsh /home/agent-board/hooks/toast.ps1',
+    ].map(entry)
+    // The board's own there, from this copy or another, and one of an older place in a folder of the board.
+    const ours = [
+      'powershell -File "C:\\Users\\agent-board\\AppData\\Roaming\\herdr\\plugins\\agent-board\\src\\integrations\\toast.ps1"',
+      'powershell -File "c:\\users\\agent-board\\board\\src\\integrations\\toast.ps1"',
+      'powershell -File "C:\\Work\\agent-board\\src\\toast.ps1"',
+    ].map(entry)
+    const before = { hooks: { Notification: [...theirs, ...ours] } }
+    const off = planSettings(before, paths, { toast: false })
+    assert.deepEqual(settingsOf(off.settings).Notification, theirs)
+    assert.deepEqual(
+      off.replaced,
+      ours.map(e => e.hooks[0]?.command),
+    )
+    // Theirs alone do not turn the board's on.
+    assert.equal(planSettings({ hooks: { Notification: theirs } }, paths).toast, false)
+    for (const e of theirs) assert.equal(isBoardCommand(e.hooks[0]?.command ?? ''), false)
+    for (const e of ours) assert.equal(isBoardCommand(e.hooks[0]?.command ?? ''), true)
+  })
+
   test('no settings.json yet: hooks and status line from nothing', () => {
     const { settings, replaced, statusLineSet } = planSettings(undefined, paths)
     assert.deepEqual(settings, {
@@ -183,6 +215,7 @@ describe('planSettings', () => {
         UserPromptSubmit: [ourHook],
         Stop: [ourHook],
         StopFailure: [ourHook],
+        SessionEnd: [ourClear],
         PreToolUse: [ourAsk],
       },
       statusLine: ourStatusLine,
@@ -196,7 +229,15 @@ describe('planSettings', () => {
     const first = planSettings({ hooks: { SessionStart: [own] } }, paths).settings
     const second = planSettings(first, paths)
     assert.deepEqual(second.settings, first)
-    assert.deepEqual(second.replaced, [hookCommand, hookCommand, hookCommand, hookCommand, hookCommand, statusCommand])
+    assert.deepEqual(second.replaced, [
+      hookCommand,
+      hookCommand,
+      hookCommand,
+      hookCommand,
+      hookCommand,
+      hookCommand,
+      statusCommand,
+    ])
     assert.equal(second.statusLineSet, true)
   })
 
@@ -218,6 +259,7 @@ describe('planSettings', () => {
         UserPromptSubmit: [ourHook],
         Stop: [ourHook],
         StopFailure: [ourHook],
+        SessionEnd: [ourClear],
         PreToolUse: [ourAsk],
       })
     assert.deepEqual(planSettings({ hooks: { SessionStart: {}, PreToolUse: 5 } }, paths).settings.hooks, {
@@ -225,6 +267,7 @@ describe('planSettings', () => {
       UserPromptSubmit: [ourHook],
       Stop: [ourHook],
       StopFailure: [ourHook],
+      SessionEnd: [ourClear],
       PreToolUse: [ourAsk],
     })
   })
@@ -237,6 +280,7 @@ describe('planSettings', () => {
       UserPromptSubmit: [ourHook],
       Stop: [ourHook],
       StopFailure: [ourHook],
+      SessionEnd: [ourClear],
       PreToolUse: [ourAsk],
     })
   })
@@ -248,6 +292,7 @@ describe('planSettings', () => {
       UserPromptSubmit: [ourHook],
       Stop: [ourHook],
       StopFailure: [ourHook],
+      SessionEnd: [ourClear],
       PreToolUse: [ourAsk],
     })
     assert.equal(quote('C:\\Program Files\\Bun\\bun.exe'), '"C:/Program Files/Bun/bun.exe"')
@@ -324,6 +369,9 @@ describe('isOurCommand', () => {
       'node "C:\\Users\\me\\AppData\\Roaming\\herdr\\plugins\\agent-board\\src\\statusline.mjs"',
       // This branch before the entrypoints moved: bun on PATH, same .mjs files.
       'bun "C:\\Users\\me\\herdr-agent-board\\src\\hook.mjs"',
+      // The board in a home folder named like it (a node's).
+      'node /home/agent-board/agent-board/src/hook.mjs',
+      'node "/home/agent-board/.config/herdr/plugins/agent-board/src/statusline.mjs"',
     ])
       assert.equal(isOurCommand(command), true, command)
   })
@@ -350,6 +398,11 @@ describe('isOurCommand', () => {
       'node "C:\\Users\\me\\agent-board-notes\\prehook.mjs"',
       'node /home/me/agent-board/tools/prestatusline.mjs',
       'bun "/home/me/agent-board/src/myentrypoints/hook.ts"',
+      // Under a home folder named like the board, a node's (#1168).
+      'node "/home/agent-board/.herdr/plugins/herdr-wake/src/hook.mjs" pre-send',
+      'node /home/agent-board/hooks/statusline.mjs',
+      'node "C:\\Users\\agent-board\\tools\\hook.mjs"',
+      'node "c:\\users\\agent-board\\tools\\hook.mjs"',
       'npx ccusage statusline',
       '',
     ])

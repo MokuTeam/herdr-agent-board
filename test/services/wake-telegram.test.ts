@@ -9,6 +9,7 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createProfileHomes } from '../../src/adapters/profile-homes.ts'
 import { findProfileDirs } from '../../src/adapters/profiles.ts'
+import { wakeLogTail } from '../../src/adapters/wake-files.ts'
 import { mergeProfiles, profileSet } from '../../src/core/profiles.ts'
 import { type TelegramTarget, telegramTarget, wakeConfig } from '../../src/core/wake/config.ts'
 import type { RouteItem } from '../../src/core/wake/route.ts'
@@ -18,6 +19,7 @@ import { createWakeEngine, type WakeEngineDeps } from '../../src/services/wake/e
 import { createTelegram } from '../../src/services/wake/telegram.ts'
 import { isolatedHome } from '../support/env.ts'
 import { type FakePane, type FakeWakeHerdr, fakeWakeHerdr } from '../support/fake-wake-herdr.ts'
+import { COMPACTING_SCREEN, resumeScreen } from '../support/resume-screen.ts'
 import { until } from '../support/sandbox.ts'
 import { runningSession, SID } from '../support/wake-fixtures.ts'
 
@@ -328,6 +330,43 @@ test('auto: a message for a sleeping Work session wakes it with --profile work, 
   expect((await engine.status()).telegram).toEqual({ state: 'polling', host: tg.host })
   expect(states).toEqual([{ state: 'polling', host: tg.host }])
   expect(w.log.join('\n')).not.toContain(TOKEN)
+})
+
+test('#1226: a wake that meets the large-session question answers it and delivers after the compaction', async () => {
+  const { w, pane } = workSleeper()
+  startsOnRun(w.io, pane, w.work, 'blocked')
+  w.io.screens['w1:p1'] = resumeScreen()
+  // Enter takes "from summary"; the compaction then takes 100 looks, longer than the wake's timeout.
+  let looks: number | null = null
+  w.io.on(is('pane', 'send-keys', 'w1:p1', 'enter'), () => {
+    looks = 100
+    pane.agent_status = 'working'
+    w.io.screens['w1:p1'] = COMPACTING_SCREEN
+  })
+  w.io.on(is('pane', 'get', 'w1:p1'), () => {
+    if (looks === null || --looks > 0) return
+    pane.agent_status = 'idle'
+    w.io.screens['w1:p1'] = ''
+  })
+  const tg = tgMcp()
+  const { telegram } = router(w, { target: () => targetOf(tg, 'auto') })
+
+  tg.push([item(12)])
+  telegram.start()
+  await until(() => tg.acks.length === 1)
+
+  expect(typed(w.io)).toEqual([
+    ['pane', 'send-keys', 'w1:p1', 'ctrl+u'],
+    ['pane', 'run', 'w1:p1', `board resume ${SID} --profile work`],
+    ['pane', 'send-keys', 'w1:p1', 'enter'],
+    ['agent', 'prompt', 'w1:p1', '[telegram message_id=52]\nпроверь счёт'],
+  ])
+  expect(tg.acks[0]?.body).toEqual({ id: 12, outcome: 'delivered', note: NOTES.woke('Billing chat') })
+  const lines = wakeLogTail(100)
+    .split('\n')
+    .filter(l => l.includes('resume question'))
+  expect(lines).toHaveLength(1)
+  expect(lines[0]).toEndWith('answered the large-session resume question in Billing (w1:p1): summary')
 })
 
 test('a draft in the input box: retried, its note said once', async () => {

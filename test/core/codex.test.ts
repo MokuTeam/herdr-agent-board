@@ -1,11 +1,17 @@
 import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import {
+  codexInputReady,
+  codexLockKeys,
+  codexOpenElsewhere,
+  codexRunOf,
+  codexSaidBetween,
   isCodexItem,
   isCodexSession,
   parseCodexConversation,
   parseCodexTail,
   resumedCodexSession,
+  sameCodexRun,
 } from '../../src/core/codex.ts'
 
 const row = (type: string, payload: Record<string, unknown>) =>
@@ -177,16 +183,197 @@ test('the session a codex command line resumes: only `codex resume <id>`, nothin
   expect(resumedCodexSession(['codex', 'resume', id, '--no-daemon', '-m', 'gpt-6.1-sol'])).toBe(id)
   expect(resumedCodexSession(['/opt/bin/codex', '-c', 'x=1', 'resume', '--no-daemon', id.toUpperCase()])).toBe(id)
   expect(resumedCodexSession(['C:\\Tools\\codex.exe', 'resume', id])).toBe(id)
+  expect(resumedCodexSession(['C:\\Tools\\Codex.EXE', 'resume', id])).toBe(id)
+  expect(resumedCodexSession(['C:\\nvm4w\\nodejs\\codex.cmd', '--no-daemon', 'resume', id])).toBe(id)
+  // Windows npm shim wrapped by cmd.exe as herdr pane process-info reports it
+  expect(
+    resumedCodexSession(['C:\\WINDOWS\\system32\\cmd.exe', '/c', 'codex', '--no-daemon', 'resume', id.toUpperCase()]),
+  ).toBe(id)
+  expect(
+    resumedCodexSession(['cmd.exe', '/d', '/s', '/c', `"C:\\nvm4w\\nodejs\\codex.cmd" --no-daemon resume ${id}`]),
+  ).toBe(id)
+  expect(
+    resumedCodexSession([
+      'C:\\nvm4w\\nodejs\\node.exe',
+      'C:\\nvm4w\\nodejs\\node_modules\\@openai\\codex\\bin\\codex.js',
+      '--no-daemon',
+      'resume',
+      id,
+    ]),
+  ).toBe(id)
+  expect(resumedCodexSession(['node', '/usr/local/bin/codex', 'resume', id])).toBe(id)
+  expect(resumedCodexSession(['pwsh.exe', '-NoProfile', '-File', 'C:\\nvm4w\\nodejs\\codex.ps1', 'resume', id])).toBe(
+    id,
+  )
+  expect(
+    resumedCodexSession([
+      'C:\\Users\\Kiba0\\AppData\\Local\\bun\\bun.exe',
+      'C:\\Work\\Personal\\herdr\\agent-board\\src\\entrypoints\\cli.ts',
+      'resume',
+      '--codex',
+      id,
+    ]),
+  ).toBe(id)
+  expect(resumedCodexSession(['board.cmd', 'resume', '--codex', id])).toBe(id)
+  expect(resumedCodexSession([`C:\\WINDOWS\\system32\\cmd.exe /c codex --no-daemon resume ${id}`])).toBe(id)
   for (const argv of [
     ['codex'],
     ['codex', '--no-daemon'],
     ['codex', 'resume'],
     ['codex', 'resume', '--last'],
+    ['codex', 'resume', '--last', id],
+    ['codex', 'resume', id, '--last'],
+    ['codex', 'resume', 'my-session', id],
     ['codex', 'resume', 'не id'],
+    ['codex', 'exec', 'resume', id],
+    ['codex', 'fork', id],
     ['codex', id],
     ['claude', 'resume', id],
     ['claude', '--resume', id],
+    ['cmd.exe', '/c', 'echo', 'codex', 'resume', id],
+    ['cmd.exe', '/c', 'start', 'codex', 'resume', id],
+    ['cmd.exe', '/c', 'claude', 'resume', id],
+    ['cmd.exe', '/c', `echo hi && codex resume ${id}`],
+    ['pwsh.exe', '-Command', `codex resume ${id}`],
+    ['pwsh.exe', '-NoProfile', '-c', `codex resume ${id}`],
+    ['node', '-e', `codex resume ${id}`],
+    ['node', '-pe', `codex resume ${id}`],
+    ['node', '-ep', `codex resume ${id}`],
+    ['board', 'resume', id],
+    ['board', 'resume', '--agy', id],
     [],
   ])
     expect(resumedCodexSession(argv)).toBeNull()
+})
+
+test('codexOpenElsewhere detects the Codex lock screen without false-matching Ready history', () => {
+  const lockPlain = [
+    '  🔒  This conversation is open in another app                                                             r to retry',
+    '      Close it there and press R to continue here.',
+    '',
+    '   r retry   f fork   ←/esc command center   ctrl+c/q exit   ctrl+t transcript',
+  ].join('\n')
+  const lockAnsi = [
+    '  \x1b[33m🔒\x1b[0m  \x1b[1mThis conversation is open in another app\x1b[0m   \x1b[2mr to retry\x1b[0m',
+    '      Close it there and press R to continue here.',
+    '   r retry   f fork   ←/esc command center   ctrl+c/q exit   ctrl+t transcript',
+  ].join('\n')
+  const lockWrapped = [
+    '  🔒  This conversation is open',
+    '      in another app',
+    '      Close it there and press R to',
+    '      continue here.',
+  ].join('\n')
+  const partialLockOnly = [
+    '  🔒  This conversation is open in another app',
+    '   r retry   f fork   ctrl+c/q exit',
+  ].join('\n')
+  const readyWithHistory = [
+    '• Found: "This conversation is open in another app" / "Close it there and press R to continue here."',
+    '',
+    '› Ask Codex to do anything',
+    '',
+    '  GPT-6.3-Astra high · C:\\Work\\Personal\\MokuPilot-wt-crows · Ready · weekly 96% left',
+    '  ← for agents · ? for shortcuts',
+  ].join('\n')
+
+  expect(codexOpenElsewhere(lockPlain)).toBe(true)
+  expect(codexOpenElsewhere(lockAnsi)).toBe(true)
+  expect(codexOpenElsewhere(lockWrapped)).toBe(true)
+  expect(codexOpenElsewhere(partialLockOnly)).toBe(false)
+  expect(codexOpenElsewhere(readyWithHistory)).toBe(false)
+  expect(codexOpenElsewhere('› Ask Codex to do anything\n  GPT-6.3-Astra · Ready · ? for shortcuts')).toBe(false)
+})
+
+test('codexLockKeys: r may be pressed only on the lock screen with its own hints at the bottom (#1622)', () => {
+  const lock = [
+    '› rename the invoices',
+    '',
+    '  🔒  This conversation is open in another app                                      r to retry',
+    '      Close it there and press R to continue here.',
+    '',
+  ]
+  const hints = '   r retry   f fork   ←/esc command center   ^c/q exit   ^t transcript'
+  expect(codexLockKeys([...lock, hints].join('\n'))).toBe(true)
+  expect(
+    codexLockKeys([...lock, '   \x1b[1mr\x1b[0m retry   f', '   fork   ←/esc command', '   center'].join('\n')),
+  ).toBe(true)
+  const narrow = [
+    '  🔒  This conversation is',
+    '  open in another app',
+    '  r to retry',
+    '      Close it there and',
+    '      press R to continue',
+    '      here.',
+    '',
+    '   r retry   f fork   ←/esc',
+    '  command center   ^c/q exit',
+    '  ^t transcript',
+  ]
+  expect(codexLockKeys(['  Worked for <1s • 23:19', '', ...narrow].join('\n'))).toBe(true)
+  // The hints cut off, or a draft that quotes the screen over Codex's status line.
+  expect(codexLockKeys(lock.join('\n'))).toBe(false)
+  const status = ['', '  GPT-6.1-Sol low · /work/Acme · Helper']
+  const quote = [
+    '› The wake stops at this screen:',
+    '  This conversation is open in another app',
+    '  Close it there and press R to continue here.',
+  ]
+  const more = ['  Can you look why it stays', '  there when the session is', '  free again?']
+  for (const draft of [
+    [...quote, ...more, ...status],
+    [...quote, `  ${hints.trim()}`, ...more, ...status],
+    [quote[0] ?? '', ...more, ...quote.slice(1), `  ${hints.trim()}`, ...status],
+  ])
+    expect(codexLockKeys(draft.join('\n'))).toBe(false)
+})
+
+test('codexInputReady: the update question is no input box, though its hint reads like the status line (#1342)', () => {
+  const asks = readFileSync(new URL('../support/screens/codex-update.txt', import.meta.url), 'utf8')
+  expect(codexInputReady(asks)).toBe(false)
+  expect(codexInputReady(asks.replace('› 1.', '  1.').replace('  2. Skip\n', '› 2. Skip\n'))).toBe(false)
+  expect(codexInputReady('› Ask Codex to do anything\n\n  GPT-6.1-Sol low · /work/Acme · Helper')).toBe(true)
+})
+
+test('a message is in a rollout by its text and when it was written (#1151)', () => {
+  const at = (s: number) => Date.parse('2026-10-20T08:00:00Z') + s * 1000
+  const line = (s: number, role: string, text: string) =>
+    message(role, text).replace('2026-10-20T08:00:00Z', new Date(at(s)).toISOString())
+  const said = (lines: string[], from: number, until = Infinity) =>
+    codexSaidBetween(lines, text => text === 'go on', at(from), until === Infinity ? until : at(until))
+  const lines = [line(0, 'user', 'go on'), line(10, 'assistant', 'go on'), line(20, 'user', 'go on'), 'half a li']
+  expect(said(lines, 15)).toBe(true)
+  // An equal text from before, or from the time the same was sent again.
+  expect(said(lines, 5, 20)).toBe(false)
+  expect(said(lines, 21)).toBe(false)
+  // Not back to that time yet: there may be more before these lines.
+  expect(said([line(10, 'assistant', 'go on')], 5)).toBeUndefined()
+  // A line without its time proves nothing.
+  expect(said([line(0, 'user', 'x'), message('user', 'go on').replace(/"timestamp":"[^"]*",/, '')], 5)).toBe(false)
+})
+
+test('which Codex runs in a pane: its processes and terminal, however it was started (#1342)', () => {
+  const run = (...args: string[][]) =>
+    codexRunOf(
+      'term_1',
+      args.map((a, i) => ({ pid: 11 + i, args: a })),
+    )
+  expect(run(['codex', '-c', 'check_for_update_on_startup=false'])).toBe('11@term_1')
+  expect(run(['node', '/usr/lib/node_modules/@openai/codex/bin/codex.js'], ['/opt/codex/codex'])).toBe('11,12@term_1')
+  expect(run(['C:\\Windows\\System32\\cmd.exe', '/d', '/c', 'codex', '--yolo'])).toBe('11@term_1')
+  // A herdr that gives a command line, not its arguments.
+  expect(run(['"C:\\Program Files\\Codex\\codex.exe" --yolo'])).toBe('11@term_1')
+  expect(run(['bash'], ['codex'])).toBe('12@term_1')
+  expect(run(['bash'])).toBeUndefined()
+  expect(run()).toBeUndefined()
+  expect(codexRunOf(undefined, [{ pid: 11, args: ['codex'] }])).toBeUndefined()
+
+  expect(sameCodexRun('11,12@term_1', '12,11@term_1')).toBe(true)
+  expect(sameCodexRun('11,12@term_1', '12@term_1')).toBe(true)
+  // Started again in the same shell; the same number in another terminal; nothing to go by.
+  expect(sameCodexRun('11,12@term_1', '21,22@term_1')).toBe(false)
+  expect(sameCodexRun('11@term_1', '11@term_2')).toBe(false)
+  expect(sameCodexRun('1@term_1', '11@term_1')).toBe(false)
+  expect(sameCodexRun('', '')).toBe(false)
+  expect(sameCodexRun('@term_1', '@term_1')).toBe(false)
 })

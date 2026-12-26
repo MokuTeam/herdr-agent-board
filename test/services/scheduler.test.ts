@@ -1,11 +1,27 @@
 import { describe, expect, setDefaultTimeout, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { openDb } from '../../src/adapters/db.ts'
+import type { NewEntry } from '../../src/adapters/schedule-store.ts'
+import { getThread } from '../../src/adapters/work-thread-store.ts'
+import { projectFolderName } from '../../src/core/resume.ts'
 import { clockIn, localZone } from '../../src/core/time.ts'
+import { type Party, type ThreadHead, type ThreadsConfig, threadsConfig } from '../../src/core/work-threads.ts'
+import { newThread, postEntry } from '../../src/services/work-threads.ts'
+import { limitScreen } from '../support/limit-screen.ts'
+import { reservedContinuation } from '../support/reserved-continuation.ts'
 import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
 
 setDefaultTimeout(15_000)
@@ -107,6 +123,118 @@ describe('startScheduler', () => {
     assert.equal(read(box, 'aaaaa1'), null)
     assert.equal(runs(box)[0]?.result, 'sent')
   })
+
+  test('a message or a reminder written right after a look at the schedule goes at the next one (#1450)', async () => {
+    const box = await sandbox()
+    herdrWith(box, 'idle')
+    // As every program of the board writes an entry: a file beside it, renamed over it.
+    const replace = (entry: Record<string, unknown>): void => {
+      put(box, { ...entry, id: 'write' })
+      const text = JSON.stringify({ ...JSON.parse(readFileSync(join(dirOf(box), 'write.json'), 'utf8')), id: entry.id })
+      writeFileSync(join(dirOf(box), 'write.tmp'), text)
+      rmSync(join(dirOf(box), 'write.json'))
+      renameSync(join(dirOf(box), 'write.tmp'), join(dirOf(box), `${entry.id}.json`))
+    }
+    const later = Date.now() + HOUR
+    replace({ id: 'aaaab0', text: 'moved up', at: later, next: later })
+    await scheduler(box)
+    for (let i = 1; i <= 3; i++) {
+      await sleep(250) // a look that finds nothing due
+      const from = { key: 's2', name: 'Sender' }
+      replace({ id: `aaaab${i}`, text: `message ${i}`, from, at: Date.now(), next: Date.now() })
+      await until(() => prompts(box).length === i, 5000)
+      assert.match(prompts(box)[i - 1] ?? '', new RegExp(`message ${i}$`))
+    }
+    replace({ id: 'aaaab0', text: 'moved up', at: Date.now(), next: Date.now() })
+    await until(() => prompts(box).length === 4, 5000)
+    assert.equal(prompts(box)[3], '[board reminder] moved up')
+  })
+
+  test.each(['', 'half a sentence'])(
+    'a local Claude Code continuation is typed once, into an empty box only (typed: "%s")',
+    async typed => {
+      const box = await sandbox()
+      const sid = 'cccccccc-1111-4111-8111-111111111111'
+      const agent = { agent: 'claude', agent_status: 'idle', agent_session: { value: sid } }
+      herdrWith(box, 'idle', {
+        'api snapshot': {
+          result: { snapshot: { panes: [{ pane_id: 'p1', ...agent, cwd: box.dir }], tabs: [], workspaces: [] } },
+        },
+        'agent get': { result: { agent } },
+        'agent read': { text: screen(typed) },
+      })
+      reservedContinuation(box, sid)
+      await scheduler(box, { threads: { cases: true } })
+      if (typed) {
+        await until(() => box.calls().some(a => a[0] === 'agent' && a[1] === 'read'))
+        await sleep(1000)
+        expect(prompts(box)).toHaveLength(0)
+      } else {
+        await until(() => prompts(box).length === 1)
+        await sleep(1000)
+        expect(prompts(box)).toHaveLength(1)
+        expect(prompts(box)[0]).toStartWith('[board reminder; thread continuation] ')
+      }
+    },
+  )
+
+  test.each(['its background task runs', 'it ended with a question', 'somebody else is to put it to sleep'] as const)(
+    'a Claude Code continuation is held while %s, and goes once that is over (#1397)',
+    async held => {
+      const box = await sandbox()
+      const sid = 'cccccccc-1111-4111-8111-111111111111'
+      const asleep = held === 'somebody else is to put it to sleep'
+      const task = held === 'its background task runs'
+      const agent = { agent: 'claude', agent_status: 'idle', agent_session: { value: sid } }
+      herdrWith(box, 'idle', {
+        'api snapshot': {
+          result: { snapshot: { panes: [{ pane_id: 'p1', ...agent, cwd: box.dir }], tabs: [], workspaces: [] } },
+        },
+        'agent get': { result: { agent } },
+      })
+      const claude = join(box.env.HOME as string, '.claude')
+      const registry = (status: string): void =>
+        writeFileSync(
+          join(claude, 'sessions', `${sid}.json`),
+          JSON.stringify({ sessionId: sid, kind: 'interactive', pid: process.pid, status }),
+        )
+      mkdirSync(join(claude, 'sessions'), { recursive: true })
+      registry(task ? 'shell' : 'idle')
+      const question = 'Nine are checked. Should I send the old ones too?'
+      const project = join(claude, 'projects', projectFolderName(box.dir))
+      mkdirSync(project, { recursive: true })
+      const line = (type: 'user' | 'assistant', content: unknown): string =>
+        JSON.stringify({ type, timestamp: new Date().toISOString(), message: { role: type, content } })
+      writeFileSync(
+        join(project, `${sid}.jsonl`),
+        `${line('user', 'Send 100')}\n${line('assistant', [{ type: 'text', text: held.includes('question') ? question : 'The build runs.' }])}\n`,
+      )
+      const phase = reservedContinuation(box, sid)
+      // The sleep itself is tried again later, as after a refusal of herdr-wake.
+      const lead = { by: 'agent', from: { key: 's-lead', name: 'Lead' }, at: Date.now(), next: Date.now() + HOUR }
+      if (asleep) put(box, { id: 'aaaaa1', key: sid, kind: 'sleep', idle: true, text: '', ...lead })
+      const entry = (): Stored | undefined =>
+        readdirSync(dirOf(box))
+          .filter(f => /^[0-9a-f]{6}\.json$/.test(f))
+          .map(f => read(box, f.slice(0, 6)))
+          .find((e): e is Stored => e?.kind === 'thread-continuation')
+      await scheduler(box, { threads: { cases: true } })
+      await until(() => entry()?.why === (asleep ? 'sleep' : task ? 'tasks' : 'question'))
+      await sleep(600)
+      expect(prompts(box)).toHaveLength(0)
+      expect(phase()).toBe('queued')
+      // The sleep is taken back; the task ends without a turn of its own; the owner takes the question off on the card.
+      if (asleep) rmSync(join(dirOf(box), 'aaaaa1.json'))
+      else if (task) registry('idle')
+      else {
+        const cards = join(dirOf(box), '..', 'cards')
+        mkdirSync(cards, { recursive: true })
+        writeFileSync(join(cards, `${sid}.json`), JSON.stringify({ dismissed: question }))
+      }
+      await until(() => prompts(box).length === 1)
+      expect(prompts(box)[0]).toStartWith('[board reminder; thread continuation] ')
+    },
+  )
 
   test('continuation recovery failure leaves an ordinary reminder deliverable', async () => {
     const box = await sandbox()
@@ -222,6 +350,27 @@ describe('startScheduler', () => {
     assert.deepEqual(prompts(draft), [])
   })
 
+  test('a Codex pane resumed with `codex resume <id>` that shows a startup dialog, idle to herdr: the entry waits (#1367)', async () => {
+    const sid = '0f3c9a7e-1b2d-4e5f-8a9b-0c1d2e3f4a5b'
+    const box = await sandbox()
+    const pane = { pane_id: 'p1', terminal_id: 'term1', agent: 'codex', agent_status: 'idle', cwd: box.dir }
+    const argv = ['codex', 'resume', sid]
+    box.state({
+      'api snapshot': { result: { snapshot: { panes: [pane], tabs: [], workspaces: [] } } },
+      'agent get': { result: { agent: pane } },
+      'pane process-info': {
+        result: { process_info: { shell_pid: 10, foreground_processes: [{ pid: 11, argv }] } },
+      },
+      'agent read': { text: '› 1. Yes, continue\n  2. No, quit\n\n  Press enter to continue' },
+      'agent prompt': { result: {} },
+    })
+    put(box, { id: 'cdcd13', key: sid, text: 'not into a dialog', at: Date.now() - 1000, next: Date.now() - 1000 })
+    await scheduler(box)
+    await until(() => read(box, 'cdcd13')?.why === 'dialog')
+    await sleep(400)
+    assert.deepEqual(prompts(box), [])
+  })
+
   test.each(['echo', 'no echo', 'pane changed', 'preflight retry'] as const)(
     'Codex RPC success with %s',
     async outcome => {
@@ -293,6 +442,291 @@ describe('startScheduler', () => {
     },
   )
 
+  test.each(['echo', 'no echo'] as const)(
+    'a message to a Codex with no session id yet is its first prompt, seen in the rollout it opens (%s, #1342)',
+    async outcome => {
+      const box = await sandbox()
+      const sid = '0f3c9a7e-1b2d-4e5f-8a9b-0c1d2e3f4a5c'
+      const home = join(box.dir, 'codex')
+      const folder = join(home, 'sessions', '2026', '12', '18')
+      const prompt = '[board reminder] Verify 100% (доставка)'
+      const state = (session?: string) => {
+        const pane = {
+          pane_id: 'p1',
+          terminal_id: 'term_1',
+          agent: 'codex',
+          agent_status: session ? 'working' : 'idle',
+          cwd: box.dir,
+          ...(session && { agent_session: { value: session } }),
+        }
+        box.state({
+          'api snapshot': { result: { snapshot: { panes: [pane], tabs: [], workspaces: [] } } },
+          'pane get': { result: { pane } },
+          'pane process-info': {
+            result: { process_info: { shell_pid: 10, foreground_processes: [{ pid: 11, argv: ['codex'] }] } },
+          },
+          'agent get': { result: { agent: pane } },
+          'agent read': { text: '› \x1b[2mAsk Codex to do anything\x1b[0m\n\n  GPT-6.1-Sol low · /work/Acme · Helper' },
+          'agent prompt': { result: {} },
+        })
+      }
+      state()
+      put(box, {
+        id: 'c0de02',
+        key: 'pane-p1',
+        pane: 'p1',
+        codexRun: '11@term_1',
+        text: 'Verify 100% (доставка)',
+        next: Date.now() - 1000,
+      })
+      box.run(
+        'scheduler',
+        { scheduleTickSec: 0.15, wakeUrl: null },
+        { CODEX_HOME: home, BOARD_CODEX_DELIVERY_MS: outcome === 'echo' ? '10000' : '1500' },
+      )
+      await until(() => prompts(box).length === 1)
+      // Its hook names the session with this prompt, and the rollout begins with it.
+      mkdirSync(folder, { recursive: true })
+      const said = outcome === 'echo' ? prompt : 'something the user typed first'
+      const lines = [
+        { type: 'session_meta', payload: { id: sid, cwd: box.dir } },
+        {
+          type: 'response_item',
+          payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: said }] },
+        },
+      ]
+      writeFileSync(
+        join(folder, `rollout-2026-12-18T09-00-00-${sid}.jsonl`),
+        lines.map(l => `${JSON.stringify(l)}\n`).join(''),
+      )
+      state(sid)
+      if (outcome === 'echo') {
+        await until(() => runs(box).some(run => run.result === 'sent'))
+        expect(read(box, 'c0de02')).toBeNull()
+      } else {
+        await until(() => read(box, 'c0de02')?.why === 'delivery-unknown' && !runs(box).length)
+        await sleep(2500)
+        expect(read(box, 'c0de02')?.why).toBe('delivery-unknown')
+      }
+      expect(prompts(box)).toEqual([prompt])
+    },
+  )
+
+  describe('a delivery to Codex that was not seen in time (#1151)', () => {
+    const SID = '0f3c9a7e-1b2d-4e5f-8a9b-0c1d2e3f4a5d'
+    /** A Codex session with a rollout of its own; `said` writes a user message into it, `at` null without its time. */
+    async function codexBox() {
+      const box = await sandbox()
+      const home = join(box.dir, 'codex')
+      const folder = join(home, 'sessions', '2026', '12', '20')
+      const rollout = join(folder, `rollout-2026-12-20T09-00-00-${SID}.jsonl`)
+      mkdirSync(folder, { recursive: true })
+      writeFileSync(rollout, `${JSON.stringify({ type: 'session_meta', payload: { id: SID, cwd: box.dir } })}\n`)
+      const state = (status: string, typed = '\x1b[2mAsk Codex to do anything\x1b[0m', onBoard = true): void => {
+        const pane = {
+          pane_id: 'p1',
+          terminal_id: 'term_1',
+          agent: 'codex',
+          agent_status: status,
+          agent_session: { value: SID },
+          cwd: box.dir,
+        }
+        box.state({
+          'api snapshot': { result: { snapshot: { panes: onBoard ? [pane] : [], tabs: [], workspaces: [] } } },
+          'pane get': { result: { pane } },
+          'agent get': { result: { agent: pane } },
+          'agent read': { text: `› ${typed}` },
+          'agent prompt': { result: {} },
+        })
+      }
+      state('idle')
+      const said = (text: string, at: number | null = Date.now()): void =>
+        appendFileSync(
+          rollout,
+          `${JSON.stringify({
+            ...(at !== null && { timestamp: new Date(at).toISOString() }),
+            type: 'response_item',
+            payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] },
+          })}\n`,
+        )
+      const start = (env: Record<string, string> = {}, cfg: Record<string, unknown> = {}) =>
+        box.run(
+          'scheduler',
+          { scheduleTickSec: 0.15, wakeUrl: null, ...cfg },
+          { CODEX_HOME: home, BOARD_CODEX_DELIVERY_MS: '300', ...env },
+        )
+      return { box, state, said, start }
+    }
+    /** What is due, but for the entry `id`: the lines the board wrote to a sender. */
+    const lines = (box: Sandbox, key: string): Stored[] =>
+      readdirSync(dirOf(box))
+        .filter(f => /^[\da-f]+\.json$/.test(f))
+        .map(f => JSON.parse(readFileSync(join(dirOf(box), f), 'utf8')))
+        .filter(e => e.key === key)
+
+    test('found later in its rollout, over a restart of the board too, it is sent; an equal text of another time is no proof', async () => {
+      const { box, said, start } = await codexBox()
+      const text = '[board reminder] Verify 100% (доставка)'
+      said(text, Date.now() - 60_000)
+      put(box, { id: 'c0de11', key: SID, text: 'Verify 100% (доставка)', next: Date.now() - 1000 })
+      const proc = start()
+      await until(() => prompts(box).length === 1)
+      await until(() => read(box, 'c0de11')?.why === 'delivery-unknown')
+      await sleep(900)
+      expect(read(box, 'c0de11')?.why).toBe('delivery-unknown')
+      proc.kill()
+      await proc.exited
+      said(text)
+      // What the board that is gone had on its way is left alone for five minutes.
+      put(box, { ...read(box, 'c0de11'), id: 'c0de11', claim: { pid: 1, at: Date.now() - 6 * 60_000 } })
+      start()
+      await until(() => runs(box).length > 0)
+      expect(runs(box).map(r => r.result)).toEqual(['sent'])
+      expect(read(box, 'c0de11')).toBeNull()
+      expect(prompts(box)).toEqual([text])
+    })
+
+    test('not found, it ends once the session is done with its turn: its sender is told once, nothing is typed again', async () => {
+      const { box, state, start } = await codexBox()
+      const from = { key: 'sender-1', name: 'Lead' }
+      put(box, { id: 'c0de12', key: SID, name: 'Helper', text: 'Run it', by: 'agent', from, next: Date.now() - 1000 })
+      start({ BOARD_CODEX_SETTLE_MS: '1500' })
+      await until(() => prompts(box).length === 1)
+      state('working')
+      await sleep(2300)
+      expect(read(box, 'c0de12')?.why).toBe('delivery-unknown')
+      expect(lines(box, 'sender-1')).toEqual([])
+      state('idle')
+      await until(() => read(box, 'c0de12') === null)
+      await until(() => lines(box, 'sender-1').length > 0)
+      await sleep(600)
+      expect(runs(box).map(r => r.result)).toEqual(['delivery-unknown'])
+      const told = lines(box, 'sender-1')
+      expect(told).toHaveLength(1)
+      expect(told[0]).toMatchObject({ alert: true, noWake: true, idle: true })
+      expect(String(told[0]?.text)).toContain('could not confirm that your message to Helper arrived')
+      expect(String(told[0]?.text)).toContain('Run it')
+      expect(prompts(box)).toHaveLength(1)
+    })
+
+    test('a session that stays at work is waited for as long as an entry is tried', async () => {
+      const { box, state, start } = await codexBox()
+      put(box, { id: 'c0de13', key: SID, text: 'Run it', next: Date.now() - 1000 })
+      start({ BOARD_CODEX_SETTLE_MS: '500' }, { scheduleWaitMin: 0.05 })
+      await until(() => prompts(box).length === 1)
+      state('working')
+      await sleep(1500)
+      expect(read(box, 'c0de13')?.why).toBe('delivery-unknown')
+      await until(() => read(box, 'c0de13') === null)
+      expect(runs(box).map(r => r.result)).toEqual(['delivery-unknown'])
+    })
+
+    test('a repeating one goes on to its next time', async () => {
+      const { box, start } = await codexBox()
+      put(box, { id: 'c0de14', key: SID, text: 'Look again', cron: '0 9 1 1 *', next: Date.now() - 1000 })
+      start({ BOARD_CODEX_SETTLE_MS: '600' })
+      await until(() => read(box, 'c0de14')?.missed === 1)
+      const e = read(box, 'c0de14')
+      expect(e?.next).toBeGreaterThan(Date.now())
+      expect(e).not.toHaveProperty('codexTyped')
+      expect(e).not.toHaveProperty('why')
+      expect(prompts(box)).toHaveLength(1)
+    })
+
+    test('two equal messages: one seen is no proof of the other', async () => {
+      const { box, said, start } = await codexBox()
+      put(box, { id: 'c0de15', key: SID, text: 'Go on', next: Date.now() - 1000 })
+      start({ BOARD_CODEX_SETTLE_MS: '2500', BOARD_CODEX_DELIVERY_MS: '500' })
+      await until(() => prompts(box).length === 1)
+      await until(() => read(box, 'c0de15')?.why === 'delivery-unknown')
+      await sleep(700)
+      put(box, { id: 'c0de16', key: SID, text: 'Go on', next: Date.now() - 1000 })
+      await until(() => prompts(box).length === 2)
+      said('[board reminder] Go on')
+      await until(() => runs(box).length === 2)
+      expect(runs(box).map(r => [r.id, r.result])).toEqual([
+        ['c0de16', 'sent'],
+        ['c0de15', 'delivery-unknown'],
+      ])
+      expect(prompts(box)).toHaveLength(2)
+    })
+
+    test('an equal message that a draft turned away was not typed: the first is still looked for', async () => {
+      const { box, state, said, start } = await codexBox()
+      put(box, { id: 'c0de19', key: SID, text: 'Go on', next: Date.now() - 1000 })
+      start({ BOARD_CODEX_SETTLE_MS: '6000' })
+      await until(() => prompts(box).length === 1)
+      await until(() => read(box, 'c0de19')?.why === 'delivery-unknown')
+      state('idle', 'half a line of mine')
+      await sleep(500)
+      put(box, { id: 'c0de1a', key: SID, text: 'Go on', next: Date.now() - 1000 })
+      await until(() => read(box, 'c0de1a')?.why === 'draft')
+      said('[board reminder] Go on')
+      await until(() => runs(box).length === 1)
+      expect(runs(box).map(r => [r.id, r.result])).toEqual([['c0de19', 'sent']])
+      expect(prompts(box)).toHaveLength(1)
+    })
+
+    test('an equal message whose result nobody wrote may have gone in: what shows after it is no proof of the first', async () => {
+      const { box, said, start } = await codexBox()
+      const held = { key: SID, text: 'Go on', why: 'delivery-unknown', next: Date.now() - 9000 }
+      put(box, { ...held, id: 'c0de1b', pendingSince: Date.now() - 9000 })
+      put(box, { ...held, id: 'c0de1c', pendingSince: Date.now() - 3000 })
+      said('[board reminder] Go on')
+      start({ BOARD_CODEX_SETTLE_MS: '1500' })
+      await until(() => runs(box).length === 2)
+      expect(Object.fromEntries(runs(box).map(r => [r.id, r.result]))).toEqual({
+        c0de1b: 'delivery-unknown',
+        c0de1c: 'sent',
+      })
+    })
+
+    test('a tick asks herdr for the sessions once, however many deliveries it looks for', async () => {
+      const { box, start } = await codexBox()
+      const held = { key: 'pane-p9', why: 'delivery-unknown', next: Date.now() - 1000, pendingSince: Date.now() - 1000 }
+      for (const id of ['c0de21', 'c0de22', 'c0de23']) put(box, { ...held, id, text: id })
+      start({}, { scheduleTickSec: 30 })
+      const asked = (): number => box.calls().filter(c => c[0] === 'api' && c[1] === 'snapshot').length
+      await until(() => asked() > 0)
+      await sleep(1000)
+      expect(asked()).toBe(1)
+    })
+
+    test.each([true, false])(
+      'one an older version left held is looked for too (its session on the board: %p)',
+      async onBoard => {
+        const { box, state, said, start } = await codexBox()
+        if (!onBoard) state('idle', undefined, false)
+        const held = { key: SID, why: 'delivery-unknown', next: Date.now() - 2000, pendingSince: Date.now() - 2000 }
+        put(box, { ...held, id: 'c0de17', text: 'Arrived' })
+        put(box, { ...held, id: 'c0de18', text: 'Lost' })
+        said('[board reminder] Arrived')
+        start({ BOARD_CODEX_SETTLE_MS: '2500' })
+        await until(() => runs(box).length === 2)
+        expect(runs(box).map(r => [r.id, r.result])).toEqual([
+          ['c0de17', 'sent'],
+          ['c0de18', 'delivery-unknown'],
+        ])
+        expect(prompts(box)).toEqual([])
+      },
+    )
+  })
+
+  test('a wait for the usage limit is not counted toward scheduleWaitMin; it goes once the limit line is gone', async () => {
+    const box = await sandbox()
+    herdrWith(box, 'idle', { 'agent read': { text: limitScreen() } })
+    put(box, { id: 'ccccc7', text: 'after the reset', at: Date.now() - 1000, next: Date.now() - 1000 })
+    // 0.6 s of tries would give it up.
+    await scheduler(box, { scheduleWaitMin: 0.01 })
+    await until(() => read(box, 'ccccc7')?.why === 'limit')
+    await sleep(1500)
+    assert.equal(read(box, 'ccccc7')?.why, 'limit')
+    assert.deepEqual([prompts(box), runs(box)], [[], []])
+    herdrWith(box, 'idle')
+    await until(() => prompts(box).length === 1)
+    assert.deepEqual(prompts(box), ['[board reminder] after the reset'])
+  })
+
   test('--idle: a working session gets it once it is free; one that stays busy has it logged as missed', async () => {
     const box = await sandbox()
     herdrWith(box, 'working')
@@ -320,6 +754,50 @@ describe('startScheduler', () => {
     assert.equal(cron.missed, 1)
     assert.ok(cron.next > Date.now() - 1000)
     assert.equal(cron.pendingSince, undefined)
+  })
+
+  test('a verdict left to a session that stays in a dialog (#1189): its notice is missed, and the owner is asked', async () => {
+    const box = await sandbox()
+    herdrWith(box, 'blocked')
+    mkdirSync(dirOf(box), { recursive: true })
+    const path = join(dirOf(box), '..', 'board.db')
+    const db = openDb({ path })
+    assert.ok(db)
+    const lead = { kind: 'session', key: 's1', name: 'lead' } as const
+    const ben = { kind: 'session', key: 's2', name: 'ben' } as const
+    const schedule = {
+      list: () => [],
+      add: (e: NewEntry) => {
+        put(box, { id: e.verdictOf ? 'ddddd1' : 'ddddd2', ...e })
+        return { id: 'ddddd1', created: 0, ...e }
+      },
+      takeBack: () => false,
+    }
+    const threads = { verify: { model: 'opus' } }
+    const by = (actor: Party) => ({
+      db,
+      cfg: threadsConfig(threads) as ThreadsConfig,
+      actor,
+      now: Date.now(),
+      schedule,
+    })
+    const { head } = newThread(by(lead), { lane: 'atlas', title: 'Map the prices', verify: true })
+    const live = () => getThread(db, head.id) as ThreadHead
+    postEntry(by(ben), live(), { status: 'done', summary: 'all of them' })
+    postEntry(by({ kind: 'session', key: 's3', name: 'verify-atlas-1' }), live(), {
+      text: 'no access to the orders',
+      status: 'waiting',
+      waitingOn: 'lead: no access to the orders',
+      set: { verdict: 'unsure' },
+      notify: [lead],
+    })
+    expect(read(box, 'ddddd1')).toMatchObject({ key: 's1', verdictOf: head.id })
+    await scheduler(box, { scheduleWaitMin: 0.01, threads })
+    await until(() => live().status === 'owner', 8000)
+    expect(live().waitingOn).toBe('the verifier could not check: no access to the orders')
+    expect(runs(box).find(r => r.id === 'ddddd1')).toMatchObject({ result: 'missed', why: 'dialog' })
+    expect(prompts(box)).toEqual([])
+    db.close()
   })
 
   test('reminders due for one session in one minute go as one prompt, a line each (#306)', async () => {

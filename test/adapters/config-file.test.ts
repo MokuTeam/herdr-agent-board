@@ -7,6 +7,7 @@ import {
   readFileSync,
   renameSync,
   rmdirSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs'
@@ -48,7 +49,7 @@ import {
   takeOverWake,
 } from '../../src/adapters/config-file.ts'
 import { isRecord, renameWithRetry, replaceFile } from '../../src/adapters/json-store.ts'
-import { configDir } from '../../src/adapters/paths.ts'
+import { configDir, stateDir } from '../../src/adapters/paths.ts'
 import { loadProfiles } from '../../src/adapters/profiles.ts'
 import { TimeError } from '../../src/adapters/time-store.ts'
 import { useLanguage } from '../../src/core/lang.ts'
@@ -62,6 +63,7 @@ import { editCalendarSettings } from '../../src/services/calendar-settings.ts'
 import { withNewProject } from '../../src/services/time.ts'
 import { createWakeControl } from '../../src/services/wake/control.ts'
 import { isolatedHome } from '../support/env.ts'
+import { canSymlink } from '../support/fs.ts'
 
 const saved = (): Record<string, unknown> => JSON.parse(readFileSync(configFile(), 'utf8'))
 const seed = (obj: unknown) => {
@@ -384,6 +386,69 @@ test('deleting a category clears it from the cards that named it', () => {
   assert.equal(readCard('c1')?.doing, 'x')
 })
 
+test('sub-lanes of a lane (#1251): made, changed and deleted; a deleted one leaves its cards in the lane', () => {
+  isolatedHome()
+  seed({
+    language: 'en',
+    categories: [
+      { id: 'work', color: 'blue', paths: [] },
+      { id: 'other', color: 'gray', paths: [] },
+    ],
+  })
+  type Cat = { id: string; subLanes?: unknown }
+  const subsOf = (): unknown => (saved().categories as Cat[]).find(c => c.id === 'work')?.subLanes
+  assert.deepEqual(
+    editCategories({ op: 'sub-create', id: 'work', sub: 'UI', title: 'Screens', color: 'red', paths: ['/w/ui'] }),
+    { ok: true },
+  )
+  assert.deepEqual(editCategories({ op: 'sub-create', id: 'work', sub: 'api' }), { ok: true })
+  assert.deepEqual(subsOf(), [
+    { id: 'ui', title: 'Screens', color: 'red', paths: ['/w/ui'] },
+    { id: 'api', title: 'api' },
+  ])
+  assert.equal(editCategories({ op: 'sub-create', id: 'work', sub: 'api' }).ok, false)
+  assert.equal(editCategories({ op: 'sub-create', id: 'nope', sub: 'x' }).ok, false)
+  assert.equal(editCategories({ op: 'sub-create', id: 'work', sub: 'bad/id' }).ok, false)
+  assert.deepEqual(editCategories({ op: 'sub-update', id: 'work', sub: 'api', title: 'API', color: 'green' }), {
+    ok: true,
+  })
+  assert.deepEqual(editCategories({ op: 'sub-update', id: 'work', sub: 'ui', paths: [] }), { ok: true })
+  assert.equal(editCategories({ op: 'sub-update', id: 'work', sub: 'api', title: ' ' }).ok, false)
+  assert.equal(editCategories({ op: 'sub-update', id: 'work', sub: 'gone', title: 'x' }).ok, false)
+  assert.deepEqual(subsOf(), [
+    { id: 'ui', title: 'Screens', color: 'red' },
+    { id: 'api', title: 'API', color: 'green' },
+  ])
+  writeCard('c1', { category: 'work', subLane: 'ui', doing: 'x' })
+  writeCard('c2', { category: 'other', subLane: 'ui' })
+  assert.deepEqual(editCategories({ op: 'sub-delete', id: 'work', sub: 'ui' }), { ok: true })
+  assert.equal(readCard('c1')?.category, 'work')
+  assert.equal(readCard('c1')?.doing, 'x')
+  assert.equal(readCard('c1')?.subLane, undefined)
+  // Another lane's card of the same name stays as it is.
+  assert.equal(readCard('c2')?.subLane, 'ui')
+  // The last one gone, the lane is as it was before it had any.
+  assert.deepEqual(editCategories({ op: 'sub-delete', id: 'work', sub: 'api' }), { ok: true })
+  assert.equal(subsOf(), undefined)
+})
+
+test('deleting a lane takes the sub-lane off its cards too (#1251); a card without one gets nothing new', () => {
+  isolatedHome()
+  seed({
+    language: 'en',
+    categories: [
+      { id: 'work', color: 'blue', paths: [], subLanes: [{ id: 'ui' }] },
+      { id: 'other', color: 'gray', paths: [] },
+    ],
+  })
+  writeCard('c1', { category: 'work', subLane: 'ui' })
+  writeCard('c2', { category: 'work', doing: 'x' })
+  assert.deepEqual(editCategories({ op: 'delete', id: 'work' }), { ok: true })
+  assert.equal(readCard('c1')?.category, undefined)
+  assert.equal(readCard('c1')?.subLane, undefined)
+  assert.deepEqual(Object.keys(readCard('c2') ?? {}).sort(), ['doing', 'doingAt', 'key', 'updatedAt'])
+})
+
 /** A temp home with the default profile folder and two others (isolatedHome's, so no real one). */
 function profileHome(): string {
   const home = join(isolatedHome(), 'home')
@@ -526,6 +591,26 @@ test('editProfiles adds a folder somewhere else, ~ included; not twice, not one 
   expect(editProfiles({ op: 'add', dir: file }, { home })).toEqual({ ok: false, error: `There is no folder ${file}` })
   expect(editProfiles({ op: 'add', dir: 'acme' }, { home })).toEqual({ ok: false, error: 'There is no folder acme' })
   expect(savedIds()).toEqual(['default', 'gamedev', 'work', 'acme'])
+})
+
+test('editProfiles adds none of the board’s own folders: state, config, one inside them, the tunnel key’s; what lies beside that key it does', () => {
+  const home = profileHome()
+  useLanguage('en')
+  const beside = join(home, 'beside')
+  const uploads = join(stateDir(), 'uploads')
+  for (const dir of [uploads, configDir(), beside]) mkdirSync(dir, { recursive: true })
+  seed({ language: 'en', tunnel: { key: join(home, 'id_board') } })
+  for (const dir of [stateDir(), uploads, configDir(), home])
+    expect([dir, editProfiles({ op: 'add', dir }, { home })]).toEqual([
+      dir,
+      { ok: false, error: `${dir} is one of the board’s own folders: a profile needs a folder of its own` },
+    ])
+  if (canSymlink) {
+    symlinkSync(stateDir(), join(home, 'link'))
+    expect(editProfiles({ op: 'add', dir: join(home, 'link') }, { home }).ok).toBe(false)
+  }
+  ok(editProfiles({ op: 'add', dir: beside }, { home }))
+  expect(savedIds()).toEqual(['default', 'gamedev', 'work', 'beside'])
 })
 
 test('a profile edit writes back the file’s own entries: what it does not set stays as typed, and what is no profile stays', () => {

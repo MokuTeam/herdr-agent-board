@@ -28,7 +28,7 @@ export interface Translator {
 }
 
 // herdr's agent status; 'sleeping' is the board's own, for sessions herdr-wake put to sleep.
-export type AgentStatus = 'idle' | 'working' | 'blocked' | 'done' | 'unknown' | 'sleeping'
+export type AgentStatus = 'idle' | 'working' | 'blocked' | 'done' | 'unknown' | 'sleeping' | 'no-pane'
 export type ColumnId = 'work' | 'me' | 'ext' | 'done' | 'idle'
 /** Columns the user can drag a card to. */
 export type Pin = 'me' | 'ext' | 'done' | 'idle'
@@ -49,12 +49,16 @@ export interface TurnMark {
 
 /** The agent's card: what it (or the user) wrote about a session. Unknown fields survive. */
 export interface Card {
-  /** The owner marked this session as a master of its lane or project (#867). */
+  /** Owner-set project master role. Kept on the card through a native session change. */
   teamMaster?: true
+  /** Last presentation observed for the exact native session holding the role. */
+  projectMasterView?: { session: string; agent: string; name: string; cwd: string }
   /** Attribution of a start made by an owner service, kept across status updates. */
   serviceStartBy?: string
   key?: string
   category?: string
+  /** Its sub-lane inside `category` (#1251): read only while config.json turns sub-lanes on. */
+  subLane?: string
   doing?: string
   /** When `doing` was last written (#321): a recap newer than it takes the card's line. */
   doingAt?: number
@@ -73,12 +77,27 @@ export interface Card {
    * it. Handing the browser back, "No reply needed", `board doing` or another ask end it.
    */
   askBrowser?: number
+  /** The thread ask entry that plain question is (#1402); it holds only while `since` is the card's askSince. */
+  askEntry?: { id: string; since: number }
+  /** Questions an owner service confirmed whose line is not typed yet (#1647): an owner's prompt ends that. */
+  confirming?: string[]
   pin?: Pin | ''
   pinAt?: number | ''
   /** Dragged during a turn (the web board writes 1). */
   pinBusy?: boolean | 1 | ''
   dismissed?: string
   name?: string
+  /** Explicit human-readable --name from launch (#1248): fallback above auto-slug, below card.name and native titles. */
+  spawnName?: string
+  /** On a MokuPilot day's card: the name its Claude process ran under, for while the day is away and the process gone (#1498). */
+  dayName?: string
+  /**
+   * On a pane's own card: the terminal whose start left it there until its session has an id, `spawnName`
+   * at the folder-trust dialog (#805) or a launch's lane and the rest (#1506).
+   */
+  spawnTerminal?: string
+  /** Beside `spawnTerminal`: the agent that launch started, the only one its card goes to (#1506). */
+  spawnAgent?: string
   updatedAt?: number
   /** The id of the profile its hooks reported (absent when the folder is no known profile). */
   profile?: string
@@ -96,6 +115,9 @@ export interface Card {
   agyParentClaude?: string | false
   /** The trajectory step count at the start of the last Antigravity user turn (PreInvocation initialNumSteps). */
   agyTurnSteps?: number
+  agyQuotaStep?: number
+  agyQuotaTurn?: import('./agy.ts').AgyQuotaTurn
+  agyQuotaSeen?: string[]
   /** A fork's: the id of the session it is a fork of, and when it started (its copied lines are older). */
   forkOf?: string
   forkAt?: number
@@ -127,6 +149,8 @@ export interface Card {
   lastPromptAt?: number
   /** When Claude Code's Stop or StopFailure hook last fired for this session (#1183). */
   lastStopAt?: number
+  /** Somebody else put it to sleep, and no turn has started since (#1397, entrypoints/thread-turn-hook.ts). */
+  putToSleep?: true
   /** The native sessions it was the card of, oldest first, when it followed one to another id (#1118, core/card-chain.ts). */
   chain?: ChainLink[]
   /** Browser tab takeover and release entries (#1185, core/browser-view.ts). */
@@ -145,6 +169,15 @@ export interface HeldQuestion {
   at: number
 }
 
+/** A sub-lane of a lane (#1251): a light grouping inside it, its folders routing sessions to it. */
+export interface SubLane {
+  id: string
+  title?: string
+  /** A color name as lanes have them; without one it takes its lane's. */
+  color?: string
+  paths?: string[]
+}
+
 export interface Category {
   id: string
   title?: string
@@ -152,6 +185,8 @@ export interface Category {
   paths: string[]
   /** The lane's usual profile. */
   profile?: string
+  /** Its sub-lanes (#1251), read only while config.json turns sub-lanes on. */
+  subLanes?: SubLane[]
 }
 
 export interface LaunchSpec {
@@ -205,6 +240,11 @@ export type LaunchStep =
 /** What kind of failure a launch had, for the hint on its card; 'message': only its first message did not go. */
 export type LaunchFailure = FailureKind | 'message'
 
+export interface TrustTarget {
+  folder: string
+  scope: 'folder' | 'repository'
+}
+
 /** A launch as the board payload shows it. */
 export interface LaunchView {
   by?: string
@@ -216,10 +256,16 @@ export interface LaunchView {
   name: string
   cwd: string
   category: string
+  /** Its sub-lane inside `category` (#1251), while sub-lanes are on and the start names one. */
+  subLane?: string
   workspace: string
   workspaceId: string | null
   state: LaunchState
   step: LaunchStep
+  /** What accepting the dialog will trust. Older nodes only sent cwd. */
+  trustTarget?: TrustTarget
+  /** The dialog it waits at, by name, where no session card names it (a Codex fork, #1407). */
+  dialog?: string
   error: string
   kind: LaunchFailure | ''
   pane: string | null
@@ -240,6 +286,11 @@ export interface LaunchView {
   model?: string | null
   /** The device it starts on, when that is not this computer (#500): its ids carry the device's prefix. */
   device?: string
+  /**
+   * On the board a master sent it to (#1574): the master's own id of the start, which the page that asked
+   * for it has its card by.
+   */
+  asked?: string
   /** A master's start (#504): where it goes, why it waits or was refused, as data the page words. Absent without `nodes`. */
   place?: LaunchPlace
   /** Why it waits for its turn to start (#1207, core/start-gate.ts), while it does. */
@@ -251,6 +302,8 @@ export interface Config {
   categories: Category[]
   placement: 'workspace' | 'tab' | 'overlay'
   workspace: string
+  /** Local server only. Set false to leave Teach auto mode dialogs to the user. */
+  autoCancelTeach?: boolean
   refreshSec: number
   wakeUrl: string | null
   scheduleWaitMin: number
@@ -309,6 +362,8 @@ export interface Config {
   threads?: unknown
   /** Watches (#486, `true` or an object), as config.json has it: read through core/watches.ts watchesConfig. */
   watches?: unknown
+  /** Sub-lanes inside lanes (#1251): `true` or an object turns them on (core/sub-lanes.ts subLanesOn). */
+  subLanes?: unknown
   /** Decisions (#487, `true` or `{ defaults: false }`), as config.json has it: read through core/decisions.ts decisionsConfig. */
   decisions?: unknown
   /** Trusted local Workdesk watcher settings, read only by the board server. */
@@ -384,6 +439,10 @@ export interface TranscriptInfo {
 
 /** A board item: one agent session, merged from herdr, its card and its transcript. */
 export interface Item {
+  /** The session's own card carries the role, including on a paired device. */
+  projectMaster?: true
+  /** A saved role with no current pane or wake record. */
+  projectMasterOffline?: true
   teamMaster?: true
   by?: string
   key: string
@@ -396,9 +455,22 @@ export interface Item {
   autoName: string
   category: string
   categorySet: boolean
+  /** Its sub-lane inside `category` (#1251): only while sub-lanes are on and it has one. */
+  subLane?: string
   column: ColumnId
   attention: Attention
   sleeping?: boolean
+  /**
+   * Asleep in its pane until just now: an agent is up there, but herdr does not name the session yet (#1360).
+   * It may be another session that got the pane, so nothing is this one's by the pane alone (#1446).
+   */
+  unnamed?: true
+  /** A Codex with no session id yet: which one it is, by its process and terminal (core/codex.ts codexRunOf, #1342). */
+  codexRun?: string
+  /** The terminal its pane holds (herdr gives a pane's id out again, never a terminal's); absent when herdr or an older node does not say. */
+  terminal?: string
+  /** On a node, a starting Claude at its folder-trust dialog: what Yes trusts, and the pane's terminal (server only, #805). */
+  trustAsk?: TrustTarget & { terminal: string }
   /** A wake of it waits for its turn to start (#1207, core/start-gate.ts): why. */
   queued?: StartWait
   /** The native sessions its card was the card of, oldest first (#1118, core/card-chain.ts); absent for a card that never moved. */
@@ -459,6 +531,10 @@ export interface Item {
   effortLive?: true
   tool?: ToolCall | null
   question?: string
+  /** A node's own ask when hidden by the column (#1344). While working, '' means cleared. */
+  nodeAsk?: string
+  /** A node card's askEntry, while it holds (#1402). */
+  askEntry?: string
   askSince?: number | null
   activity?: number
   pin?: Pin | ''
@@ -475,6 +551,10 @@ export interface Item {
   call?: CallView | null
   /** A MokuPilot day session (#331, core/mokupilot-day.ts): it has no pane, messages go to its day's inbox. */
   day?: true
+  /** That day does not run now but is not over (#1498): its MokuPilot is closed or crashed, or its computer has just been asleep. What is sent to it waits. */
+  dayAway?: true
+  /** On a node's day card (#1358): the conversations that day had before this one, oldest first; its master follows them (services/day-watches.ts). */
+  dayFrom?: string[]
   /**
    * The owner's service agent (#819, core/team-services.ts): a program with no pane that writes in
    * Team through the board's MCP as this card. Never woken, put to sleep or archived; absent for the others.
@@ -493,6 +573,10 @@ export interface Item {
   profileFolder?: string
   /** The id a start asked for, when it reports another ("wrong profile"). */
   profileWanted?: string
+  /** Its session runs in a closed profile (#1642), as the computer that has it says. */
+  closed?: boolean
+  /** The code a closed profile's session is told for it (adapters/closed-store.ts), for the owner to look up. */
+  code?: string
   /** The Claude folder its records were read from (server only). */
   claudeRoot?: string | null
   /** Its own browser on the board's server (core/desktop.ts); absent when it has none, and always on a PC. */
@@ -535,6 +619,8 @@ export interface Item {
   movedTo?: string
   /** When that move mark was written (`card.moved.at`); absent when unmarked or unrecorded. */
   movedAt?: number
+  /** The device a move takes it to, while the move holds it asleep here (#1582, core/move-device.ts heldMove). */
+  movingTo?: string
   /** The Telegram routing key (`topic:...` or cwd) for this session, populated on nodes (#701). */
   tgKey?: string
   /** Browser tabs currently held by this session (#1185), omitted when none. */

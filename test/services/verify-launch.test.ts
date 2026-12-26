@@ -5,6 +5,7 @@ import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { reportSeq } from '../../src/core/resume.ts'
 import { enterSandbox, sandbox, until } from '../support/sandbox.ts'
 
 const READY = { result: { pane: { pane_id: 'wA:p9', tab_id: 'wA:t9', agent: 'claude', agent_status: 'idle' } } }
@@ -61,6 +62,7 @@ test('with nodes a verifier is never placed: it starts here under the board’s 
     workspace: { id: 'wA', label: 'Alpha' },
     message: 'Check.',
   }
+  const before = Date.now()
   const r = await launches.start(body, [], { sessionId: id, byHand: false })
   assert.ok(r.ok, JSON.stringify(r))
   assert.equal('session' in r, false)
@@ -84,7 +86,8 @@ test('with nodes a verifier is never placed: it starts here under the board’s 
     'claude',
   ])
   assert.equal(reported[7], '--seq')
-  assert.ok(Number(reported[8]) > 0)
+  // In the unit of herdr's own hook (#1511).
+  assert.ok(Number(reported[8]) > reportSeq(before))
   assert.deepEqual(reported.slice(9), ['--agent-session-id', id])
   assert.equal(launches.state(r.id)?.sessionId, id)
   // Any other new start is the placer's, as on main.

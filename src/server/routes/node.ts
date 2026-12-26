@@ -8,11 +8,15 @@
 // The door has checked the Host, the Origin, the master's token and X-Board before they run.
 // `POST /api/node/call`, the other end of the uplink, is this computer's own: nodeCallRoutes,
 // which only the web board's own listener serves (server/app.ts).
+
 import { MAX_BLOB_BYTES } from '../../adapters/bundle-files.ts'
 import { isBranch, isSha } from '../../adapters/fn-git.ts'
 import { isRecord } from '../../adapters/json-store.ts'
+import { isAgySession } from '../../core/agy.ts'
+import { isCodexSession, sameCodexRun } from '../../core/codex.ts'
 import { t } from '../../core/lang.ts'
 import { RELAY_ANSWER_MAX, RELAY_CHUNK_MAX } from '../../core/master-relay.ts'
+import { AGY_CONTINUATION_RECEIPT, CODEX_DELIVERY_RECEIPT, CODEX_NOW } from '../../core/node-door.ts'
 import {
   MAX_BRIDGE_RESPONSE_BYTES,
   MAX_BRIDGE_STREAM_BATCH_BYTES,
@@ -23,6 +27,7 @@ import {
 } from '../../core/pilot-call.ts'
 import { WORKDESK_NODE_REMINDER } from '../../core/workdesk-node-reminder.ts'
 import { WORKDESK_NODE_SESSIONS } from '../../core/workdesk-topology.ts'
+import type { CodexTyped } from '../../services/codex-delivery.ts'
 import type { MoveIn } from '../../services/move-in.ts'
 import type { MoveOut } from '../../services/move-out.ts'
 import type { Answer, NodeBundle } from '../../services/node/bundle.ts'
@@ -42,7 +47,15 @@ import { captureWorkdeskNodeSessions } from '../../services/workdesk-node-roster
 import { json, type Route } from '../http.ts'
 import { doorMaster } from '../node-listener.ts'
 
+/** How much earlier than the master's `age` says a message counts as typed: the time its question may have taken. */
+const RECEIPT_MARGIN_MS = 2000
+
 export interface NodeDoorSources {
+  agyInputAt?: (session: string, digest: string) => number | undefined
+  /** Whether a Codex session of this node took in what was typed then (#1151, services/codex-delivery.ts). */
+  codexTook?: (typed: CodexTyped) => boolean
+  /** The Codex in a pane of this node now (#1407, adapters/herdr.ts codexIn). */
+  codexIn?: (pane: string) => Promise<{ run: string; session: string | null } | null>
   /** `GET /api/node/status` (services/node/status.ts); null once `node` left config.json. */
   status(): Promise<unknown>
   workdeskReminder?(body: unknown): Promise<unknown>
@@ -200,6 +213,58 @@ export function nodeDoorRoutes(o: NodeDoorSources): Route[] {
       },
     },
     ...(o.move ? moveRoutes(o.move) : []),
+    {
+      method: 'POST',
+      path: AGY_CONTINUATION_RECEIPT,
+      async handle(_req, ctx) {
+        const { session, digest } = await ctx.body()
+        if (
+          !o.agyInputAt ||
+          typeof session !== 'string' ||
+          !isAgySession(session) ||
+          typeof digest !== 'string' ||
+          !/^[a-f0-9]{64}$/.test(digest)
+        )
+          return json(400, { error: 'invalid Antigravity receipt query' })
+        return json(200, { found: o.agyInputAt(session, digest) !== undefined })
+      },
+    },
+    {
+      method: 'POST',
+      path: CODEX_DELIVERY_RECEIPT,
+      async handle(_req, ctx) {
+        // `age`, `until`: how many ms ago the master sent it, and the same text once more. This node's own
+        // clock says when that was, as it wrote the rollout.
+        const { session, digest, age, until } = await ctx.body()
+        const ago = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
+        if (
+          !o.codexTook ||
+          typeof session !== 'string' ||
+          !isCodexSession(session) ||
+          typeof digest !== 'string' ||
+          !/^[a-f0-9]{64}$/.test(digest) ||
+          !ago(age) ||
+          (until !== undefined && !ago(until))
+        )
+          return json(400, { error: 'invalid Codex receipt query' })
+        const now = Date.now()
+        // The way here took time too, which `age` does not have.
+        const typed = { session, digest, at: now - age - RECEIPT_MARGIN_MS, ...(ago(until) && { until: now - until }) }
+        return json(200, { found: o.codexTook(typed) })
+      },
+    },
+    {
+      method: 'POST',
+      path: CODEX_NOW,
+      async handle(_req, ctx) {
+        const { pane, run } = await ctx.body()
+        if (!o.codexIn || typeof pane !== 'string' || !/^\w[\w:.-]{0,99}$/.test(pane) || typeof run !== 'string')
+          return json(400, { error: 'invalid Codex query' })
+        const now = await o.codexIn(pane)
+        if (now && !sameCodexRun(run, now.run)) return json(200, { other: true })
+        return json(200, { session: now?.session ?? null })
+      },
+    },
     {
       method: 'GET',
       path: WORKDESK_NODE_SESSIONS,
@@ -663,7 +728,8 @@ export function masterRelayRoute(
 ): Route {
   return {
     method: 'ANY',
-    path: /^\/api\//,
+    // Files of another machine's uploads folder too (#1573).
+    path: /^\/(?:api|uploads)\//,
     async handle(req, ctx) {
       const res = await relay.relay(req, {
         rawPath: ctx.rawPath,
@@ -779,8 +845,9 @@ const SESSION = '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})'
 
 /**
  * A session moved to or from another device (#616, services/move-out.ts, services/move-in.ts): the
- * source's pack, a file of it, the call-off and the finish; the target's check, a blob by its hash,
- * the commit, the settle and its start's state. The master carries the files between them.
+ * source's pack, a file of it, the call-off, the hold and the finish; the target's check, a blob by
+ * its hash, the commit, what came of it (#1529), the settle and its start's state. The master carries
+ * the files between them.
  */
 function moveRoutes(m: { out: MoveOut; in: MoveIn }): Route[] {
   const text = (v: unknown): string => (typeof v === 'string' ? v : '')
@@ -791,7 +858,17 @@ function moveRoutes(m: { out: MoveOut; in: MoveIn }): Route[] {
       async handle(_req, ctx) {
         const body = await ctx.rawBody().catch(() => null)
         if (!isRecord(body)) return json(400, { ok: false, why: 'body' })
-        return json(200, await m.out.pack(text(body.key), text(body.from), body.dryRun === true))
+        const [move, to] = [text(body.move) || undefined, text(body.to) || undefined]
+        return json(200, await m.out.pack(text(body.key), text(body.from), body.dryRun === true, move, to))
+      },
+    },
+    {
+      method: 'POST',
+      path: '/api/node/move/out/abort',
+      async handle(_req, ctx) {
+        const body = await ctx.rawBody().catch(() => null)
+        const move = isRecord(body) ? text(body.move) : ''
+        return move ? json(200, await m.out.callOff(move)) : json(400, { ok: false, why: 'body' })
       },
     },
     {
@@ -810,10 +887,21 @@ function moveRoutes(m: { out: MoveOut; in: MoveIn }): Route[] {
     },
     {
       method: 'POST',
-      path: new RegExp(`^/api/node/move/out/${SESSION}/finish$`),
+      path: new RegExp(`^/api/node/move/out/${SESSION}/hold$`),
       async handle(_req, ctx) {
         const body = await ctx.rawBody().catch(() => null)
-        return json(200, await m.out.finish(ctx.params[0] ?? '', isRecord(body) ? text(body.to) : ''))
+        const [move, to] = isRecord(body) ? [text(body.move), text(body.to)] : ['', '']
+        if (!move || !to) return json(400, { ok: false, why: 'body' })
+        return json(200, await m.out.hold(ctx.params[0] ?? '', move, to))
+      },
+    },
+    {
+      method: 'POST',
+      path: new RegExp(`^/api/node/move/out/${SESSION}/finish$`),
+      async handle(req, ctx) {
+        const body = await bigJson(req)
+        const { to, pack } = isRecord(body) ? body : {}
+        return json(200, await m.out.finish(ctx.params[0] ?? '', text(to), pack))
       },
     },
     {
@@ -834,7 +922,18 @@ function moveRoutes(m: { out: MoveOut; in: MoveIn }): Route[] {
       path: '/api/node/move/in/commit',
       async handle(req) {
         const body = await bigJson(req)
-        return json(200, await m.in.commit(isRecord(body) ? body.pack : undefined))
+        const { pack, move } = isRecord(body) ? body : {}
+        return json(200, await m.in.commit(pack, text(move) || undefined))
+      },
+    },
+    {
+      method: 'POST',
+      path: '/api/node/move/in/outcome',
+      async handle(_req, ctx) {
+        const body = await ctx.rawBody().catch(() => null)
+        const [move, session] = isRecord(body) ? [text(body.move), text(body.session)] : ['', '']
+        if (!move || !session) return json(400, { ok: false, why: 'body' })
+        return json(200, await m.in.outcome(move, session))
       },
     },
     {
@@ -842,7 +941,9 @@ function moveRoutes(m: { out: MoveOut; in: MoveIn }): Route[] {
       path: '/api/node/move/in/settle',
       async handle(req) {
         const body = await bigJson(req)
-        return json(200, m.in.settle(isRecord(body) ? body.pack : undefined))
+        const { pack, move, cancelled } = isRecord(body) ? body : {}
+        const off = Array.isArray(cancelled) ? cancelled.map(String) : []
+        return json(200, m.in.settle(pack, text(move) || undefined, off))
       },
     },
     {

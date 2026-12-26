@@ -119,12 +119,23 @@ export interface ProfileRowView {
   noHooks: boolean
   /** Its start command as one line, typed instead of `launch.claude`; '' for none. */
   command: string
+  /** A closed profile (#1642). */
+  closed?: boolean
+  /** The computers it is not yet in force on, by name. */
+  notYet?: string
 }
 
 /**
  * The panel's rows, every profile in the list's order. A folder that is gone gets no Install: it
  * could only fail, and its row says the folder is not found.
  */
+/** Whether a conversation of `from` moved to profile `to` goes into a closed profile (#1642) it was not in. */
+export const movesIntoClosed = (
+  profiles: readonly BoardProfile[] | undefined,
+  to: string,
+  from: string | null | undefined,
+): BoardProfile | undefined => (to === from ? undefined : profiles?.find(p => p.id === to && p.closed))
+
 export function profileRows(profiles: readonly BoardProfile[], t: Translator): ProfileRowView[] {
   return profiles.map(p => {
     const shown = !p.hidden
@@ -139,6 +150,8 @@ export function profileRows(profiles: readonly BoardProfile[], t: Translator): P
       missing,
       noHooks: shown && !missing && p.hooks === false,
       command: p.command ?? '',
+      ...(p.closed && { closed: true }),
+      ...(p.closed && p.notYet?.length && { notYet: p.notYet.join(', ') }),
     }
   })
 }

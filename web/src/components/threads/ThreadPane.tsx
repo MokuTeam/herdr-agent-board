@@ -6,6 +6,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { sharingOf } from '../../../../src/core/work-threads.ts'
 import { ApiError, api, errorText } from '../../api/client.ts'
+import { useHoldReload } from '../../hooks/useHoldReload.ts'
 import { useTeamRoster } from '../../hooks/useTeamRoster.ts'
 import { useThreadFiles } from '../../hooks/useThreadFiles.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
@@ -14,6 +15,7 @@ import type { Quote } from '../../models/team-chat.ts'
 import { confirmError, ownerPost } from '../../models/team-confirm.ts'
 import { offerPeers, outWord, sendable, sentToast, shareStateOf } from '../../models/work-share.ts'
 import {
+  feedDays,
   feedOf,
   isOwnerParty,
   partyLabel,
@@ -56,12 +58,19 @@ const lineOf = (e: ThreadEntryView): ThreadLine => ({
   ...(e.replyTo && { replyTo: e.replyTo }),
 })
 
-function Files({ entry }: { entry: ThreadEntryView }) {
+function Files({ entry, thread }: { entry: ThreadEntryView; thread: string }) {
   if (!entry.files?.length && !entry.links?.length) return null
   return (
     <div className="wt-files">
       {entry.files?.map(f => (
-        <button type="button" key={f.ref} className="fs-chip wt-file" data-fs="file" data-abs={f.path}>
+        <button
+          type="button"
+          key={f.ref}
+          className="fs-chip wt-file"
+          data-fs="file"
+          data-thread-file={thread}
+          data-attachment={f.previewId ?? f.id ?? ''}
+        >
           {f.name}
           <small>{f.size < 1024 ? `${f.size} B` : `${Math.round(f.size / 1024)} KB`}</small>
         </button>
@@ -131,6 +140,7 @@ export function ThreadPane({ view, onOpen, onBack }: ThreadPaneProps) {
   const [picking, setPicking] = useState(false)
   const files = useThreadFiles()
   const attached = files.of(head.key)
+  useHoldReload(draft.trim() !== '')
   const scroll = useRef<HTMLDivElement | null>(null)
   const feed = feedOf(head, view.entries, view.ask)
   // A close the agent proposed meanwhile is answered by Confirm or Keep open: the box adds a note.
@@ -374,84 +384,83 @@ export function ThreadPane({ view, onOpen, onBack }: ThreadPaneProps) {
             {t('wt.noEntriesHint')}
           </p>
         )}
-        {feed.map((item, i) => {
-          if (item.kind === 'day')
-            return (
-              <div key={`day:${item.at}`} className="team-day">
-                <span>
-                  {new Date(item.at).toLocaleDateString(t.lang, { weekday: 'long', month: 'long', day: 'numeric' })}
-                </span>
-              </div>
-            )
-          const e = item.entry
-          if (item.kind === 'status')
-            return (
-              <div key={`s:${e.id}`} className="wt-notice" data-line={e.id}>
-                <span className="wt-notice-mark" style={{ '--c': statusColor(item.to) }} aria-hidden="true" />
-                <span className="wt-notice-text">
-                  {item.did === 'said' ? (
-                    // The board's own line on a shared thread (entries missing, a history read in).
-                    e.text
-                  ) : (
+        {feedDays(feed).map(({ at, items }) => (
+          <div key={`day:${at}`} className="team-day-group">
+            <div className="team-day">
+              <span>{new Date(at).toLocaleDateString(t.lang, { weekday: 'long', month: 'long', day: 'numeric' })}</span>
+            </div>
+            {items.map((item, i) => {
+              const e = item.entry
+              if (item.kind === 'status')
+                return (
+                  <div key={`s:${e.id}`} className="wt-notice" data-line={e.id}>
+                    <span className="wt-notice-mark" style={{ '--c': statusColor(item.to) }} aria-hidden="true" />
+                    <span className="wt-notice-text">
+                      {item.did === 'said' ? (
+                        // The board's own line on a shared thread (entries missing, a history read in).
+                        e.text
+                      ) : (
+                        <>
+                          <b>{partyLabel(e.author, t('wt.you'))}</b>{' '}
+                          {t(`wt.did.${item.did}`, {
+                            status: statusWord(item.to, t),
+                            verdict: e.set?.verdict ? t(`wt.verdict.${e.set.verdict}`) : '',
+                          })}
+                          {e.set?.summary && item.did !== 'shared' ? ': ' : ''}
+                          {e.set?.summary && item.did !== 'shared' && <KeyText text={e.set.summary} onOpen={onOpen} />}
+                          {/* Case files (#488): a state's first lines; the whole of it is in the head. */}
+                          {e.set?.state && item.did !== 'shared'
+                            ? `${e.set.summary ? ' · ' : ': '}${stateLines(e.set.state)}`
+                            : ''}
+                        </>
+                      )}{' '}
+                      <OutMark entry={e} busy={busy} onSend={sendOut} />
+                      {!(e.text && e.type !== 'system') && !e.files?.length && !e.links?.length && (
+                        <NotifiedMark entry={e} />
+                      )}
+                    </span>
+                    <time className="when" dateTime={iso(e.at)}>
+                      {new Date(e.at).toLocaleTimeString(t.lang, { hour: '2-digit', minute: '2-digit' })}
+                    </time>
+                  </div>
+                )
+              if (item.kind === 'ask')
+                return (
+                  <div key={`a:${e.id}`} className={classNames('wt-asked', item.open && 'open')} data-line={e.id}>
+                    <b>{t('wt.asks', { who: partyLabel(e.author, t('wt.you')) })}</b>
+                    <p>
+                      <KeyText text={e.text} onOpen={onOpen} />
+                    </p>
+                    {item.open && <span className="wt-asked-hint">{t('wt.answerHint')}</span>}
+                  </div>
+                )
+              const prev = items[i - 1]
+              const next = items[i + 1]
+              const same = (x: typeof prev) =>
+                x?.kind === 'message' && JSON.stringify(x.entry.author) === JSON.stringify(e.author)
+              return (
+                <TeamMessage
+                  key={e.id}
+                  line={lineOf(e)}
+                  first={!same(prev)}
+                  last={!same(next)}
+                  named={false}
+                  quote={e.replyTo ? quote(e.replyTo) : null}
+                  onQuote={jump}
+                  {...(canEdit && { onReply: (id: string) => setReply(id) })}
+                  {...(!isOwnerParty(e.author) && { mark: <Mark entry={e} /> })}
+                  extra={
                     <>
-                      <b>{partyLabel(e.author, t('wt.you'))}</b>{' '}
-                      {t(`wt.did.${item.did}`, {
-                        status: statusWord(item.to, t),
-                        verdict: e.set?.verdict ? t(`wt.verdict.${e.set.verdict}`) : '',
-                      })}
-                      {e.set?.summary && item.did !== 'shared' ? ': ' : ''}
-                      {e.set?.summary && item.did !== 'shared' && <KeyText text={e.set.summary} onOpen={onOpen} />}
-                      {/* Case files (#488): a state's first lines; the whole of it is in the head. */}
-                      {e.set?.state && item.did !== 'shared'
-                        ? `${e.set.summary ? ' · ' : ': '}${stateLines(e.set.state)}`
-                        : ''}
+                      <Files entry={e} thread={head.id} />
+                      <NotifiedMark entry={e} />
+                      <OutMark entry={e} busy={busy} onSend={sendOut} />
                     </>
-                  )}{' '}
-                  <OutMark entry={e} busy={busy} onSend={sendOut} />
-                  {!(e.text && e.type !== 'system') && !e.files?.length && !e.links?.length && (
-                    <NotifiedMark entry={e} />
-                  )}
-                </span>
-                <time className="when" dateTime={iso(e.at)}>
-                  {new Date(e.at).toLocaleTimeString(t.lang, { hour: '2-digit', minute: '2-digit' })}
-                </time>
-              </div>
-            )
-          if (item.kind === 'ask')
-            return (
-              <div key={`a:${e.id}`} className={classNames('wt-asked', item.open && 'open')} data-line={e.id}>
-                <b>{t('wt.asks', { who: partyLabel(e.author, t('wt.you')) })}</b>
-                <p>
-                  <KeyText text={e.text} onOpen={onOpen} />
-                </p>
-                {item.open && <span className="wt-asked-hint">{t('wt.answerHint')}</span>}
-              </div>
-            )
-          const prev = feed[i - 1]
-          const next = feed[i + 1]
-          const same = (x: typeof prev) =>
-            x?.kind === 'message' && JSON.stringify(x.entry.author) === JSON.stringify(e.author)
-          return (
-            <TeamMessage
-              key={e.id}
-              line={lineOf(e)}
-              first={!same(prev)}
-              last={!same(next)}
-              named={false}
-              quote={e.replyTo ? quote(e.replyTo) : null}
-              onQuote={jump}
-              {...(canEdit && { onReply: (id: string) => setReply(id) })}
-              {...(!isOwnerParty(e.author) && { mark: <Mark entry={e} /> })}
-              extra={
-                <>
-                  <Files entry={e} />
-                  <NotifiedMark entry={e} />
-                  <OutMark entry={e} busy={busy} onSend={sendOut} />
-                </>
-              }
-            />
-          )
-        })}
+                  }
+                />
+              )
+            })}
+          </div>
+        ))}
       </div>
       <div
         className="wt-foot"

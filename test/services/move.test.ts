@@ -3,11 +3,16 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, write
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { delimiter, join } from 'node:path'
-import { useLanguage } from '../../src/core/lang.ts'
+import { createMoveRecord, dropMoveRecord, type MoveRecord } from '../../src/adapters/switch-records.ts'
+import { t, useLanguage } from '../../src/core/lang.ts'
 import { projectFolderName } from '../../src/core/resume.ts'
+import type { Item } from '../../src/core/types.ts'
+import type { Deps } from '../../src/services/deps.ts'
+import { moveAsleep } from '../../src/services/move.ts'
 import { serveBoard } from '../support/board-server.ts'
+import { isolatedHome } from '../support/env.ts'
 import { fakeClaudeOn } from '../support/fake-claude.ts'
-import { root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
+import { inTerminal, root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
 
 setDefaultTimeout(30_000)
 
@@ -195,7 +200,7 @@ test('board move: an asleep session goes to Work with its conversation and trust
   fakeClaudeOn(bin)
   const log = join(box.dir, 'claude.json')
   const proc = Bun.spawn(
-    [process.execPath, join(root, 'src/entrypoints/cli.ts'), 'resume', SID, '--profile', 'default'],
+    [process.execPath, ...inTerminal, join(root, 'src/entrypoints/cli.ts'), 'resume', SID, '--profile', 'default'],
     {
       cwd: w.cwd,
       env: { ...box.env, PATH: `${bin}${delimiter}${box.env.PATH}`, FAKE_CLAUDE_LOG: log },
@@ -266,6 +271,105 @@ test('board move refuses what it cannot move, and takes a busy one once it is fr
     .map(n => json(join(schedule, n)))
   expect(entries).toHaveLength(1)
   expect(entries[0]).toMatchObject({ kind: 'sleep', key: BUSY, moveTo: 'work' })
+})
+
+/** The record of a move of `key` to the other agent, under way (`more`: kept, in another pane), as board switch writes it. */
+const switching = (key: string, more: Partial<MoveRecord> = {}): MoveRecord => ({
+  v: 1,
+  pid: process.pid,
+  at: Date.now(),
+  phase: 'starting',
+  key,
+  name: 'Anna',
+  pane: 'p1',
+  cwd: '/work/Проект x 50%',
+  label: null,
+  log: `claude-${key}`,
+  source: { agent: 'claude', session: key },
+  target: { agent: 'agy', session: '4e5f6071-8293-4b4c-9d5e-f6a7b8c9d0e1' },
+  ...more,
+})
+
+test('a move to the other agent holds the session or its pane (#1169): board move refuses it in the same words as its card does, nothing copied, put to sleep or scheduled; once that move ended, it moves', async () => {
+  const box = await sandbox()
+  const w = await world(box, [
+    asleep('p1', SID, 'Billing'),
+    { id: 'p2', session: BUSY, name: 'Awake', status: 'idle' },
+    asleep('p3', TWIN, 'Twin'),
+    asleep('p4', BARE, 'Free'),
+  ])
+  for (const s of [SID, BUSY, TWIN, BARE]) conversation(w, w.claude, s)
+  const before = readdirSync(w.work, { recursive: true }).sort()
+  const inBox = <T>(fn: () => T): T => {
+    const was = process.env.LOCALAPPDATA
+    process.env.LOCALAPPDATA = box.env.LOCALAPPDATA
+    try {
+      return fn()
+    } finally {
+      if (was === undefined) delete process.env.LOCALAPPDATA
+      else process.env.LOCALAPPDATA = was
+    }
+  }
+  const kept = { pid: 0, ended: Date.now(), kept: { why: 'switch.err.targetUsedKept', at: Date.now() } }
+  inBox(() => {
+    // A sleeper's move under way; a kept one of a card that is awake; another card's, kept in Twin's pane.
+    createMoveRecord(switching(SID, { slept: { hold: 'p1' } }))
+    createMoveRecord(switching(BUSY, { ...kept, name: 'Awake', pane: 'p2' }))
+    createMoveRecord(switching(RUNS, { ...kept, pane: 'p3' }))
+  })
+  const why = (name: string, pane: string) => t('switch.err.targetUsedKept', { name, target: 'agy', pane })
+  const how = (key: string) => `board switch ${key} --give-up`
+  for (const more of [[], ['--when-free']]) {
+    const r = await board(box, ['move', 'Billing', 'Awake', 'Twin', '--profile', 'work', ...more])
+    expect(r.out.split('\n')).toEqual([
+      'ok · 0 moved to work, 3 refused',
+      `Billing (p1): refused, ${t('switch.moving', { name: 'Billing' })}`,
+      `Awake (p2): refused, ${t('switch.kept', { why: why('Awake', 'p2'), how: how(BUSY) })}`,
+      `Twin (p3): refused, ${t('switch.kept', { why: why('Anna', 'p3'), how: how(RUNS) })}`,
+    ])
+  }
+  expect(readdirSync(w.work, { recursive: true }).sort()).toEqual(before)
+  for (const key of [SID, BUSY, TWIN]) expect(card(box, key)).toMatchObject({ profileDir: w.claude })
+  expect(w.wakeCalls).toEqual([])
+  expect(box.calls().filter(c => c[1] === 'prompt' || c[1] === 'run')).toEqual([])
+  expect(existsSync(join(box.env.LOCALAPPDATA as string, 'herdr/plugins/agent-board/schedule'))).toBe(false)
+
+  // One no move holds goes beside them, and so does one whose move ended.
+  inBox(() => dropMoveRecord(SID))
+  const r = await board(box, ['move', 'Free', 'Billing', '--profile', 'work'])
+  expect(r.out.split('\n')[0]).toBe('ok · 2 moved to work')
+})
+
+test('a move to the other agent begun once the session slept (#1169): its profile move stops before the copy', async () => {
+  const dir = isolatedHome()
+  const profile = (id: string) => ({ id, title: id, dir: join(dir, id), color: '', hidden: false })
+  const list = [profile('default'), profile('work')]
+  const cwd = join(dir, 'Проект x 50%')
+  const project = join(dir, 'default', 'projects', projectFolderName(cwd))
+  mkdirSync(project, { recursive: true })
+  writeFileSync(join(project, `${SID}.jsonl`), '{"type":"user"}\n')
+  const deps = {
+    profiles: () => ({ list }),
+    homes: { forDir: () => ({ liveSessions: () => new Map() }) },
+    wake: { sleepers: async () => [], forget: () => {} },
+  } as unknown as Deps
+  const item = {
+    key: SID,
+    session: SID,
+    name: 'Billing',
+    agent: 'claude',
+    cwd,
+    pane: null,
+    sleeping: true,
+    profile: 'default',
+  } as unknown as Item
+  createMoveRecord(switching(SID, { pane: '' }))
+  const work = list[1] as (typeof list)[number]
+  expect(await moveAsleep(deps, item, work)).toEqual({ ok: false, error: t('switch.moving', { name: 'Billing' }) })
+  expect(existsSync(work.dir)).toBe(false)
+  dropMoveRecord(SID)
+  expect(await moveAsleep(deps, item, work, { home: dir })).toMatchObject({ ok: true })
+  expect(existsSync(join(work.dir, 'projects', projectFolderName(cwd), `${SID}.jsonl`))).toBe(true)
 })
 
 test('a move cut off after the copy runs again to its end; a half-written transcript is never left', async () => {
@@ -507,6 +611,23 @@ test('a move the files refuse is refused before a running session is put to slee
   // Neither was put to sleep: herdr-wake was asked for nothing.
   expect(w.wakeCalls).toEqual([])
   for (const key of [SID, BARE]) expect(card(box, key)).toMatchObject({ profileDir: w.claude })
+})
+
+test('the trust that goes along is of the project folder, for a session in a subfolder and moved here from another computer (#1448)', async () => {
+  const box = await sandbox()
+  const w = await world(box, [asleep('p1', SID, 'Billing')])
+  const source = conversation(w, w.claude, SID)
+  writeFileSync(source, `${JSON.stringify({ cwd: box.dir, sessionId: SID })}\n`)
+  const web = join(w.cwd, 'web')
+  mkdirSync(web)
+  herdrWith(box, [asleep('p1', SID, 'Billing')], web)
+  const trusted = { projects: { [w.cwd.replace(/\\/g, '/')]: { hasTrustDialogAccepted: true } } }
+  writeFileSync(join(w.home, '.claude.json'), JSON.stringify(trusted))
+  writeFileSync(join(w.work, '.claude.json'), '{}')
+
+  const r = await board(box, ['move', 'Billing', '--profile', 'work'])
+  expect(r).toEqual({ code: 0, out: 'ok · 1 moved to work\nBilling (p1): moved to work · folder trust copied' })
+  expect(json(join(w.work, '.claude.json')).projects).toEqual({ [w.cwd]: { hasTrustDialogAccepted: true } })
 })
 
 test('board move --profile default carries exact folder trust even when ~/.claude.json trusts a parent folder, and supports --json (#994)', async () => {

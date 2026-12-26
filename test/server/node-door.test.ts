@@ -6,7 +6,7 @@
 // the board's route table is the same, and the local hello is byte for byte main's.
 import { beforeAll, describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { connect } from 'node:net'
 import { hostname } from 'node:os'
 import { join } from 'node:path'
@@ -15,10 +15,17 @@ import { relayMatch } from '../../src/core/master-relay.ts'
 import { doorRefusal, NODE_API } from '../../src/core/node-door.ts'
 import { NODE_PORT } from '../../src/core/nodes.ts'
 import { REMOTE_API } from '../../src/core/remote.ts'
+import { THREAD_FILE_PATH } from '../../src/core/upload-name.ts'
 import { HTML_CSP } from '../../src/server/routes/fs.ts'
 import { logged, serveBoard, sharedSandbox, unusedPort } from '../support/board-server.ts'
 import { type Child, type Sandbox, sandbox, until } from '../support/sandbox.ts'
-import { NODE_ONLY_ROUTES, routeTable, stateFolder, type TableRoute } from '../support/tunnel-board.ts'
+import {
+  NODE_ONLY_ROUTES,
+  routeTable,
+  stateFolder,
+  type TableRoute,
+  THREAD_ATTACHMENT_SAMPLE,
+} from '../support/tunnel-board.ts'
 
 const TOKEN_A = 'A'.repeat(43)
 const TOKEN_B = 'B'.repeat(43)
@@ -168,7 +175,7 @@ const CLASSIFIED: Record<string, [method: string, raw: string, door: 'door' | 'r
   // The master relay (#764): first in a node's own table but for the NetSuite store's check (#860),
   // never the door's; what it passes up to
   // the master is no path of the door's, so a master never asks a node for its own threads.
-  'ANY ^\\/api\\/': [
+  'ANY ^\\/(?:api|uploads)\\/': [
     ['GET', '/api/threads', 'refused'],
     ['GET', '/api/threads/events', 'refused'],
     ['POST', '/api/threads/atlas-1', 'refused'],
@@ -225,7 +232,7 @@ const CLASSIFIED: Record<string, [method: string, raw: string, door: 'door' | 'r
   'POST /api/schedule': [['POST', '/api/schedule', 'door']],
   'POST /api/sleep': [['POST', '/api/sleep', 'door']],
   'POST /api/move': [['POST', '/api/move', 'door']],
-  'GET /api/archive': [['GET', '/api/archive', 'refused']],
+  'GET /api/archive': [['GET', '/api/archive', 'door']],
   'POST /api/archive': [['POST', '/api/archive', 'door']],
   // The archive panel's parked entries (#295): not in 6.2.
   'POST /api/archive/held': [['POST', '/api/archive/held', 'refused']],
@@ -240,7 +247,7 @@ const CLASSIFIED: Record<string, [method: string, raw: string, door: 'door' | 'r
   'POST ^\\/api\\/launch\\/([\\w-]+)\\/(focus|trust|close)$': [
     ['POST', '/api/launch/l1/trust', 'door'],
     ['POST', '/api/launch/l1/focus', 'refused'],
-    ['POST', '/api/launch/l1/close', 'refused'],
+    ['POST', '/api/launch/l1/close', 'door'],
   ],
   'POST ^\\/api\\/launch': [['POST', '/api/launch/l1', 'refused']],
   'ANY ^\\/api\\/term\\/': [
@@ -382,6 +389,8 @@ const CLASSIFIED: Record<string, [method: string, raw: string, door: 'door' | 'r
   'GET /api/threads-settings': [['GET', '/api/threads-settings', 'refused']],
   'POST /api/threads-settings': [['POST', '/api/threads-settings', 'refused']],
   'GET /api/threads': [['GET', '/api/threads', 'refused']],
+  [`GET ${THREAD_FILE_PATH.source}`]: [['GET', THREAD_ATTACHMENT_SAMPLE, 'refused']],
+  [`POST ${THREAD_FILE_PATH.source}`]: [['POST', THREAD_ATTACHMENT_SAMPLE, 'refused']],
   'GET /api/threads/events': [['GET', '/api/threads/events', 'refused']],
   'GET ^\\/api\\/threads\\/([^/]+)$': [['GET', '/api/threads/atlas-1', 'refused']],
   'POST /api/threads': [['POST', '/api/threads', 'refused']],
@@ -396,6 +405,10 @@ const CLASSIFIED: Record<string, [method: string, raw: string, door: 'door' | 'r
   'POST /api/calendar': [['POST', '/api/calendar', 'refused']],
   'GET /api/calendar-settings': [['GET', '/api/calendar-settings', 'refused']],
   'POST /api/calendar-settings': [['POST', '/api/calendar-settings', 'refused']],
+  'POST /api/seasons': [['POST', '/api/seasons', 'refused']],
+  // the winter (#1414) is the master's own, as presence is: nothing of it goes through a node's door
+  'GET /api/winter': [['GET', '/api/winter', 'refused']],
+  'POST /api/winter': [['POST', '/api/winter', 'refused']],
   'GET /api/backup': [['GET', '/api/backup', 'refused']],
   'POST /api/backup': [['POST', '/api/backup', 'refused']],
   'GET /api/self-update': [['GET', '/api/self-update', 'refused']],
@@ -470,12 +483,14 @@ describe('the master door', () => {
         // answers as the web board answers it (hello aside, which has its own test), a POST is not
         // the door's 404. A GET the node's own page passes up to its master (#786, the relay's
         // table: the launch options) is the node's own answer on the door, which has no relay; the
-        // page's is the master's, and no master holds the relay's stream here.
+        // page's is the master's, and no master holds the relay's stream here. One that goes up only for
+        // another machine's session (#1573) names none here: the page's answer is the node's too.
         const [status, text] = await said(method === 'GET' ? master.get(raw) : master.post(raw, {}))
+        const up = relayMatch(method, raw, () => true)
         if (door === 'refused') expect([method, raw, status, text]).toEqual([method, raw, 404, NOT_FOUND])
         else if (method === 'POST')
           expect([method, raw, status === 404 && text === NOT_FOUND]).toEqual([method, raw, false])
-        else if (relayMatch(method, raw, () => true)?.kind === 'table') {
+        else if (up?.kind === 'table' && !up.entry.when) {
           expect([method, raw, status]).toEqual([method, raw, 200])
           const [pageStatus, pageText] = await said(fetch(url + raw))
           expect([method, raw, pageStatus, JSON.parse(pageText).error]).toEqual([
@@ -705,11 +720,27 @@ describe('wrong tokens', () => {
     // hello needs no token: it answers whatever the count.
     expect((await viaDoor(doorPort).get('/api/hello')).status).toBe(200)
 
-    // masters.json that does not parse: no master is turned away as a wrong token, and nothing of
-    // the file is told before a token checks out.
-    writeFileSync(join(nodeFolder(box), 'masters.json'), '{ half')
-    expect(await answer(viaDoor(doorPort, TOKEN_A).get('/api/board'))).toEqual([500, { error: 'server' }])
-    expect(await answer(viaDoor(doorPort).get('/api/hello'))).toEqual([500, { error: 'server' }])
+    // masters.json a crash cut short is put back from its good copy (#1232): the master gets in.
+    const masters = join(nodeFolder(box), 'masters.json')
+    const good = readFileSync(masters, 'utf8')
+    writeFileSync(masters, good.slice(0, 40))
+    const { atime, mtime } = statSync(`${masters}.good`)
+    utimesSync(masters, atime, mtime)
+    expect((await viaDoor(doorPort, TOKEN_A).get('/api/board')).status).toBe(200)
+    expect(readFileSync(masters, 'utf8')).toBe(good)
+    // A broken hand edit is not (#1416), nor anything with no good copy that parses either: no master is
+    // turned away as a wrong token, and nothing of the file is told before a token checks out; the
+    // hello says only that it is damaged.
+    for (const copy of [good, '{ half']) {
+      writeFileSync(`${masters}.good`, copy)
+      writeFileSync(masters, '{ half')
+      expect(await answer(viaDoor(doorPort, TOKEN_A).get('/api/board'))).toEqual([500, { error: 'server' }])
+      const [status, hello] = await answer(viaDoor(doorPort).get('/api/hello'))
+      expect([status, (hello as { node: unknown }).node]).toEqual([
+        200,
+        { api: 1, id: 'server-1', claimed: true, damaged: 'masters' },
+      ])
+    }
   }, 30_000)
 })
 

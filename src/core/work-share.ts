@@ -121,6 +121,21 @@ export function foldShared(base: ThreadHead, entries: readonly ThreadEntry[], me
 }
 
 /**
+ * `folded` with the sessions the row `was` has by another key than the entries say: an entry keeps
+ * the key its session had when it was written, the row goes by the one it has now (a MokuPilot day's
+ * next conversation, #1358). A peer's entry never names a session of this board, so two sessions
+ * that differ are one that moved.
+ */
+export const keepMoved = (folded: ThreadHead, was: ThreadHead): ThreadHead => ({
+  ...folded,
+  assignee: folded.assignee?.kind === 'session' && was.assignee?.kind === 'session' ? was.assignee : folded.assignee,
+  proposed:
+    folded.proposed && folded.proposed.at === was.proposed?.at
+      ? { ...folded.proposed, by: was.proposed.by }
+      : folded.proposed,
+})
+
+/**
  * The head as the peers fold it (#549, #556): every entry but this board's own private ones and
  * those that did not go out (held, discarded, refused), whose fields stay here as their text does.
  */
@@ -166,7 +181,7 @@ export function wireParty(p: Party, me: string): WorkParty {
     return { peer: p.peer, ...(agent && { agent }) }
   }
   if (p.kind === 'owner') return { peer: me }
-  const agent = agentName(p.name || p.key.slice(0, 8))
+  const agent = agentName(partyName(p))
   return { peer: me, ...(agent && { agent }) }
 }
 

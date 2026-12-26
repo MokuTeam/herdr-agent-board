@@ -36,6 +36,8 @@ import type { NodeConfig } from '../../core/nodes.ts'
 import type { NodeTurn } from '../../core/placement.ts'
 import { subdirTravels } from '../../core/portable.ts'
 import type { ProfileSet } from '../../core/profiles.ts'
+import { type SpawnTrail, spawnTrailOf } from '../../core/spawn-limits.ts'
+import { subId } from '../../core/sub-lanes.ts'
 import { validName } from '../../core/team.ts'
 import type { LaunchView } from '../../core/types.ts'
 import type { StartResult } from '../launch/launches.ts'
@@ -56,6 +58,8 @@ export interface NodeLaunchRequest {
   id: string
   name: string
   category: string
+  /** Its sub-lane inside `category` (#1251), when the master's start names one. */
+  subLane?: string
   profile: string
   agent: string
   model: string
@@ -71,6 +75,10 @@ export interface NodeLaunchRequest {
   exactSession?: boolean
   /** spawn-agent --trust (#798): this board answers Claude's folder-trust dialog for the folder. */
   trust?: boolean
+  /** A session's start (#829): how deep it is and from where; none from an older master or for the owner's. */
+  spawned?: SpawnTrail
+  /** The id the master has the start by (#1574), so this board's page shows it once; none from an older master. */
+  asked?: string
   source:
     | {
         kind: 'repo'
@@ -96,7 +104,7 @@ export interface NodeLaunchDeps {
   start: (
     body: unknown,
     session: string,
-    options?: { exactSession?: boolean; trust?: boolean; by?: string },
+    options?: { exactSession?: boolean; trust?: boolean; by?: string; spawned?: SpawnTrail; asked?: string },
   ) => Promise<StartResult>
   /** The node's launch by its id now, for the answer to an id it has. */
   launch: (id: string) => LaunchView | undefined
@@ -117,6 +125,7 @@ export interface NodeLaunchDeps {
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const LAUNCH_ID = /^[\w-]{1,64}$/
 const WORKSPACE_ID = /^[A-Za-z0-9][\w:-]{0,39}$/
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 const text = (v: unknown, max: number): v is string => typeof v === 'string' && v.length <= max
@@ -154,6 +163,8 @@ export function launchRequestOf(raw: unknown): NodeLaunchRequest | { field: stri
       return { field: 'workspaceId' }
   }
   if (b.effort !== undefined && b.effort !== null && !text(b.effort, 32)) return { field: 'effort' }
+  const subLane = b.subLane === undefined || b.subLane === null || b.subLane === '' ? undefined : subId(b.subLane)
+  if (b.subLane !== undefined && b.subLane !== null && b.subLane !== '' && !subLane) return { field: 'subLane' }
   const worktree = worktreeOf(s.worktree)
   if (worktree === undefined) return { field: 'source.worktree' }
   let source: NodeLaunchRequest['source']
@@ -179,10 +190,13 @@ export function launchRequestOf(raw: unknown): NodeLaunchRequest | { field: stri
   const str = (v: unknown): string => (typeof v === 'string' ? v : '')
   const workspaceId = str(b.workspaceId).trim()
   const effort = str(b.effort).trim()
+  const spawned = spawnTrailOf(b.spawned)
+  const asked = typeof b.asked === 'string' && LAUNCH_ID.test(b.asked) ? b.asked : ''
   return {
     id: b.id,
     name: str(b.name),
     category: str(b.category),
+    ...(subLane && { subLane }),
     profile: str(b.profile),
     agent: str(b.agent),
     model: str(b.model),
@@ -194,6 +208,8 @@ export function launchRequestOf(raw: unknown): NodeLaunchRequest | { field: stri
     ...(by && { by }),
     ...(b.exactSession === true && { exactSession: true }),
     ...(b.trust === true && { trust: true }),
+    ...(spawned && { spawned }),
+    ...(asked && { asked }),
     source,
   }
 }
@@ -323,6 +339,7 @@ export function createNodeLaunch(d: NodeLaunchDeps): NodeLaunch {
           cwd,
           ...(newFolder && { newFolder: true }),
           category: r.category,
+          ...(r.subLane && { subLane: r.subLane }),
           workspace,
           message: r.message,
           worktree,
@@ -332,12 +349,14 @@ export function createNodeLaunch(d: NodeLaunchDeps): NodeLaunch {
           ...(r.effort && { effort: r.effort }),
         },
         r.id,
-        ...(r.exactSession || r.trust || r.by
+        ...(r.exactSession || r.trust || r.by || r.spawned || r.asked
           ? [
               {
                 ...(r.exactSession && { exactSession: true }),
                 ...(r.trust && { trust: true }),
                 ...(r.by && { by: r.by }),
+                ...(r.spawned && { spawned: r.spawned }),
+                ...(r.asked && { asked: r.asked }),
               },
             ]
           : []),

@@ -35,7 +35,8 @@
 // (a session's own is set on its sheet or with `board compact`).
 // Watches (#486), Decisions (#487, with whether a default may answer) and Away journal (#489) after
 // Threads, and under Threads while they are on, Case files (#488) and Verified done (#492): Off or
-// On, on the local board's page, each with one line on what it does (#596).
+// On, on the local board's page, each with one line on what it does (#596). Sub-lanes (#1251) after
+// the journal, the same way.
 import { FOLD_MODES, type FoldMode, isFoldMode } from '../../../src/core/fold-mode.ts'
 import { isPresenceMode, PRESENCE_MODES, type PresenceMode } from '../../../src/core/presence.ts'
 import { isTodoMode, TODO_MODES, type TodoMode } from '../../../src/core/todos.ts'
@@ -129,10 +130,12 @@ export interface SettingsNow {
   defaultsRunning?: number | undefined
   /** The journal is on but journal.db did not open: what went wrong, shown in place of its line. */
   journalError?: string | undefined
+  /** Sub-lanes on (#1251, the payload's `subLanes`); none given: no item (another device's page). */
+  subLanes?: boolean | undefined
 }
 
 /** The features Settings switches on and off by themselves (#596). */
-export const FEATURE_SWITCHES = ['watches', 'decisions', 'journal'] as const
+export const FEATURE_SWITCHES = ['watches', 'decisions', 'journal', 'subLanes'] as const
 export type FeatureSwitch = (typeof FEATURE_SWITCHES)[number]
 const isFeatureSwitch = (v: unknown): v is FeatureSwitch => FEATURE_SWITCHES.includes(v as FeatureSwitch)
 
@@ -150,7 +153,7 @@ export function featuresNow(payload: {
 }): FeaturesNow {
   const { decisions, threads, journal } = payload
   const watches = payload.watches === true
-  const checked = watches ? (payload.schedules ?? []).filter(e => isWatch(e) && !e.off).length : 0
+  const checked = watches ? (payload.schedules ?? []).filter(e => isWatch(e) && !e.off && !e.device).length : 0
   const defaults = (decisions?.items ?? []).filter(d => d.defaultAt !== null && !d.held).length
   return {
     watches,
@@ -222,6 +225,7 @@ function featureItems(now: SettingsNow, edit: { disabled?: boolean; reason?: str
     ...switchItem(now, edit, 'journal', now.journal, {
       note: now.journal && now.journalError ? t('set.journal.error', { error: now.journalError }) : undefined,
     }),
+    ...switchItem(now, edit, 'subLanes', now.subLanes),
   ]
 }
 

@@ -22,6 +22,43 @@ export function trustScreen(folder: string, { selected = 'no', width = 48, ansi 
   ].join('\r\n')
 }
 
+// Claude Code 2.1.354 (#1352). Short paths have no bar.
+export function claudeTrustScreen(
+  scope: 'folder' | 'repository',
+  path = '/home/user/projects/a-rather-long-folder-name-that-wraps/\nrepo',
+  selected: 'no' | 'yes' = 'no',
+  openedFrom?: string,
+): string {
+  const bar = path.includes('\n') || openedFrom?.includes('\n') ? ' │ ' : ' '
+  const block = openedFrom === undefined ? path : `${path}\nOpened from ${openedFrom}`
+  return `${'─'.repeat(bar === ' ' ? 60 : 58)}
+ Trust this ${scope}?
+
+${bar}${block.replaceAll('\n', `\n${bar}`)}
+
+ Files here can run code without asking. Learn more
+
+ ${selected === 'no' ? '❯' : ' '} No, exit
+ ${selected === 'yes' ? '❯' : ' '} Yes, I trust this ${scope}
+
+ enter to confirm · esc to cancel`
+}
+
+export const narrowWorktree = ` Trust this repository?
+
+ │ /home/user/work/proj
+ │ Opened from /home/user/w
+ │ ork/wt/one
+
+ Files here can run code without
+ asking.
+ Learn more
+
+ ❯ No, exit
+   Yes, I trust this repository
+
+ enter to confirm · esc to cancel`
+
 // Claude Code's "Allow external CLAUDE.md file imports?" dialog as herdr reads it from a pane.
 export type ImportsOptions = { files?: string[]; selected?: 'no' | 'yes' | null }
 
@@ -46,6 +83,59 @@ export function importsScreen({
     `  ${pick('yes')} Yes, allow external imports`,
     '',
     '  Enter to confirm · Esc to cancel',
+  ].join('\r\n')
+}
+
+export type CodexTrustOptions = {
+  /** The repository root the answer covers, for a folder inside one. */
+  root?: string
+  selected?: 'yes' | 'no' | null
+  back?: boolean
+  width?: number
+  ansi?: boolean
+}
+
+/**
+ * Codex's folder question as codex 0.169 to 0.180 draws it (codex-rs/tui/src/onboarding, its own
+ * snapshots): words wrapped at `width`, a long path broken there, "›" on the picked answer.
+ */
+export function codexTrustScreen(
+  folder: string,
+  { root, selected = 'yes', back = false, width = 66, ansi = true }: CodexTrustOptions = {},
+): string {
+  const wrap = (text: string): string[] => {
+    const out = ['']
+    for (const word of text.split(' ')) {
+      const line = out.at(-1) ?? ''
+      if (!line) out[out.length - 1] = word
+      else if (line.length + 1 + word.length <= width) out[out.length - 1] = `${line} ${word}`
+      else out.push(word)
+    }
+    return out.flatMap(l => l.match(new RegExp(`.{1,${width}}`, 'g')) ?? ['']).map(l => `  ${l}`)
+  }
+  const dim = (lines: string[]): string[] => (ansi ? lines.map(l => `\x1b[2m${l}\x1b[0m`) : lines)
+  const pick = (which: 'yes' | 'no', text: string): string =>
+    selected === which ? (ansi ? `\x1b[1m\x1b[36m› ${text}\x1b[0m` : `› ${text}`) : `  ${text}`
+  return [
+    '',
+    ansi ? '  \x1b[1mFolder access\x1b[0m' : '  Folder access',
+    ...dim(wrap(folder)),
+    '',
+    ...(root
+      ? [
+          ...wrap('Note: You’re in a subdirectory of a Git project. Trusting will apply to the repository root:'),
+          ...dim(wrap(root)),
+          '',
+        ]
+      : []),
+    ...wrap(
+      'Trust this folder? Codex can read, edit, and run files here, subject to your permission settings. Folder settings can run code automatically, even without a model request. Continue only if you trust these files. Your trust decision will be saved.',
+    ),
+    '',
+    pick('yes', '1. Trust and continue'),
+    pick('no', back ? '2. Back to Agent Command Center' : '2. Quit'),
+    '',
+    `  enter continue · esc ${back ? 'back · ^c quit' : 'quit'}`,
   ].join('\r\n')
 }
 

@@ -47,6 +47,7 @@ import {
   clearLoginCookie,
   forwardedAddress,
   LOGIN_COOKIE,
+  type LoginNode,
   loginCookie,
   loginToken,
   RATES,
@@ -131,6 +132,10 @@ export interface TunnelListener {
 }
 
 type Server = ReturnType<typeof Bun.serve>
+
+/** The node a request's login is marked with (#755), for the routes that ask where the viewer is. */
+const loginNodes = new WeakMap<Request, LoginNode>()
+export const loginNode = (req: Request): LoginNode | null => loginNodes.get(req) ?? null
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 /** A listener that could not start is tried again this often while it should listen. */
@@ -346,10 +351,11 @@ export function createTunnelListener(o: TunnelListenerOptions): TunnelListener {
     }
     const probe = PROBE.exec(raw)
     if (req.method === 'GET' && probe) {
-      const room = o.access.rate('open', who.address)
-      if (!room.ok) return limited(room.retryAfterS)
+      // the board's own probe takes none of the rate, nor waits for it; a guess at a nonce does
       const nonce = probe[1] ?? ''
-      return o.probes.answers(nonce) ? probeAnswer(nonce) : json(404, { error: 'not found' })
+      if (o.probes.answers(nonce)) return probeAnswer(nonce)
+      const room = o.access.rate('open', who.address)
+      return room.ok ? json(404, { error: 'not found' }) : limited(room.retryAfterS)
     }
     if (req.method === 'POST' && raw === '/api/login/password') {
       const body = await bodyOf(req)
@@ -502,9 +508,18 @@ export function createTunnelListener(o: TunnelListenerOptions): TunnelListener {
         const r = o.access.addPasskey(login.id, body, { origin, rpId: domain }, who.userAgent)
         return r.ok ? json(200, { ok: true, id: r.id }) : json(400, { ok: false, error: r.error })
       }
+      // The page a node's own board opened there (#755) shows its ticket: this login is on that node.
+      if (req.method === 'POST' && raw === '/api/login/node') {
+        const body = await bodyOf(req)
+        if (body === undefined) return badBody()
+        return o.access.markNode(login.id, fieldsOf(body).ticket)
+          ? json(200, { ok: true })
+          : json(400, { ok: false, error: 'ticket' })
+      }
       if (o.frozen?.() && req.method !== 'GET' && req.method !== 'HEAD' && raw.startsWith('/api/')) {
         return json(503, { error: 'handover-frozen', message: 'master handover in progress; writes are frozen' })
       }
+      if (login.node) loginNodes.set(req, login.node)
       const selected = ownerAdmin ? (o.adminRoutes?.(path) ?? o.routes) : o.routes
       const logAdmin = ownerAdmin && isOwnerAdminRoute(req.method, raw, path, teamOn)
       if (logAdmin && o.onAdminAuditCheck && !o.onAdminAuditCheck()) return json(503, { ok: false, error: 'audit' })

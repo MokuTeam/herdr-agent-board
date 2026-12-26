@@ -1,7 +1,7 @@
 // One session: its detail and changes, its history, and the actions on it (services/actions.ts,
 // services/answer.ts, its card). A session that is gone is a 404 whatever is asked of it, before
 // any guard; what else no route here answers goes on to the page's files and the 405 (main's chain).
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { stat } from 'node:fs/promises'
 import {
   callEndIdentity,
@@ -10,6 +10,7 @@ import {
   getReceipt,
   reportHash,
   reportIdentity,
+  reportReceiptJson,
 } from '../../adapters/call-receipts.ts'
 import { type CardPatch, readCard, writeCard } from '../../adapters/cards.ts'
 import { type SessionThread, transcriptId } from '../../adapters/claude-home.ts'
@@ -21,21 +22,22 @@ import { isRecord } from '../../adapters/json-store.ts'
 import { readOlderTurns } from '../../adapters/older-turns.ts'
 import { uploadsCheck } from '../../adapters/own-files.ts'
 import { pause } from '../../adapters/pacing.ts'
-import { paneHolder } from '../../adapters/pane-guard.ts'
 import { addEntry, askRestart, endWatches, listEntries, type NewEntry } from '../../adapters/schedule-store.ts'
 import { picturesSentTo, rememberPictures } from '../../adapters/sent-pictures-store.ts'
 import { sessionCommands } from '../../adapters/slash-commands.ts'
-import { readMoveRecord } from '../../adapters/switch-records.ts'
-import { isAgyItem } from '../../core/agy.ts'
+import { AGY_AGENT, isAgyItem, isAgySession } from '../../core/agy.ts'
 import { busy, PINS } from '../../core/board.ts'
 import { cardCallWaitsOf, parseCallEndInput, parseCallStartInput } from '../../core/call-start.ts'
+import { namesAnother } from '../../core/closed-view.ts'
 import { CODEX_AGENT, isCodexItem, isCodexSession } from '../../core/codex.ts'
 import { limitText, parseCompactLimit } from '../../core/compact.ts'
+import { cardShows } from '../../core/decisions.ts'
 import { PICTURE_PATH } from '../../core/dialogs/input-box.ts'
 import { type PublicDialog, parseDialog, publicDialog } from '../../core/dialogs/questions.ts'
 import { effortFromScreen, meterReads, modelFromScreen } from '../../core/effort.ts'
 import { publicHelper } from '../../core/helpers.ts'
 import { t } from '../../core/lang.ts'
+import { CLAUDE_AGENT } from '../../core/launch/agents.ts'
 import { checkName } from '../../core/launch/names.ts'
 import type { MessageGate } from '../../core/message-gate.ts'
 import { messageKey } from '../../core/message-key.ts'
@@ -47,7 +49,7 @@ import { parseReportRequest } from '../../core/pilot-call.ts'
 import type { QueuedPrompt, QueueWindow } from '../../core/queue.ts'
 import { MAX_REPORT } from '../../core/schedule-rules.ts'
 import { picturesBack, type SentPictures } from '../../core/sent-pictures.ts'
-import { giveUpHow } from '../../core/session-switch.ts'
+import { subId, subLanesOn } from '../../core/sub-lanes.ts'
 import { MOVING_REFUSED } from '../../core/switch-block.ts'
 import { MAX_TAIL_TURNS } from '../../core/tail.ts'
 import { askedPage } from '../../core/thread-pages.ts'
@@ -55,14 +57,16 @@ import type { ConversationTurn } from '../../core/transcript.ts'
 import type { Item, Pin } from '../../core/types.ts'
 import { watchesConfig } from '../../core/watches.ts'
 import { scheduleZone } from '../../core/when.ts'
+import { callBoard } from '../../entrypoints/node-call.ts'
 import {
   checkWake,
+  continuationHeld,
+  explicitSleepSession,
   focus,
   NAMED_POLL_MS,
   namedWaitMs,
   send,
   sendUrgent,
-  sleepSession,
   wake,
   wakeAnswers,
   wakeSleepsAgy,
@@ -83,13 +87,12 @@ import {
   formatCallStartReceiptJson,
 } from '../../services/call-start.ts'
 import type { Deps } from '../../services/deps.ts'
-import { handoffSession } from '../../services/handoff.ts'
+import { type HandoffApp, handoffSession } from '../../services/handoff.ts'
 import { forkSession } from '../../services/launch/fork.ts'
-import type { Launches } from '../../services/launch/launches.ts'
 import { renameSession, renameWorkspace } from '../../services/launch/rename.ts'
 import { startCall } from '../../services/mokupilot.ts'
-import { keptReason } from '../../services/session-switch.ts'
 import { sessionSpend } from '../../services/spend.ts'
+import { movingRefusal, ownerWakes } from '../../services/switch-held.ts'
 import { CONTINUATION_TIMEOUT_MS } from '../../services/thread-continuation.ts'
 import { hasThreadWait } from '../../services/thread-stop.ts'
 import { ownAddresses } from '../../services/tunnel.ts'
@@ -99,24 +102,45 @@ import { helperRoute, withSessions } from './helpers.ts'
 
 type Result = { ok: boolean; error?: string; [extra: string]: unknown }
 
+/**
+ * How a send went, as a fixed word for the log (#1327). Never the error text: a failed herdr command
+ * names its arguments, which are the message's own words.
+ */
+function howSent(sent: Awaited<ReturnType<typeof send>>): string {
+  if (sent.ok) return 'typed in'
+  if (sent.unsent) return 'typed, Enter not confirmed'
+  if (sent.deliveryUnknown) return 'not known to have been typed'
+  if (sent.dialog) return 'not typed, a dialog is up'
+  if (sent.draft) return 'not typed, unsent text in the input box'
+  if (sent.limit) return 'not typed, it waits for its usage limit'
+  if (sent.busy) return 'not typed, the session is busy'
+  return sent.code === 'stale' ? 'not typed, the screen is not what it was' : 'not typed'
+}
+
 export interface SessionApp {
   deps: Deps
   /** The board's launches, for a fork or handoff of a session (services/launch/fork.ts, services/handoff.ts). */
-  launches?: Pick<Launches, 'start' | 'list' | 'state'>
+  launches?: HandoffApp['launches']
   find(key: string): Item | undefined
   /** The board's items, for the sessions on the other end of a message. */
   items(): Item[]
   refresh(): void
   /** One message in flight per session (core/message-gate.ts). */
   gate: MessageGate
+  /** On a node: whether its master's confirmation for this session still stands (#1647). */
+  confirmStands?(session: string, ids: readonly string[]): Promise<boolean>
   /** Sessions with an answer being typed into their dialog. */
   answering: Set<string>
   /** Registered node addresses, used to allow node viewers to open secondary-profile links (#700). */
   nodeAddresses?: () => readonly string[]
+  /** Whether a request's login is marked as on a registered node, which no address tells behind NAT (#755). */
+  atNode?(req: Request): boolean
   /** Move open threads and time entries from old key to new key on handoff (#634). */
   rekeyCardState?(from: string, to: string, name: string): { threads: number; time: number }
   /** Open thread keys assigned to `key`, included in the handoff brief (#634). */
   openThreads?(key: string): string[]
+  /** The handoffs under way (services/handoff.ts). */
+  handoffs?: HandoffApp['handoffs']
 }
 
 const changed = (item: Item): Result => ({ ok: false, error: t('err.sessionChanged', { name: item.name }) })
@@ -186,7 +210,18 @@ async function older(app: SessionApp, item: Item, at: ReturnType<typeof askedPag
 
 async function detail(app: SessionApp, item: Item, params?: URLSearchParams) {
   const { deps } = app
-  const { transcript: _t, claudeRoot, alive, since, paneStartedAt: _p, pipe, apiError, ...shown } = item
+  const {
+    transcript: _transcript,
+    claudeRoot,
+    alive,
+    since,
+    paneStartedAt: _p,
+    unnamed: _u,
+    trustAsk: _t,
+    pipe,
+    apiError,
+    ...shown
+  } = item
   const transcript = await transcriptOf(deps, item)
   const tail = tailLimit(params)
   const limit = tail ?? 60
@@ -306,6 +341,8 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
   const budget = body.continuationBudgetMs
   const legacyDeadline = body.continuationDeadline
   const continued = budget !== undefined || legacyDeadline !== undefined
+  const agy = continued && body.continuationAgent === AGY_AGENT
+  const claude = continued && body.continuationAgent === CLAUDE_AGENT
   const deadline =
     typeof budget === 'number' && Number.isSafeInteger(budget) && budget > 0 && budget <= CONTINUATION_TIMEOUT_MS
       ? Date.now() + budget
@@ -313,20 +350,31 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
         ? legacyDeadline
         : null
   const canContinue = () => deadline !== null && Date.now() < deadline && !hasThreadWait(item.key)
+  const exactAgy = (i: Item) =>
+    isAgyItem(i) && i.session === item.key && deps.agy.rootSession(i.session, true) === i.session
+  const exactAgent = (i: Item) => (agy ? exactAgy(i) : claude ? i.agent === CLAUDE_AGENT : isCodexItem(i))
   if (
     continued &&
     (!item.session ||
       item.key !== item.session ||
-      !isCodexSession(item.session) ||
-      !isCodexItem(item) ||
+      !(agy
+        ? nodeConfig(deps.cfg.node) && isAgySession(item.session) && !files.length && body.anyway !== true
+        : isCodexSession(item.session)) ||
+      !exactAgent(item) ||
       !canContinue())
   )
     return Promise.resolve(changed(item))
   // "Send anyway" (#164): herdr says a dialog holds the session, but the screen shows none.
   const anyway = body.anyway === true
-  const draft = body.draft === true
-  const verifyDelivery = (continued || body.verifyDelivery === true) && isCodexItem(item)
-  const free = verifyDelivery && (continued || body.idleOnly === true)
+  const draft = agy || claude || body.draft === true
+  const verifyDelivery = (continued || body.verifyDelivery === true) && isCodexItem(item) && !item.day
+  const free = agy || claude || (verifyDelivery && (continued || body.idleOnly === true))
+  // A master's answer through an owner service (#1402): typed only while this card still shows the question.
+  const answerTo = Array.isArray(body.answerTo)
+    ? body.answerTo.filter((id): id is string => typeof id === 'string')
+    : null
+  // A confirmation (#1647): the master is asked too, and no answer from it is a no.
+  const confirm = !!answerTo && body.confirm === true
   const payload = [
     body.session ?? null,
     body.text,
@@ -334,6 +382,10 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
     ...(anyway ? [true] : []),
     ...(verifyDelivery ? ['verify-delivery', free] : []),
     ...(continued ? [budget ?? legacyDeadline] : []),
+    ...(agy ? [AGY_AGENT] : []),
+    ...(claude ? [CLAUDE_AGENT] : []),
+    ...(body.asked !== undefined ? [body.asked] : []),
+    ...(body.holdAtLimit === true ? ['hold-at-limit'] : []),
   ]
   return app.gate(item.key, body.requestId ?? randomUUID(), payload, async () => {
     // Always collect a new snapshot before accepting a message, even if SSE is connected: a
@@ -345,23 +397,70 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
       !fresh ||
       fresh.session !== item.session ||
       (fresh.pane !== item.pane && !moved) ||
-      (continued && (fresh.key !== item.key || !isCodexItem(fresh) || !canContinue()))
-    )
+      (continued && (fresh.key !== item.key || !exactAgent(fresh) || !canContinue()))
+    ) {
+      deps.log(`message ${item.name}: not typed, the session is not in that pane any more`)
       return changed(item)
-    const typed = [String(body.text ?? '').trim(), list].filter(Boolean).join('\n\n')
+    }
+    // An answer from the question's block (#1633) is for that question only.
+    if (body.asked !== undefined) {
+      const asked = body.asked as { question?: unknown; last?: unknown } | null
+      if (asked?.question !== (fresh.question ?? '') || asked?.last !== (fresh.lastText ?? '')) {
+        deps.log(`message ${item.name}: not typed, the question it answers is not up any more`)
+        return { ok: false, code: 'asked', error: t('asked.changed') }
+      }
+    }
+    // As the scheduler holds a session of its own (#1397): the master asks again, and by `held` ends it as its own.
+    const held = continued ? continuationHeld(deps, fresh) : null
+    if (held)
+      return { ok: false, busy: true, ...(held !== 'busy' && { held }), error: t('err.working', { name: item.name }) }
+    const text = [String(body.text ?? '').trim(), list].filter(Boolean).join('\n\n')
+    if (fresh.closed && namesAnother(text))
+      return { ok: false, code: 'closed', error: 'not typed: this session is of a closed profile' }
     const pictures = files.filter(p => PICTURE_PATH.test(p))
     // What its thread needs should the message reach the session while it works (core/sent-pictures.ts).
     if (pictures.length && fresh.session && !isCodexItem(fresh) && !isPiItem(fresh) && !isAgyItem(fresh))
-      rememberPictures({ session: fresh.session, key: messageKey(typed), pictures, at: Date.now() }, deps.log)
-    return send(deps, fresh, typed, {
+      rememberPictures({ session: fresh.session, key: messageKey(text), pictures, at: Date.now() }, deps.log)
+    // The send says how it went in the log, whichever way (#1327); only what it was, never the words.
+    const sent = await send(deps, fresh, text, {
       look: true,
       anyway,
       verifyDelivery,
       free,
+      ...(answerTo && { stillOpen: () => cardShows(readCard(item.key), answerTo) }),
+      ...(confirm && { allowedNow: async () => (await app.confirmStands?.(item.key, answerTo)) === true }),
+      ...(typeof body.codexRun === 'string' && { codexRun: body.codexRun }),
       ...(draft && { draft: true }),
       pictures: pictures.length > 0,
-      ...(continued && { requireAgent: CODEX_AGENT, permitCodexDelivery: canContinue }),
+      // Another board's own delivery, not its user's typing (server/routes/node-proxy.ts).
+      ...(body.holdAtLimit === true && { holdAtLimit: true }),
+      ...(agy
+        ? {
+            requireAgent: AGY_AGENT,
+            canContinueAgy: canContinue,
+            permitAgyDelivery: async () => {
+              if (!canContinue()) return false
+              const digest = createHash('sha256').update(text).digest('hex')
+              const answer = await callBoard(
+                deps.cfg.port,
+                2500,
+              )({
+                cmd: 'thread',
+                argv: ['claim-agy-input', digest],
+                session: item.key,
+                lane: null,
+                files: [],
+              })
+              return answer?.state === 'answered' && answer.code === 0
+            },
+          }
+        : continued
+          ? { requireAgent: claude ? CLAUDE_AGENT : CODEX_AGENT, permitCodexDelivery: canContinue }
+          : {}),
     })
+    deps.log(`message ${fresh.name}: ${howSent(sent)} (${text.length} characters, ${files.length} files)`)
+    // Woken for it, and a dialog is all there is of it: the wake ended there, which a master is told (#1389).
+    return fresh.sleeping && !sent.ok && sent.dialog ? { ...sent, wakeFailed: true } : sent
   })
 }
 
@@ -376,6 +475,8 @@ function urgent(app: SessionApp, item: Item, body: Body): Promise<Result> {
     const moved = item.sleeping && !!item.session
     if (!fresh || fresh.session !== item.session || (fresh.pane !== item.pane && !moved))
       return { ...changed(item), why: 'session changed in pane' }
+    if (fresh.closed && namesAnother(text))
+      return { ok: false, error: 'not typed: this session is of a closed profile', why: 'closed profile' }
     return sendUrgent(deps, fresh, text)
   })
 }
@@ -436,6 +537,13 @@ function card(deps: Deps, item: Item, body: Body): Result {
   const by = body.by === 'agent' ? 'agent' : 'user'
   const patch: CardPatch = {}
   if (typeof body.category === 'string') patch.category = body.category.toLowerCase().replace(/[^a-z0-9_-]/g, '')
+  // Sub-lanes (#1251), read only while they are on: its sub-lane ('' for the lane itself). Another lane
+  // without one takes off the sub-lane of the lane it leaves, on or off (adapters/cards.ts writeCard).
+  if (subLanesOn(deps.cfg) && typeof body.subLane === 'string') {
+    const sub = body.subLane.trim() ? subId(body.subLane) : ''
+    if (sub === undefined) return { ok: false, error: t('err.cat.id') }
+    patch.subLane = sub
+  }
   if (typeof body.wait === 'string')
     Object.assign(
       patch,
@@ -479,6 +587,10 @@ function card(deps: Deps, item: Item, body: Body): Result {
     })
   // Kept in sight, or not any more.
   if (typeof body.favorite === 'boolean') patch.favorite = body.favorite || ''
+  if (typeof body.projectMaster === 'boolean') {
+    patch.teamMaster = body.projectMaster || ''
+    if (!body.projectMaster) patch.projectMasterView = ''
+  }
   // "This model is fine here" (#429): the family it runs now, so another one warns again; false takes it back.
   if (body.modelOk === true) patch.modelOk = modelFamily(item.model) ?? ''
   else if (body.modelOk === false) patch.modelOk = ''
@@ -552,6 +664,7 @@ async function restart(deps: SessionApp['deps'], item: Item, body?: Body): Promi
     ...(item.cwd && { cwd: item.cwd }),
     ...(note && { text: note }),
     by,
+    ...(by === 'agent' && { keepLimit: true }),
   })
   deps.log(`restart ${item.name}: ${again ? 'on its way already' : `asked, ${entry.id}`}`)
   return { ok: true, id: entry.id, again }
@@ -577,25 +690,14 @@ const IN_MOKUPILOT_REFUSED: ReadonlySet<string> = new Set([
  */
 const SERVICE_REFUSED: ReadonlySet<string> = new Set([...IN_MOKUPILOT_REFUSED, 'wake', 'message'])
 
-/**
- * The refusal while a move holds the card (its record) or its pane (another card's move, the target
- * of a move kept as it is running there, say): a kept one names why and the way out. Null: none.
- */
+/** The refusal of an action while a move to the other agent holds the card or its pane; null: none. */
 async function moving(item: Item): Promise<Result | null> {
-  const own = readMoveRecord(item.key)
-  const held = !own && item.pane ? await paneHolder(item.pane) : null
-  const rec = own ?? (held ? readMoveRecord(held.key) : null)
-  if (!rec) return null
-  const kept = keptReason(rec)
-  return {
-    ok: false,
-    code: 'moving',
-    error: kept
-      ? t('switch.kept', { why: kept, how: giveUpHow(rec) })
-      : t('switch.moving', { name: rec.key === item.key ? item.name : rec.name }),
-    why: 'session is being moved to the other agent',
-  }
+  const error = await movingRefusal(item)
+  return error ? { ok: false, code: 'moving', error, why: 'session is being moved to the other agent' } : null
 }
+
+/** The conversation a `--status` asks of: an earlier one of the MokuPilot day by its own id (#1537), else the card's. */
+const askedOf = (b: Body, session: string): string => (typeof b.session === 'string' ? b.session : session)
 
 /** `body`: its fields, taken only by the actions that read them (as main's did, so a null body fails only there). */
 async function act(
@@ -616,13 +718,14 @@ async function act(
     const held = await moving(item)
     if (held) return held
   }
+  if (item.sleeping && (action === 'focus' || action === 'wake')) ownerWakes(item.key)
   switch (action) {
     case 'focus':
       return focus(deps, item, { raise: deps.cfg.raiseTerminal !== false })
     case 'wake':
       return item.sleeping ? wake(deps, item).finally(() => deps.wake.forget()) : { ok: true }
     case 'sleep':
-      return sleepSession(deps, item).finally(() => deps.wake.forget())
+      return explicitSleepSession(deps, item).finally(() => deps.wake.forget())
     case 'restart':
       return restart(deps, item, await body())
     case 'message':
@@ -649,7 +752,7 @@ async function act(
     // Off the board: hidden at once, its pane closed a few seconds later by the scheduler (services/archive.ts).
     case 'archive': {
       const grace = undoMs(deps.cfg)
-      const r = await askArchive(deps, item, { by: 'user', grace })
+      const r = await askArchive(deps, item, { by: 'user', grace, explicit: true })
       if (!r.ok) return { ok: false, why: r.why, error: t(r.why, { name: item.name, why: r.detail ?? '' }) }
       deps.log(
         `archive ${item.name}: asked, its pane closes in ${grace / 1000} s${r.held ? `, ${r.held} schedule entries held` : ''}`,
@@ -687,6 +790,7 @@ async function act(
               refresh: app.refresh,
               rekeyCardState: app.rekeyCardState,
               openThreads: app.openThreads,
+              handoffs: app.handoffs,
             },
             item,
             await body(),
@@ -698,12 +802,13 @@ async function act(
       if (b.status === true) {
         const callId = typeof b.callId === 'string' ? b.callId : ''
         if (!callId) return { ok: false, code: 'file', error: '--status requires --call-id' }
+        const of = askedOf(b, session)
         try {
-          callStartIdentity(session, callId)
+          callStartIdentity(of, callId)
         } catch (err) {
           return { ok: false, code: 'file', error: err instanceof Error ? err.message : String(err) }
         }
-        const receipt = getReceipt(session, callId, 'start')
+        const receipt = getReceipt(of, callId, 'start')
         if (!receipt) return { ok: false, error: 'no receipt for this session and call-id' }
         return { ok: true, receipt: formatCallStartReceiptJson(receipt) }
       }
@@ -735,12 +840,13 @@ async function act(
       if (b.status === true) {
         const callId = typeof b.callId === 'string' ? b.callId : ''
         if (!callId) return { ok: false, code: 'file', error: '--status requires --call-id' }
+        const of = askedOf(b, session)
         try {
-          callEndIdentity(session, callId)
+          callEndIdentity(of, callId)
         } catch (err) {
           return { ok: false, code: 'file', error: err instanceof Error ? err.message : String(err) }
         }
-        const receipt = getReceipt(session, callId, 'end')
+        const receipt = getReceipt(of, callId, 'end')
         if (!receipt) return { ok: false, error: 'no receipt for this session and call-id' }
         return { ok: true, receipt: formatCallStartReceiptJson(receipt) }
       }
@@ -775,23 +881,15 @@ async function act(
       if (b.status === true) {
         const reportId = typeof b.reportId === 'string' ? b.reportId : ''
         if (!reportId) return { ok: false, code: 'file', error: '--status requires --report-id' }
+        const of = askedOf(b, session)
         try {
-          reportIdentity(session, reportId)
+          reportIdentity(of, reportId)
         } catch (err) {
           return { ok: false, code: 'file', error: err instanceof Error ? err.message : String(err) }
         }
-        const receipt = getReceipt(session, reportId)
+        const receipt = getReceipt(of, reportId)
         if (!receipt) return { ok: false, error: 'no receipt for this session and report-id' }
-        return {
-          ok: true,
-          receipt: {
-            reportId: receipt.reportId,
-            session: receipt.session,
-            entryId: receipt.entryId,
-            state: receipt.state,
-            reused: false,
-          },
-        }
+        return { ok: true, receipt: reportReceiptJson(receipt) }
       }
       const parsed = parseReportRequest({
         session,
@@ -833,13 +931,7 @@ async function act(
             ok: true,
             id: receipt.entryId,
             name: item.name,
-            receipt: {
-              reportId: receipt.reportId,
-              session: receipt.session,
-              entryId: receipt.entryId,
-              state: receipt.state,
-              reused: !!receipt.reused,
-            },
+            receipt: reportReceiptJson(receipt),
           }
         }
         const entry = addEntry(fields)
@@ -856,12 +948,25 @@ async function act(
 
 const gone = () => json(404, { error: t('err.gone') })
 
+/** What a MokuPilot call says to the session it is a fork of. */
+const CALL_ACTIONS: ReadonlySet<string> = new Set(['callstart', 'callend', 'callreport'])
+
 export function sessionRoutes(app: SessionApp): Route[] {
+  /**
+   * The session a path names. What a call says to a conversation this node's MokuPilot day had before is the
+   * day's, under that conversation's id (#1544): its receipt is there, and it goes on from there (#1537).
+   */
+  const named = (key = '', what = ''): Item | undefined => {
+    const item = app.find(key)
+    if (item || !CALL_ACTIONS.has(what)) return item
+    const day = app.items().find(i => i.day && i.dayFrom?.includes(key))
+    return day && { ...day, session: key }
+  }
   /** The handler with the session its path names; gone by now answers as gone before. */
   const withItem =
     (handle: (item: Item, ...rest: Parameters<Handler>) => Promise<Response>): Handler =>
     (req, ctx) => {
-      const item = app.find(ctx.params[0] ?? '')
+      const item = named(ctx.params[0], ctx.params[1])
       return item ? handle(item, req, ctx) : gone()
     }
   const action = withItem(async (item, req, ctx) => {
@@ -873,7 +978,13 @@ export function sessionRoutes(app: SessionApp): Route[] {
       if (refused) return refused
     }
     const viewer =
-      what === 'mokupilot' ? { peer: ctx.peer(), forwardedFor: req.headers.get('x-forwarded-for') } : undefined
+      what === 'mokupilot'
+        ? {
+            peer: ctx.peer(),
+            forwardedFor: req.headers.get('x-forwarded-for'),
+            ...(app.atNode?.(req) && { atNode: true as const }),
+          }
+        : undefined
     const r = await act(app, item, what, ctx.body, viewer)
     app.refresh()
     return json(r.ok ? 200 : r.code === 'file' ? 400 : 409, r)
@@ -882,15 +993,19 @@ export function sessionRoutes(app: SessionApp): Route[] {
     {
       method: 'ANY',
       path: /^\/api\/session\/([^/]+)(?:\/(\w+))?$/,
-      handle: (_req, ctx) => (app.find(ctx.params[0] ?? '') ? undefined : gone()),
+      handle: (_req, ctx) => (named(ctx.params[0], ctx.params[1]) ? undefined : gone()),
     },
     {
       method: 'GET',
       path: /^\/api\/session\/([^/]+)\/changes$/,
-      // Through the tunnel, not for a card working in the board's own files: a session starts anywhere.
-      handle: withItem(async (item, _req, ctx) =>
-        ctx.ownFile(item.cwd) ? json(403, { error: t('err.fs.own') }) : json(200, await checkoutChanges(item.cwd)),
-      ),
+      // Where the listener keeps the board's own files back (the tunnel's, a node's door): not for a card
+      // working in them (a session starts anywhere), nor for a checkout around them whose changes show one.
+      handle: withItem(async (item, _req, ctx) => {
+        const own = (): Response => json(403, { error: t('err.fs.own') })
+        if (ctx.ownFile(item.cwd)) return own()
+        const changes = await checkoutChanges(item.cwd, ctx.ownFiles)
+        return 'own' in changes ? own() : json(200, changes)
+      }),
     },
     {
       method: 'GET',

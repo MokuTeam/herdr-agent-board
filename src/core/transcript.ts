@@ -71,6 +71,10 @@ export function withImages(text: string, ids: readonly number[], sources: readon
   return `${rest}\n${sources.join('\n')}`
 }
 
+/** Pasted text comes between <pasted_content id="…"> and </pasted_content id="…">: the text only. */
+export const withoutPasteTags = (text: string): string =>
+  text.replace(/<pasted_content id="[^"]*">\n?|\n?<\/pasted_content id="[^"]*">/g, '')
+
 /** Text the user typed, without the envelopes Claude Code and the hooks wrap around it. */
 export function userText(content: unknown, filters: readonly PromptFilter[] = DEFAULT_PROMPT_FILTERS): string {
   const raw =
@@ -83,12 +87,12 @@ export function userText(content: unknown, filters: readonly PromptFilter[] = DE
             .map(b => str(b?.text))
             .join('\n')
         : ''
-  const stripped = raw
-    .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '')
-    .replace(/<(local-command-stdout|local-command-stderr|command-message|command-args)>[\s\S]*?<\/\1>/g, '')
-    .replace(/<command-name>([\s\S]*?)<\/command-name>/g, '$1')
-    // Pasted text comes between <pasted_content id="…"> and </pasted_content id="…">: the text only.
-    .replace(/<pasted_content id="[^"]*">\n?|\n?<\/pasted_content id="[^"]*">/g, '')
+  const stripped = withoutPasteTags(
+    raw
+      .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '')
+      .replace(/<(local-command-stdout|local-command-stderr|command-message|command-args)>[\s\S]*?<\/\1>/g, '')
+      .replace(/<command-name>([\s\S]*?)<\/command-name>/g, '$1'),
+  )
   return filters.reduce((s, filter) => filter(s), stripped).trim()
 }
 

@@ -2,6 +2,7 @@
 // board's <article class="card launch-card">), and the lines a launch adds to a card — how it
 // goes, or why it failed and what to do. Their buttons are the board's card clicks
 // (hooks/useLaunch.ts launchCards reads their data-launch).
+import { dialogAgent } from '../../../../src/core/launch/place-text.ts'
 import type { BoardDevice } from '../../../../src/core/payload.ts'
 import type { LaunchView, Translator } from '../../../../src/core/types.ts'
 import { nodeLook, placingText } from '../../models/devices.ts'
@@ -36,8 +37,10 @@ export interface LaunchLook {
 export function LaunchCard({ launch: l, look }: { launch: LaunchView; look: LaunchLook }) {
   const { t } = look
   // Placed on a machine when the board has nodes (#502, #752): wait until a device is chosen.
-  const placed = !l.place || !!l.place.device || !!l.device
-  const chipDevice = l.device ?? (l.place?.device === 'local' ? undefined : l.place?.device)
+  const placed = !l.place || !!l.place.device
+  // Where it goes, before whose it is: a master's own start on a node's page has both (#1574).
+  const goes = l.place?.device ?? l.device
+  const chipDevice = goes === 'local' ? undefined : goes
   const node = placed
     ? nodeLook(chipDevice ? { device: chipDevice } : {}, look.devices, look.now ?? Date.now(), t)
     : null
@@ -76,7 +79,7 @@ export function LaunchNote({ launch: l, look }: { launch: LaunchView; look: Laun
     return (
       <div className="launch-note failed">
         <Why text={l.error || placeRefusal(l, t, look.devices) || t('launch.failed')} />
-        <div className="ln-hint">{t(failureHint(l))}</div>
+        <div className="ln-hint">{t(failureHint(l), { agent: dialogAgent(l.agent) })}</div>
         <div className="ln-actions">
           {retries(l) && (
             <button type="button" className="button" data-launch="retry" data-id={l.id}>
@@ -91,15 +94,19 @@ export function LaunchNote({ launch: l, look }: { launch: LaunchView; look: Laun
       </div>
     )
   if (l.state === 'trust') {
-    // Claude stopped at "Do you trust this folder?": the folder, and the two ways on.
+    // The main checkout can be outside the worktree the session starts in.
+    const repository = l.trustTarget?.scope === 'repository'
+    const folder = l.trustTarget?.folder ?? l.cwd
     const busy = l.step === 'trusting'
+    const agent = dialogAgent(l.agent)
+    const trusting = repository ? 'launch.trust.trustingRepository' : 'launch.step.trusting'
     return (
       <div className="launch-note waiting trust">
-        <Why text={t('launch.trust.title')} />
-        <div className="ln-folder" title={l.cwd}>
-          {l.cwd}
+        <Why text={t(repository ? 'launch.trust.repository' : 'launch.trust.title', { agent })} />
+        <div className="ln-folder" title={folder}>
+          {folder}
         </div>
-        <div className="ln-hint">{t('launch.trust.hint')}</div>
+        <div className="ln-hint">{t(repository ? 'launch.trust.repositoryHint' : 'launch.trust.hint', { agent })}</div>
         <div className="ln-actions">
           <button
             type="button"
@@ -108,7 +115,7 @@ export function LaunchNote({ launch: l, look }: { launch: LaunchView; look: Laun
             data-id={l.id}
             disabled={busy || look.pressed('trust', l)}
           >
-            {t(busy ? 'launch.step.trusting' : 'launch.trust.go')}
+            {t(busy ? trusting : 'launch.trust.go')}
           </button>
           <button
             type="button"
@@ -143,7 +150,12 @@ export function LaunchNote({ launch: l, look }: { launch: LaunchView; look: Laun
     return (
       <div className="launch-note waiting">
         <Why text={t('launch.step.dialog')} />
-        <div className="ln-hint">{t('launch.hint.dialog')}</div>
+        <div className="ln-hint">
+          {t(l.dialog ? 'launch.hint.dialogNamed' : 'launch.hint.dialog', {
+            agent: dialogAgent(l.agent),
+            dialog: l.dialog ?? '',
+          })}
+        </div>
         <div className="ln-actions">{go}</div>
       </div>
     )

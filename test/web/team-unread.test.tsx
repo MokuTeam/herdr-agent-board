@@ -1,10 +1,11 @@
-// The page's side of the team's unread messages (#355): the head's Team button and its More entry
-// carry the count, the panel shows each person's, a thread on show in a page in front is marked
+// The page's side of the team's unread messages (#355): the rail's Team entry carries
+// the count, the panel shows each person's, a thread on show in a page in front is marked
 // read, a notification's click (the stream's `team-open`) names a thread, and the panel is offered
 // away from the computer only to the owner's own phone or login (hello's `team`).
 import { afterEach, describe, expect, test } from 'bun:test'
 import { translator } from '../../src/core/i18n/translator.ts'
 import type { TeamView, ThreadView } from '../../src/services/team-hub.ts'
+import { NavRail } from '../../web/src/components/NavRail.tsx'
 import { TeamBody, type TeamBodyProps } from '../../web/src/components/team/TeamPanel.tsx'
 import { teamSource } from '../../web/src/hooks/useTeam.ts'
 import {
@@ -15,11 +16,9 @@ import {
   type TeamOpen,
   teamBadge,
 } from '../../web/src/models/team.ts'
-import { TOOLBAR_PRIORITY } from '../../web/src/models/toolbar-fit.ts'
-import { toolbarEntries } from '../../web/src/models/toolbar-menu.ts'
-import { board, renderInBoard } from './support/board.tsx'
+import { board, payload, renderInBoard } from './support/board.tsx'
 import { answers, restoreFetch, sent } from './support/fetch-answers.ts'
-import { findAll, hasClass, type Node } from './support/markup.ts'
+import { byId, findAll, hasClass, type Node } from './support/markup.ts'
 
 const t = translator('en')
 const text = (nodes: Node[]): string => nodes.map(n => (n.kind === 'text' ? n.text : text(n.children))).join('')
@@ -60,22 +59,33 @@ describe('who is offered the Team panel', () => {
   })
 })
 
-describe('the head', () => {
-  test('More’s Team entry carries the count and a dot while something is unread; Team sits after Tasks', () => {
-    const base = {
-      canMutate: true,
-      schedule: { count: 0, due: false },
-      tasks: null,
-      next: 0,
-      usage: '',
-      presence: null,
+describe('the rail', () => {
+  test('Team carries the count and a look while something is unread; nothing unread, neither', () => {
+    const noop = () => {}
+    const entry = (teamUnread: number) => {
+      const team = byId(
+        renderInBoard(
+          <NavRail
+            expanded
+            onToggleExpand={noop}
+            drawerOpen={false}
+            onCloseDrawer={noop}
+            activePlace="board"
+            onBoard={noop}
+            onTeam={noop}
+            onSchedule={noop}
+            onCategories={noop}
+            onArchive={noop}
+            onSettings={noop}
+          />,
+          board({ data: payload({ teamRev: 1, teamUnread }) }),
+        ),
+        'team-open',
+      )
+      return [text([team]), hasClass(team, 'alert')]
     }
-    const entry = (unread: number | null) =>
-      toolbarEntries({ ...base, team: unread === null ? null : { unread } }, t).find(e => e.id === 'team-open')
-    expect(entry(3)).toEqual({ id: 'team-open', label: 'Team', count: 3, alert: true })
-    expect(entry(0)).toEqual({ id: 'team-open', label: 'Team' })
-    expect(entry(null)).toEqual({ id: 'team-open', label: 'Team' })
-    expect(TOOLBAR_PRIORITY.indexOf('team-open')).toBe(TOOLBAR_PRIORITY.indexOf('todos-open') + 1)
+    expect(entry(3)).toEqual(['Team3', true])
+    expect(entry(0)).toEqual(['Team', false])
   })
 })
 

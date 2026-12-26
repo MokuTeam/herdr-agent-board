@@ -173,10 +173,17 @@ test('a pack that came over a link is checked field by field, never trusted as a
   const ok = movePackOf(pack())
   expect('field' in ok ? ok.field : null).toBeNull()
   expect((ok as MovePack).files.map(f => f.mode)).toEqual([0o644, 0o644, 0o755])
+  expect(ok).not.toHaveProperty('teamMaster')
+  for (const teamMaster of [true, false])
+    expect(movePackOf(pack({ teamMaster }))).toHaveProperty('teamMaster', teamMaster)
   const fieldOf = (over: Record<string, unknown>) => {
     const r = movePackOf({ ...pack(), ...over })
     return 'field' in r ? r.field : null
   }
+  // Its sub-lane (#1251): kept when it is a sub-lane id, absent when the source had none.
+  expect(ok).not.toHaveProperty('subLane')
+  expect(movePackOf(pack({ subLane: 'ui' }))).toHaveProperty('subLane', 'ui')
+  expect(fieldOf({ subLane: 'Bad Sub' })).toBe('subLane')
   expect(fieldOf({ session: '../x' })).toBe('session')
   expect(fieldOf({ profile: '' })).toBe('profile')
   // The address must be the URL's own: a node names its checkout by it.
@@ -210,6 +217,8 @@ test("only a session's reminders travel: a restart, a sleep, a call report, or m
     { id: 'r5', key: 'other', text: 'not mine', next: 9 },
     { id: 'r6', key: S, text: 'wait for it', next: 10, noWake: true, idle: true },
     { id: 'r7', key: S, text: 'choose option', next: 11, decision: 'd1' },
+    // Typed into Codex already (#1151), before the session moved to Claude Code: not typed again there.
+    { id: 'r9', key: S, text: 'typed', next: 13, why: 'delivery-unknown', pendingSince: 14 },
     {
       id: 'r8',
       key: S,
@@ -265,6 +274,11 @@ test('rekeyMovedEntry updates session keys, strips stale device fields, and pres
     waited: 10,
     gone: 1,
     pendingSince: 20,
+    stuck: true,
+    stuckSince: 20,
+    stuckFor: 30,
+    stuckWhy: 'dialog',
+    stuckTold: ['s2'],
     from: { key: oldKey, name: 'OldName' },
     movedFrom: { key: oldKey, name: 'OldName' },
     cron: '0 * * * *',
@@ -281,6 +295,15 @@ test('rekeyMovedEntry updates session keys, strips stale device fields, and pres
     movedFrom: { key: newKey, name: 'OldName' },
     cron: '0 * * * *',
     idle: true,
+  })
+
+  // Typed into Codex already (#1151): held as such, never due again.
+  const typed = { ...selfEntry, why: 'delivery-unknown', codexTyped: { digest: 'd', at: 20 } }
+  expect(rekeyMovedEntry(typed, oldKey, newKey)).toMatchObject({
+    key: newKey,
+    why: 'delivery-unknown',
+    pendingSince: 20,
+    codexTyped: { digest: 'd', at: 20 },
   })
 
   const synthEntry: ScheduleEntry = {

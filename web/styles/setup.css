@@ -1,10 +1,5 @@
-/* The setup note (components/SetupNote.tsx, SetupPop.tsx): quiet, in the toolbar only while
-   something does not work. Loaded after app.css, whose variables and .button it uses. */
-.setup-note { display: inline-flex; align-items: center; gap: 7px; height: 28px; padding: 0 11px; border: 0; border-radius: 9px; background: var(--fill); color: var(--label-2); font: inherit; font-size: 12.5px; font-weight: 500; white-space: nowrap; transition: transform 100ms ease-out, color 150ms ease; }
-.setup-note[hidden] { display: none; }
-.setup-note:hover, .setup-note[aria-expanded="true"] { color: var(--label); }
-.setup-note:active { transform: scale(0.96); }
-.setup-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--orange); }
+/* The setup check's list (components/SetupPop.tsx), out of the Status popover's "Setup incomplete".
+   Loaded after app.css, whose variables and .button it uses. */
 .setup-pop { position: fixed; z-index: 65; width: min(460px, calc(100vw - 16px)); max-height: min(72dvh, calc(100dvh - 16px)); overflow: auto; padding: 14px 14px 12px; border-radius: 14px; background: var(--material-thick); backdrop-filter: blur(30px) saturate(180%); -webkit-backdrop-filter: blur(30px) saturate(180%); box-shadow: var(--shadow-lift); font-size: 13px; outline: none; opacity: 0; will-change: transform, opacity; }
 .setup-pop header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .setup-pop h3 { margin: 0; font-size: 15px; letter-spacing: -0.01em; }
@@ -52,15 +47,3 @@
 @media (prefers-contrast: more) {
   .setup-pop { box-shadow: 0 0 0 1px var(--label-3); }
 }
-
-/* The presence switch (components/PresenceSwitch.tsx, #172): drawn as the setup note, its dot green
-   while the user is at the computer, blue while away, purple on a call (as Do Not Disturb, #276);
-   detection's offer beside it, quieter; "on a call" by hand an icon beside it. */
-.presence-switch[data-state="here"] .setup-dot { background: var(--green); }
-.presence-switch[data-state="away"] .setup-dot { background: var(--blue); }
-.presence-switch[data-state="call"] .setup-dot { background: var(--purple); }
-.presence-switch[data-state="away"], .presence-switch[data-state="call"] { color: var(--label); }
-.presence-switch:disabled, .presence-offer:disabled, .presence-call:disabled { opacity: 0.6; }
-.presence-offer { color: var(--blue); }
-.presence-call { justify-content: center; min-width: 28px; padding: 0 7px; }
-.presence-call svg { width: 14px; height: 14px; }

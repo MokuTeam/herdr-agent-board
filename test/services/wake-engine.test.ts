@@ -19,6 +19,8 @@ import type { WakeSessions } from '../../src/core/wake/sessions.ts'
 import { createWakeEngine, type WakeEngineDeps } from '../../src/services/wake/engine.ts'
 import { isolatedHome } from '../support/env.ts'
 import { type FakePane, type FakeWakeHerdr, fakeWakeHerdr } from '../support/fake-wake-herdr.ts'
+import { limitScreen } from '../support/limit-screen.ts'
+import { spawnCollector } from '../support/spawn-collect.ts'
 import { profilesConfig, runningSession, SID, SID2 } from '../support/wake-fixtures.ts'
 
 /** The home and folders the tests run with, as this file loads: every test gives them back. */
@@ -390,6 +392,24 @@ test.each([
   expect(typed(w.io)).toEqual([])
 })
 
+test('the reaper leaves a session that waits for its usage limit; a sleep asked for still works', async () => {
+  const pane = claudePane('w1:p1', SID)
+  const other = claudePane('w1:p2', SID2)
+  const w = world({ panes: [pane, other], reaper: { maxPerRound: 1 } })
+  runningSession(w.work, { id: SID, name: 'Billing', cwd: PROJECT })
+  runningSession(w.work, { id: SID2, name: 'Mail', cwd: PROJECT, n: 2 })
+  exitsOnPrompt(w.io, pane, join(w.work, 'sessions', '1.json'))
+  exitsOnPrompt(w.io, other, join(w.work, 'sessions', '2.json'))
+  w.io.inputBoxes['w1:p1'] = limitScreen()
+  w.settings.reaper.enabled = true
+  const engine = createWakeEngine(w.deps)
+
+  await engine.reapRound()
+  expect(exits(w.io)).toEqual(['w1:p2'])
+  expect(await engine.sleep(SID)).toMatchObject({ ok: true })
+  expect(exits(w.io)).toEqual(['w1:p2', 'w1:p1'])
+})
+
 test('the reaper puts nobody to sleep while it is off; on, at most maxPerRound, never a session it could not wake', async () => {
   const panes = [
     claudePane('w1:p1', SID4), // no transcript
@@ -751,7 +771,8 @@ test('#1207: a wake takes its turn at the start gate; refused there, nothing is 
   }
   const engine = createWakeEngine({ ...w.deps, startGate })
 
-  expect(await engine.wake('Billing')).toEqual({ ok: false, error: why })
+  // `busy` (#1389): no word on the session, so a reminder that waits for it is not called stuck at once.
+  expect(await engine.wake('Billing')).toEqual({ ok: false, error: why, busy: true })
   // The Telegram router takes the turn itself, before the pane's lock (telegram.ts deliverTarget).
   expect(await engine.wakeTurn?.('w1:p1')).toMatchObject({ ok: false, error: why })
   expect(typed(w.io)).toEqual([])
@@ -843,4 +864,130 @@ test('#250: a sleeper moved to Work wakes there, its entry naming Work; one awak
     ['pane', 'send-keys', 'w1:p1', 'esc'],
     ['pane', 'run', 'w1:p1', `board resume ${SID} --profile work`],
   ])
+})
+
+for (const restart of [true, false]) {
+  test(`#1209: a session killed while wake ${restart ? 'was restarting' : 'stalled'} for an hour comes back asleep`, async () => {
+    const pane = claudePane('w1:p1', SID)
+    const w = world({ panes: [pane], shells: { 'w1:p1': 'bash' } })
+    runningSession(w.work, { id: SID, name: 'Billing', cwd: PROJECT, n: 1 })
+    let engine = createWakeEngine(w.deps)
+    await engine.remember()
+
+    Object.assign(pane, { agent: null, agent_session: null })
+    rmSync(join(w.work, 'sessions', '1.json'))
+    w.clock.at += HOUR
+    if (restart) engine = createWakeEngine(w.deps)
+    await engine.remember()
+
+    expect(await engine.sleeping()).toMatchObject([{ session: SID, pane: 'w1:p1', exited: true }])
+    expect(w.log.filter(line => line.includes('was exited'))).toEqual([
+      'Billing in w1:p1 was exited, wakeable from now on: no agent there and not running anywhere, last seen 60 min ago',
+    ])
+
+    startsOnRun(w.io, pane, w.work, { id: SID, name: 'Billing', n: 2 })
+    expect(await engine.wake('Billing')).toMatchObject({ ok: true })
+    expect(typed(w.io)).toEqual([
+      ['pane', 'send-keys', 'w1:p1', 'ctrl+u'],
+      ['pane', 'run', 'w1:p1', ":; printf '\\033[<99u\\033[>4;0m'"],
+      ['pane', 'run', 'w1:p1', `board resume ${SID} --profile work`],
+    ])
+  })
+}
+
+test('#1209: with wake looking all along, a pane agentless for longer than the window stays out', async () => {
+  const pane = claudePane('w1:p1', SID)
+  const w = world({ panes: [pane] })
+  runningSession(w.work, { id: SID, name: 'Billing', cwd: PROJECT, n: 1 })
+  const engine = createWakeEngine(w.deps)
+  await engine.remember()
+
+  // Claude left the pane, its registry still listing it for longer than the window.
+  Object.assign(pane, { agent: null, agent_session: null })
+  for (let minute = 0; minute < 12; minute++) {
+    w.clock.at += 60_000
+    await engine.remember()
+  }
+  rmSync(join(w.work, 'sessions', '1.json'))
+  await engine.remember()
+
+  expect(await engine.sleeping()).toEqual([])
+  expect(w.log.filter(line => line.includes('was exited'))).toEqual([])
+})
+
+test('#1248 native rename survives sleep and wake on the same SID', async () => {
+  const title = 'Новое имя 50%'
+  const pane = claudePane('w1:p1', SID)
+  const w = world({ panes: [pane] })
+  const session = { id: SID, name: title, n: 1 }
+  runningSession(w.work, { ...session, cwd: PROJECT })
+  exitsOnPrompt(w.io, pane, join(w.work, 'sessions', '1.json'))
+  startsOnRun(w.io, pane, w.work, session)
+  const engine = createWakeEngine(w.deps)
+  const check = await spawnCollector(w.io, engine, SID, w.work)
+  await check(false, title)
+  expect(await engine.sleep(SID)).toMatchObject({ ok: true, name: title })
+  await check(true, title)
+  expect(await engine.wake(SID)).toMatchObject({ ok: true, name: title })
+  await check(false, title)
+})
+
+test('#1252: wake engine tick keeps waking pane without native SID intact in wake-sessions.json + .good (no exit/sleep)', async () => {
+  const sleptAt = Date.UTC(2026, 11, 12, 6, 5)
+  const w = world({
+    panes: [
+      {
+        pane_id: 'w4:pC2',
+        agent: 'claude',
+        agent_session: null,
+        agent_status: 'idle',
+        cwd: PROJECT,
+      },
+    ],
+    sessions: () => ({
+      'w4:pC2': {
+        session: SID,
+        name: 'CV-master',
+        cwd: PROJECT,
+        seen_at: sleptAt - 60_000,
+        slept_at: sleptAt,
+      },
+    }),
+    reaper: { enabled: true },
+  })
+  writeFileSync(`${w.file}.good`, readFileSync(w.file, 'utf8'))
+  const engine = createWakeEngine(w.deps)
+  await engine.seen()
+  const saved = JSON.parse(readFileSync(w.file, 'utf8')) as WakeSessions
+  const good = JSON.parse(readFileSync(`${w.file}.good`, 'utf8')) as WakeSessions
+  expect(saved['w4:pC2']?.session).toBe(SID)
+  expect(saved['w4:pC2']?.exited).toBeUndefined()
+  expect(good['w4:pC2']?.session).toBe(SID)
+})
+
+test.each([
+  { terminal: '', native: '', expected: 'Helper' },
+  { terminal: 'Готово', native: '', expected: 'Helper' },
+  { terminal: 'Готово', native: 'Готово', expected: 'Готово' },
+])('#1248 automatic sleep uses the registry or launch name (%j)', async ({ terminal, native, expected }) => {
+  const pane = { ...claudePane('w1:p1', SID), terminal_title_stripped: terminal }
+  const w = world({ panes: [pane], reaper: { enabled: true, idleMinutes: 1, maxPerRound: 1 } })
+  const session = { id: SID, name: native, n: 1 }
+  runningSession(w.work, { ...session, cwd: PROJECT })
+  exitsOnPrompt(w.io, pane, join(w.work, 'sessions', '1.json'))
+  startsOnRun(w.io, pane, w.work, session)
+  const engine = createWakeEngine(w.deps)
+  const check = await spawnCollector(w.io, engine, SID, w.work)
+  await check(false, expected)
+  if (terminal) {
+    w.settings.reaper.exclude = [terminal]
+    await engine.reapRound()
+    expect(exits(w.io)).toEqual([])
+    w.settings.reaper.exclude = []
+  }
+  await engine.reapRound()
+  expect(await engine.sleepingAll()).toMatchObject([{ session: SID, name: expected }])
+  await check(true, expected)
+  expect(await engine.wake(SID)).toMatchObject({ ok: true, name: expected, pane: pane.pane_id })
+  await check(false, expected)
 })

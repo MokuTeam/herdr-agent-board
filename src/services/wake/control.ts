@@ -11,10 +11,10 @@
 // takes the separate herdr-wake plugin over (takeover.ts), then starts wake past its held record.
 // The payload's state line carries the Telegram router's state while wake runs.
 import { spawn } from 'node:child_process'
-import { readFileSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { type EditResult, editWake } from '../../adapters/config-file.ts'
+import { configFile, type EditResult, editWake, readConfigFile } from '../../adapters/config-file.ts'
 import { asSnapshot, herdr as herdrCli } from '../../adapters/herdr.ts'
 import { type LocalFetch, localFetch } from '../../adapters/local-key.ts'
 import { readAllNodeEnvFiles } from '../../adapters/node-env.ts'
@@ -38,6 +38,7 @@ import {
   WAKE_SHIPPED,
   type WakeConfig,
   wakeConfig,
+  wakeSwitch,
 } from '../../core/wake/config.ts'
 import { STARTING_MS, type WakeState, wakeState } from '../../core/wake/status.ts'
 import type { SwitchResult, WakeHooksView, WakeSettingsView, WakeView } from '../../core/wake/view.ts'
@@ -251,6 +252,10 @@ export function createWakeControl(o: WakeControlOptions): WakeControl {
       port: s.port,
       ...(error !== undefined && { error }),
       ...(state === 'crashed' && { crashes: file?.crashes?.length ?? 0 }),
+      // Only while it is still ahead: a supervisor gone while parked leaves its time in the file.
+      ...(state === 'crashed' &&
+        file?.retryAt !== undefined &&
+        file.retryAt > at - 60_000 && { retryAt: file.retryAt }),
       downSince,
       ...(telegram && { telegram }),
     }
@@ -351,6 +356,8 @@ export function createWakeControl(o: WakeControlOptions): WakeControl {
       return {
         reaper: s.reaper,
         telegram: s.telegram,
+        resumeLarge: s.resumeLarge,
+        ...(s.alertTo && { alertTo: s.alertTo }),
         found: target ? { host: target.host, ...(target.tokenSource && { tokenSource: target.tokenSource }) } : null,
         lastError: typeof answer?.lastError === 'string' ? answer.lastError : null,
         log: wakeLogFile(),
@@ -375,6 +382,8 @@ export function createWakeControl(o: WakeControlOptions): WakeControl {
       const settings = settingsNow()
       void whenEnded(turn, async () => {
         offPending = false
+        // On again in config.json by hand meanwhile (read now: the live config may be a moment behind).
+        if (wakeSwitch({ exists: existsSync(configFile()), raw: readConfigFile() })) return launch()
         try {
           await closeWakeWorkspace(herdr, settings, {
             board: { label: o.cfg.workspace, pane: (o.boardPane ?? boardPaneNow)() },

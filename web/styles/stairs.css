@@ -8,11 +8,14 @@
    cards ending at its right edge, and nothing scrolls sideways. Where the board has no room for all
    the steps (beside a wide docked panel) the attribute is data-stairs="aside": the four columns but
    Idle fill it, Idle starts past its right edge, and the board scrolls sideways to it, each lane's
-   title staying at its left and its scrollbar at the window's bottom. The heads are a legend in one
-   row: the four in their order, Idle's at the right end, with a › while Idle is out of sight. Every
-   rule here starts with :root[data-stairs] and, but the card's least width and the page's height,
-   holds where the page lays its board out in columns (a page over 960px), as the attribute does: a
-   phone, a narrow window's stacked column and a board with room are as they were. Linked before
+   title staying at its left and its scrollbar at the window's bottom. Idle folded to its counts
+   (#1308) takes no step (--stair-idle: auto): the four fill the board, and Idle's counts sit at its
+   right end. A lane's sub-lanes (#1251) are its bands one under the other, each with its cards in
+   the same steps. The heads are a legend in one row: the four in their order, Idle's at the right
+   end, with a › while Idle is out of sight. Every rule here starts with :root[data-stairs] and, but
+   the card's least width and the page's height, holds where the page lays its board out in columns
+   (a page over 960px), as the attribute does: a phone, a narrow window's stacked column and a board
+   with room are as they were. Linked before
    beside.css, outranking its rules for the heads and the sideways scroll; the Terminal style comes
    after, outranked where it would undo them, its own sizes here given by --stair-bar and
    --stair-gap (look-terminal.css). */
@@ -31,9 +34,9 @@
      edge is not drawn. */
   :root[data-stairs] .toolbar .columns-head { display: flex; overflow: hidden; }
   :root[data-stairs] .columns-head > .col-head { flex: 0 1 auto; }
-  :root[data-stairs] .columns-head > .col-head > .dot { display: block; }
+  :root[data-stairs] .columns-head > .col-head .dot { display: block; }
   :root[data-stairs] .columns-head > [data-col="idle"] { flex: none; margin-left: auto; }
-  :root[data-stairs] .columns-head > [data-col="idle"] > .dot { background: none; box-shadow: inset 0 0 0 1.5px var(--c, var(--gray)); }
+  :root[data-stairs] .columns-head > [data-col="idle"] .dot { background: none; box-shadow: inset 0 0 0 1.5px var(--c, var(--gray)); }
   :root[data-stairs="aside"] .columns-head > [data-col="idle"]::after { content: "›"; content: "›" / ""; color: var(--label-3); font-weight: 500; }
 
   /* The lanes are all as wide as the widest one's steps, so a lane lit as a drop place, and its
@@ -43,11 +46,12 @@
   :root[data-stairs]:not([data-stairs="aside"]) .board { overflow-x: visible; }
   /* Idle past the edge: the board scrolls sideways. It ends at the window's bottom, or at a panel
      docked there, where its cards end higher: its scrollbar is never up in the middle of the window.
-     The room under the last card is app.css's, the panel's part of it outside the board. */
+     The room under the last card is app.css's (the New Year tree's too), the panel's part of it
+     outside the board. */
   :root[data-stairs="aside"] .board {
     flex: 1 0 auto;
     margin-bottom: var(--room-bottom, 0px);
-    padding-bottom: max(28px, calc(140px - var(--room-bottom, 0px)));
+    padding-bottom: max(28px, calc(140px - var(--room-bottom, 0px)), calc(var(--tree-room, 0px) - var(--room-bottom, 0px)));
     overflow-x: auto;
     overscroll-behavior-x: contain;
   }
@@ -68,6 +72,15 @@
      step, where the card would go (app.css gives a column then its least height). */
   :root[data-stairs] .lane-grid > .col:not(.has-cards) { display: none; }
   :root[data-stairs] body.dragging .lane-grid > .col.drop { display: flex; }
+  /* Idle folded to its counts: its count at the right end, where its head is. */
+  :root[data-stairs] .lane-grid > [data-col="idle"] > .idle-count { align-self: flex-end; }
+
+  /* Sub-lanes: a lane with no cards of its own outside them draws no grid of its own but while a
+     card is dragged (categories.css), then in steps too; a band's head stays at the board's left as
+     the lane's title does. */
+  :root[data-stairs] .lane-grid.sub-empty { display: none; }
+  :root[data-stairs] body.dragging .lane-grid.sub-empty { display: flex; }
+  :root[data-stairs] .sub-group > .sub-head { position: sticky; left: var(--gutter); align-self: flex-start; max-width: var(--stair-card); }
 
   /* A finger never drags a card (models/board-view.ts mayDrag): on one it scrolls the board sideways too. */
   @media (pointer: coarse) {

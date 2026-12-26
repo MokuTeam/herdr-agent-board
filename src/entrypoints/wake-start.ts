@@ -36,7 +36,8 @@ const again = process.argv.includes('--again')
 const bootedAt = Date.now() - uptime() * 1000
 const testDeadline = Number(process.env.BOARD_WAKE_START_DEADLINE_MS)
 const deadlineMs = Number.isInteger(testDeadline) && testDeadline > 0 ? testDeadline : START_DEADLINE_MS
-const endsAt = Date.now() + deadlineMs
+const startedAt = Date.now()
+const endsAt = startedAt + deadlineMs
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 const log = (text: string): void => wakeLog(`wake's start: ${text}`)
@@ -67,19 +68,23 @@ if (!release) {
 process.on('exit', release)
 
 // The deadline: herdr hanging (or anything else) never keeps this entry, and one of herdr's places
-// for plugin commands, for long. The status keeps the pane and supervisor it names.
+// for plugin commands, for long. The status keeps the pane and supervisor it names. One the
+// supervisor in the pane this start opened wrote meanwhile (its pid, a moment ago) stays as it is:
+// wake is up, only what comes after the open (a tab to close) hangs.
 setTimeout(() => {
   const error = `did not end within ${deadlineMs / 1000} s`
   try {
     const read = readWakeStatus()
     const now = read && read.at >= bootedAt ? read : null
-    writeWakeStatus({
-      state: 'failed',
-      at: Date.now(),
-      error,
-      ...(now?.pane !== undefined && { pane: now.pane }),
-      ...(now?.pid !== undefined && { pid: now.pid }),
-    })
+    const up = now?.pid !== undefined && now.at >= startedAt && (now.state === 'starting' || now.state === 'running')
+    if (!up)
+      writeWakeStatus({
+        state: 'failed',
+        at: Date.now(),
+        error,
+        ...(now?.pane !== undefined && { pane: now.pane }),
+        ...(now?.pid !== undefined && { pid: now.pid }),
+      })
   } catch {}
   giveUp(error)
 }, deadlineMs)

@@ -1,7 +1,13 @@
 import { expect, test } from 'bun:test'
 import { brief, herdrLine } from '../../src/core/brief.ts'
 import { categoryFor, normalizeConfig } from '../../src/core/categories.ts'
-import { labelHerdrHook, planCodexHooks } from '../../src/core/codex-hooks.ts'
+import {
+  codexHookHashes,
+  herdrCodexCommand,
+  labelHerdrHook,
+  planCodexHooks,
+  untrustedCodexHooks,
+} from '../../src/core/codex-hooks.ts'
 import { languageName } from '../../src/core/lang.ts'
 import { oldSource } from '../web/support/old-app.ts'
 
@@ -169,22 +175,71 @@ test('labels name the board hooks in /hooks (statusMessage); without them the en
 })
 
 test("herdr's Codex hook gets its label once; nothing to change is null", () => {
+  const command = "bash '/x/herdr-agent-state.sh' session"
   const input = {
     hooks: {
       SessionStart: [
-        { hooks: [{ type: 'command', command: "bash '/x/herdr-agent-state.sh' session" }] },
-        { hooks: [{ type: 'command', command: 'keep-me' }] },
+        { hooks: [{ type: 'command', command }] },
+        { hooks: [{ type: 'command', command: `echo ${command}` }] },
       ],
     },
   }
-  const next = labelHerdrHook(input, 'herdr: статус агента')
+  const next = labelHerdrHook(input, 'herdr: статус агента', command)
   expect(next).toMatchObject({
     hooks: {
-      SessionStart: [{ hooks: [{ statusMessage: 'herdr: статус агента' }] }, { hooks: [{ command: 'keep-me' }] }],
+      SessionStart: [
+        { hooks: [{ statusMessage: 'herdr: статус агента' }] },
+        { hooks: [{ command: `echo ${command}` }] },
+      ],
     },
   })
   expect(JSON.stringify(next?.hooks).match(/statusMessage/g)).toHaveLength(1)
-  expect(labelHerdrHook(next, 'herdr: статус агента')).toBeNull()
-  expect(labelHerdrHook({ hooks: {} }, 'x')).toBeNull()
-  expect(labelHerdrHook('nope', 'x')).toBeNull()
+  expect(labelHerdrHook(next, 'herdr: статус агента', command)).toBeNull()
+  expect(labelHerdrHook({ hooks: {} }, 'x', command)).toBeNull()
+  expect(labelHerdrHook('nope', 'x', command)).toBeNull()
+})
+
+test("herdr's Codex hook command in its real form on each system (#1565)", () => {
+  expect(herdrCodexCommand('C:\\Users\\Анна 100%\\.codex', true)).toBe(
+    'powershell -NoProfile -ExecutionPolicy Bypass -File "C:\\Users\\Анна 100%\\.codex\\herdr-agent-state.ps1" session',
+  )
+  expect(herdrCodexCommand("/home/o'neil/.codex/", false)).toBe(
+    `bash '/home/o'"'"'neil/.codex/herdr-agent-state.sh' session`,
+  )
+})
+
+test('which hooks of ours still need a hash: a former one is replaced, one Codex may have counted itself stays (#1565)', () => {
+  const script = 'C:/Work/agent-board/src/entrypoints/codex-hook.ts'
+  const file = 'C:\\Users\\u\\.codex\\hooks.json'
+  const herdr = herdrCodexCommand('C:\\Users\\u\\.codex', true)
+  const theirs = { hooks: [{ type: 'command', command: 'mempalace hook', timeout: 10 }] }
+  const settings = planCodexHooks({ hooks: { SessionStart: [theirs], Stop: [theirs] } }, script)
+  const hooks = settings.hooks as Record<string, unknown[]>
+  hooks.SessionStart?.push({ hooks: [{ type: 'command', command: herdr, timeout: 10 }] })
+  const own = codexHookHashes(settings, [file], script, [herdr])
+  const [board, state, prompt, stop] = [
+    'session_start:1:0',
+    'session_start:2:0',
+    'user_prompt_submit:0:0',
+    'stop:1:0',
+  ].map(k => `${file}:${k}`) as [string, string, string, string]
+  expect([...own.hashes.keys()].sort()).toEqual([board, state, prompt, stop].sort())
+  const toml = (entries: Record<string, string>): string =>
+    Object.entries(entries)
+      .map(([key, hash]) => `[hooks.state.${JSON.stringify(key)}]\ntrusted_hash = "${hash}"\n`)
+      .join('')
+  const waiting = (entries: Record<string, string>, before?: Map<string, string>) =>
+    [...untrustedCodexHooks(own, toml(entries), before).keys()].sort()
+  const all = Object.fromEntries(own.hashes)
+  expect(waiting({})).toEqual([board, state, prompt, stop].sort())
+  expect(waiting(all)).toEqual([])
+  // The command as it was before the marker, and the hash of another hook of ours that stood there.
+  const unmarked = [...own.former].filter(h => !Object.values(all).includes(h))
+  expect(unmarked).toHaveLength(3)
+  for (const hash of [...unmarked, all[state] ?? '']) expect(waiting({ ...all, [board]: hash })).toEqual([board])
+  // Any other hash stays while the hook does; an install that changed the hook replaces it.
+  const codexs = { ...all, [board]: 'sha256:counted-another-way' }
+  expect(waiting(codexs)).toEqual([])
+  expect(waiting(codexs, own.hashes)).toEqual([])
+  expect(waiting(codexs, new Map())).toEqual([board])
 })

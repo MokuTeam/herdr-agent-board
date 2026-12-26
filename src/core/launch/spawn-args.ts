@@ -5,6 +5,7 @@
 import { LANE_ID } from '../categories.ts'
 import { t } from '../lang.ts'
 import { DEVICE_ID, LOCAL } from '../node-key.ts'
+import { SUB_ID } from '../sub-lanes.ts'
 import { MODEL_MAX, readModel } from './model.ts'
 import { checkName } from './names.ts'
 
@@ -20,9 +21,12 @@ form (provider/id). Do not type /model into the new session for that: Claude sav
 default of every later session in the profile.
 
 --agent codex starts Codex CLI: new sessions only (no --resume, --fork or --session-id: Codex picks its
-own id), no Claude profile (--profile, --config-dir, --keep-env) and no --trust (Codex asks about the
-folder in its own dialog). --model is Codex's -m; --effort <level> is model_reasoning_effort for that
-model; --approval and --sandbox are Codex's -a and -s. Without them Codex runs on the user's
+own id), no Claude profile (--profile, --config-dir, --keep-env). --trust needs a new tab (no --pane)
+and records the folder or its repository root in Codex's config.toml. --model is Codex's -m.
+--effort <level> sets model_reasoning_effort
+even with the default model. --approval and --sandbox are Codex's -a and -s. These last three options
+keep the start on this computer; so does --trust, unless --device names a machine: the board that runs
+the start then answers Codex's folder question. Without overrides Codex runs on the user's
 config.toml. If config.json sets \`codexHome\`, the tab gets CODEX_HOME=<that folder>.
 
 --device <id|local> starts the session on that machine of the board's (#760): an id from the board's
@@ -30,7 +34,7 @@ devices, or local for the board's own computer (the master). On a node the start
 which places it. Without it the board places the session by its rules, as before.
 
 --lane <id> puts the session in that lane outright; without it, a folder matching a category wins,
-else the spawning session's own lane.`
+else the spawning session's own lane. While sub-lanes are on, --lane <id>/<sub> puts it in that sub-lane.`
 
 /**
  * Set by the board's own launcher on the spawn-agent it runs (services/launch/launcher.ts): that one
@@ -47,7 +51,8 @@ export const OWNER_START = 'BOARD_OWNER_START'
 
 /**
  * Set by the board's MCP on the command it runs for a caller it names (entrypoints/mcp-http.ts,
- * #815): that caller is a session even when only its pane is known, so its starts are gated.
+ * #815): that caller is a session even when only its pane is known, so its starts are gated. Its value
+ * is the session herdr says runs in that pane (#829), else `1`.
  */
 export const MCP_CALLER = 'BOARD_MCP_CALLER'
 
@@ -105,7 +110,7 @@ export interface SpawnOptions {
   /** Codex: `-s`, what a command it runs may touch. */
   sandbox?: string
   /**
-   * Answer two startup dialogs with Yes instead of stopping there: the folder-trust dialog for
+   * Codex records the project in config.toml. Claude answers two dialogs with Yes: folder trust for
    * --cwd itself, and "Allow external CLAUDE.md file imports?" when every file it lists is in the
    * user's own Claude folders. Any other dialog still stops the start.
    */
@@ -123,6 +128,8 @@ export interface SpawnOptions {
   device?: string
   /** The lane id to place the session in (#903), overriding folder category and spawner inheritance. */
   lane?: string
+  /** Its sub-lane inside `lane` (#1251): --lane lane/sub, taken only while sub-lanes are on. */
+  subLane?: string
   help?: never
 }
 
@@ -205,8 +212,11 @@ export function withConvertedPaths(o: SpawnOptions, convert: (paths: string[]) =
 export const drivePath = (p: string): string =>
   p.replace(/^\/([A-Za-z])(?=\/|$)/, (_, d: string) => `${d.toUpperCase()}:`).replace(/^([A-Z]:)$/, '$1/')
 
-/** The command line as options; throws with what is wrong and the usage. */
-export function parseArgs(argv: readonly string[]): SpawnArgs {
+/**
+ * The command line as options; throws with what is wrong and the usage. `subLanes`: whether sub-lanes
+ * are on (#1251), asked only for a --lane with a slash; without it --lane takes a lane id alone.
+ */
+export function parseArgs(argv: readonly string[], opts: { subLanes?: () => boolean } = {}): SpawnArgs {
   const out: Partial<Record<Key, string>> = {}
   let help = false
   let keepEnv = false
@@ -305,7 +315,6 @@ export function parseArgs(argv: readonly string[]): SpawnArgs {
   if (codex) {
     const claudes = [...CLAUDE_ONLY.filter(([key]) => out[key] !== undefined).map(([, flag]) => flag)]
     if (keepEnv) claudes.push('--keep-env')
-    if (trust) claudes.push('--trust')
     if (claudes.length) throw new Error(`--agent codex starts a new Codex session: give it no ${claudes.join(', ')}`)
   } else {
     for (const key of ['effort', 'approval', 'sandbox'] as const)
@@ -332,15 +341,25 @@ export function parseArgs(argv: readonly string[]): SpawnArgs {
       ...(sessionId !== undefined ? ['--session-id'] : []),
       ...(configDir !== undefined ? ['--config-dir'] : []),
       ...(keepEnv ? ['--keep-env'] : []),
-      // --trust goes with a placed Claude or Antigravity start (#798, #898); with another agent the start stays here.
-      ...(trust && (pi || codex) ? ['--trust'] : []),
+      // --trust goes with a placed Claude, Antigravity or Codex start (#798, #898, #831); with pi the start stays here.
+      ...(trust && pi ? ['--trust'] : []),
       ...(workdeskWorker ? ['--workdesk-worker'] : []),
       ...(thread ? ['--thread'] : []),
     ]
     if (fixed.length) throw new Error(`--device places a new session: give it no ${fixed.join(', ')}`)
   }
-  const lane = out.lane?.trim().toLowerCase()
-  if (out.lane !== undefined && (!lane || !LANE_ID.test(lane)))
+  // lane/sub (#1251) only while sub-lanes are on, asked only for a --lane with a slash; off, the
+  // slash is no lane id's, as before.
+  const typed = out.lane?.trim().toLowerCase()
+  const at = typed?.indexOf('/') ?? -1
+  const lane = at < 0 ? typed : typed?.slice(0, at)
+  const subLane = at < 0 ? undefined : typed?.slice(at + 1)
+  if (
+    out.lane !== undefined &&
+    (!lane ||
+      !LANE_ID.test(lane) ||
+      (subLane !== undefined && (!SUB_ID.test(subLane) || !(opts.subLanes?.() ?? false))))
+  )
     throw new Error(`--lane must be a lane id (letters, digits, - and _), not "${out.lane}"`)
   return {
     name,
@@ -368,6 +387,7 @@ export function parseArgs(argv: readonly string[]): SpawnArgs {
     ...(thread && { thread }),
     ...(device !== undefined && { device }),
     ...(lane !== undefined && { lane }),
+    ...(subLane !== undefined && { subLane }),
   }
 }
 

@@ -1120,6 +1120,40 @@ test('a failure: the step and its lines, the hint, what was rolled back with ✓
 
 // ---------------------------------------------------------------- done, and Undo
 
+test('Looking has a Cancel; after Apply, the wait for the domain is its own state, with a Cancel too', async () => {
+  const looking = liveServer(withServer({ phase: 'looking' }))
+  expect(looking.buttons()).toContain('Looking…')
+  await looking.click('Cancel')
+  expect(looking.calls).toEqual([['server-cancel', {}]])
+  const view = planned('2')
+  const plan = planOf(view)
+  const lines = plan.steps.flatMap((_, i): [string, number][] => [
+    [`@@step ${i + 1} start`, NOW - 9000],
+    [`@@step ${i + 1} ok`, NOW - 8000],
+  ])
+  const progress = progressOf(plan, [...lines, ['@@result applied', NOW - 8000]])
+  const testAfter: TestStep[] = [{ id: 'domain', ok: false, detail: 'TLS', hint: 'tls' }]
+  const waiting = liveServer({
+    ...view,
+    server: { ...(view.server as ServerView), phase: 'testing', progress, testAfter },
+  })
+  expect(waiting.text('.access-sub')).not.toContain('Applying on the server…')
+  expect(waiting.text('.access-result').join(' ')).toContain('Waiting for the domain to answer')
+  expect(waiting.text('.access-after .access-step')).toEqual(testAfter.map(s => stepLine(s, t)))
+  // no Apply, Undo or another Look meanwhile
+  expect(waiting.buttons()).toEqual(['Cancel'])
+  await waiting.click('Cancel')
+  expect(waiting.calls).toEqual([['server-cancel', {}]])
+})
+
+test('the server’s passwords are never offered to the browser’s password manager', () => {
+  const fields = findAll(partOf(READY), el => el.tag === 'input' && el.attrs.get('type') === 'password')
+  expect(fields.length).toBeGreaterThan(0)
+  expect(fields.map(el => el.attrs.get('autocomplete') ?? el.attrs.get('autoComplete'))).toEqual(
+    fields.map(() => 'new-password'),
+  )
+})
+
 test('done: set up on a date, the login folded away; Undo takes two clicks, logs in with the keys or asks for the password again, then the Undo plan', async () => {
   const setup = { case: '3a' as const, address: 'https://board.example.com', at: '2026-10-21T10:04:00.000Z' }
   const testAfter: TestStep[] = [

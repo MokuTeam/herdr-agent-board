@@ -8,6 +8,9 @@
 // - Who: the owner from any device unless the master's owner turned it off; a session of the node reads but
 //   does not write; one the node does not have, and a caller through a remote listener, are refused.
 // - Another machine's session goes on to the master's node proxy; the master's own key loses its prefix.
+// - Another machine's terminal (#830) goes the same way for the owner only: the node's token stays on
+//   the node, its keys are not kept for a retry, and a stream gone quiet ends. What its caller gave
+//   up on while the link stood still is not done later.
 // - What is not the relay's, and a board without `node`, go down the same routes as before.
 import { describe, expect, onTestFinished, test } from 'bun:test'
 import type { RelayWho } from '../../src/core/master-relay.ts'
@@ -54,7 +57,16 @@ function masterBoard() {
   let streamEnded = false
   let hang: Promise<void> | null = null
   let failNext = 0
+  let termReads = 0
   const routes: Route[] = [
+    {
+      method: 'GET',
+      path: '/api/spend',
+      async handle() {
+        if (hang) await hang
+        return json(200, { ok: true })
+      },
+    },
     { method: 'GET', path: '/api/threads', handle: () => json(200, { ok: true, threads: [{ key: 'atlas-1' }] }) },
     { method: 'POST', path: '/api/decisions', handle: () => json(200, { ok: true }) },
     {
@@ -119,6 +131,53 @@ function masterBoard() {
         return json(200, { ok: true, results: [{ target: String(body.targets?.[0] ?? ''), result: 'moved' }] })
       },
     },
+    // A terminal: its screen once and then nothing, not even a ping, until the reader goes.
+    {
+      method: 'GET',
+      path: /^\/api\/term\/[^/]+\/agent\/stream$/,
+      handle() {
+        termReads++
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start: c => c.enqueue(new TextEncoder().encode('data: {"t":"frame"}\n\n')),
+            cancel: () => void termReads--,
+          }),
+          { headers: { 'content-type': 'text/event-stream' } },
+        )
+      },
+    },
+    {
+      method: 'POST',
+      path: /^\/api\/term\//,
+      handle(req) {
+        writes++
+        return new Response('{"ok":true}', {
+          headers: { 'content-type': 'application/json', 'x-term-order': req.headers.get('x-term-order') ?? '' },
+        })
+      },
+    },
+    { method: 'POST', path: /^\/api\/browser\//, handle: () => json(200, { ok: true, n: ++writes }) },
+    // A file as it is read from the disk; `cut` breaks off in the middle.
+    {
+      method: 'GET',
+      path: '/api/fs/download',
+      handle(_req, ctx) {
+        const cut = ctx.url.searchParams.get('path') === 'cut'
+        const body = new ReadableStream<Uint8Array>({
+          async start(c) {
+            c.enqueue(new TextEncoder().encode('first half, '))
+            await Bun.sleep(20)
+            if (cut) return c.error(new Error('gone'))
+            c.enqueue(new TextEncoder().encode('second half'))
+            c.close()
+          },
+        })
+        return new Response(body, { headers: { 'content-type': 'application/octet-stream' } })
+      },
+    },
+    { method: 'POST', path: '/api/fs/preview', handle: async (_req, ctx) => json(200, { got: await ctx.rawBody() }) },
+    { method: 'POST', path: '/api/todos', handle: async (_req, ctx) => json(200, { got: await ctx.rawBody() }) },
+    { method: 'POST', path: '/api/upload', handle: (_req, ctx) => json(200, { search: ctx.url.search }) },
     // The node proxy's place: another device's session.
     {
       method: 'ANY',
@@ -130,6 +189,7 @@ function masterBoard() {
     seen,
     writes: () => writes,
     streamEnded: () => streamEnded,
+    termReads: () => termReads,
     setHang(p: Promise<void> | null) {
       hang = p
     },
@@ -155,16 +215,47 @@ function masterBoard() {
   }
 }
 
+/** How the link carries: `body` is waited for by a body the master fetches, `stream` by each event of the relay's stream. */
+interface Carry {
+  body?: Promise<void>
+  stream?: Promise<void>
+  /** What the link says of the node's clock; its own, which is this one, when absent. */
+  clock?(): number | null
+  /** A node of a version before: its requests do not say when they were sent. */
+  old?: boolean
+}
+
 /** A link to the node whose door is the relay's door side, in this process. */
-function linkTo(relay: MasterRelay): Link {
+function linkTo(relay: MasterRelay, carry: Carry = {}): Link {
   return {
     id: 'server-1',
     state: () => ({ state: 'online', since: 0, heardAt: 0 }),
+    nodeNow: () => (carry.clock ? carry.clock() : Date.now()),
     async fetch(path: string, init?: RequestInit) {
       const req = new Request(`http://door${path}`, init)
-      if (path === '/api/node/master-relay') return relay.stream(req)
+      if (path === '/api/node/master-relay') {
+        const held = new TransformStream<Uint8Array, Uint8Array>({
+          async transform(chunk, c) {
+            await carry.stream
+            c.enqueue(
+              carry.old
+                ? Buffer.from(
+                    Buffer.from(chunk)
+                      .toString()
+                      .replace(/,"at":\d+/, ''),
+                  )
+                : chunk,
+            )
+          },
+        })
+        return new Response(relay.stream(req).body?.pipeThrough(held))
+      }
       let m = /^\/api\/node\/master-relay\/req\/([^/]+)\/body$/.exec(path)
-      if (m) return relay.reqBody(m[1] ?? '')
+      if (m) {
+        const res = relay.reqBody(m[1] ?? '')
+        await carry.body
+        return res
+      }
       m = /^\/api\/node\/master-relay\/res\/([^/]+)$/.exec(path)
       if (m) {
         const a = relay.respond(m[1] ?? '', await req.json())
@@ -199,11 +290,26 @@ async function rig(
     node?: boolean
     headMs?: number
     moveHeadMs?: number
+    termQuietMs?: number
+    termBodyMs?: number
+    carry?: Carry
+    terminal?: boolean
     sessions?: string[]
+    /** Nodes of this node's own, a master too. */
+    devices?: string[]
     relayed?: (method: string, rawPath: string, status: number) => void
   } = {},
 ): Promise<Rig> {
-  const cfg = (o.node === false ? {} : { node: { id: 'server-1', port: NODE_PORT, workRoot: '/tmp' } }) as Config
+  const cfg = {
+    ...(o.node !== false && { node: { id: 'server-1', port: NODE_PORT, workRoot: '/tmp' } }),
+    ...(o.terminal !== undefined && { terminal: o.terminal }),
+    ...(o.devices && {
+      nodes: {
+        id: 'server-1',
+        devices: Object.fromEntries(o.devices.map(id => [id, { link: { kind: 'direct', url: 'http://127.0.0.1:9' } }])),
+      },
+    }),
+  } as Config
   const items = (o.sessions ?? ['pane-p1']).map(nodeItem)
   const relay = createMasterRelay({
     cfg,
@@ -211,6 +317,7 @@ async function rig(
     log: () => {},
     ...(o.headMs && { headMs: o.headMs }),
     ...(o.moveHeadMs && { moveHeadMs: o.moveHeadMs }),
+    ...(o.termQuietMs && { termQuietMs: o.termQuietMs }),
   })
   onTestFinished(() => relay.close())
   const master = masterBoard()
@@ -225,7 +332,7 @@ async function rig(
     })
   }
   if (o.master !== false) {
-    const link = linkTo(relay)
+    const link = linkTo(relay, o.carry)
     const listeners = new Set<(id: string) => void>()
     const runner = createMasterRelayRunner({
       links: {
@@ -241,6 +348,7 @@ async function rig(
       ownerAllowed: id => id === 'server-1' && o.owner !== false,
       sessionKnown: (id, key) => id === 'server-1' && items.some(i => i.key === key),
       replay: (req, x) => master.replay(req, x),
+      ...(o.termBodyMs && { termBodyMs: o.termBodyMs }),
     })
     onTestFinished(() => runner.close())
     runner.sync()
@@ -388,6 +496,23 @@ describe('the master away, or slow', () => {
     release()
   })
 
+  test('only spend ranges longer than a week need extra time to hear back from the master', async () => {
+    const previous = process.env.BOARD_RELAY_HEAD_MS
+    process.env.BOARD_RELAY_HEAD_MS = '50'
+    onTestFinished(() => {
+      if (previous === undefined) delete process.env.BOARD_RELAY_HEAD_MS
+      else process.env.BOARD_RELAY_HEAD_MS = previous
+    })
+    const r = await rig({ headMs: 120 })
+    let release = (): void => {}
+    r.master.setHang(new Promise<void>(resolve => (release = resolve)))
+    const longer = r.ask('/api/spend?from=2026-01-01&to=2026-01-08')
+    const week = await r.ask('/api/spend?from=2026-01-01&to=2026-01-07')
+    release()
+    expect(week.status).toBe(504)
+    expect((await longer).status).toBe(200)
+  })
+
   test('a device move waits past the default head timeout while other routes keep it (#990)', async () => {
     const r = await rig({ headMs: 120 })
     let release = (): void => {}
@@ -483,6 +608,279 @@ describe("other machines' sessions", () => {
     const focus = await r.ask('/api/session/@ben:pane-p2/focus', post({}))
     expect(focus.status).toBe(403)
     expect(await focus.json()).toEqual({ error: 'desktop' })
+  })
+})
+
+describe("other machines' files (#1573)", () => {
+  const file = (path: string, key = '@ben:pane-p2'): string =>
+    `/api/fs/download?key=${encodeURIComponent(key)}&path=${path}&t=node-token`
+
+  test("a file comes as it is read, the node's token left there; one that breaks off never looks whole", async () => {
+    const r = await rig()
+    const whole = await r.ask(file('whole'))
+    expect([whole.status, await whole.text()]).toEqual([200, 'first half, second half'])
+    expect(r.master.seen.map(s => s.path)).toEqual([
+      `/api/fs/download?key=${encodeURIComponent('@ben:pane-p2')}&path=whole`,
+    ])
+    const cut = await r.ask(file('cut'))
+    expect(cut.status).toBe(200)
+    await expect(cut.text()).rejects.toThrow()
+    // The master's own session: by its path alone.
+    expect(await (await r.ask(file('whole', '@laptop:pane-1'))).text()).toBe('first half, second half')
+    expect(r.master.seen.at(-1)?.path).toBe('/api/fs/download?path=whole')
+  })
+
+  test("without the page's token, for a session, or through the remote listener: refused, the master never asked", async () => {
+    const r = await rig()
+    const errorOf = async (res: Response): Promise<unknown[]> => [
+      res.status,
+      ((await res.json()) as { error: string }).error,
+    ]
+    expect((await r.ask(file('whole').replace('node-token', 'other'))).status).toBe(403)
+    const session = { headers: { 'x-board-session': 'pane-p1' } }
+    expect(await errorOf(await r.ask(file('whole'), session))).toEqual([403, 'master-relay-session-file'])
+    const look = { key: '@ben:pane-p2', path: '/a' }
+    expect(await errorOf(await r.ask('/api/fs/preview', { ...post(look), remote: true }))).toEqual([
+      403,
+      'master-relay-remote',
+    ])
+    expect(r.master.seen).toHaveLength(0)
+  })
+
+  test("this node's own, a node of its own when it is a master too, and what names no session stay here", async () => {
+    const r = await rig()
+    for (const key of ['pane-p1', '@server-1:pane-p1']) {
+      expect((await r.ask(file('whole', key))).status).toBe(409)
+      expect((await r.ask('/api/fs/preview', post({ key, path: '/a' }))).status).toBe(409)
+    }
+    expect((await r.ask('/api/fs/download?path=whole&t=node-token')).status).toBe(409)
+    const both = await rig({ devices: ['cleo'] })
+    expect((await both.ask(file('whole', '@cleo:p1'))).status).toBe(409)
+    expect((await both.ask('/api/fs/preview', post({ key: '@cleo:p1', path: '/a' }))).status).toBe(409)
+    const up = await both.ask('/api/fs/preview', post({ key: '@ben:p1', path: '/a' }))
+    expect(await up.json()).toEqual({ got: { key: '@ben:p1', path: '/a' } })
+    expect([r.master.seen.length, both.master.seen.length]).toEqual([0, 1])
+  })
+})
+
+describe("a task and a message's file of other machines' sessions (#1573)", () => {
+  const add = (key: string): RequestInit => post({ key, op: 'add', text: 'я 100%', owner: 'user' })
+  const file = (): RequestInit => ({ method: 'POST', headers: { 'x-board': '1', 'x-filename': 'a.txt' }, body: 'x' })
+  const to = (key: string): string => `/api/upload?key=${encodeURIComponent(key)}`
+
+  test("go up as they came, the master's own file without its name; a node of this node's own stays its own", async () => {
+    const r = await rig({ devices: ['cleo'] })
+    const task = await r.ask('/api/todos', add('@ben:pane-p2'))
+    expect(await task.json()).toEqual({ got: { key: '@ben:pane-p2', op: 'add', text: 'я 100%', owner: 'user' } })
+    expect(await (await r.ask(to('@ben:pane-p2'), file())).json()).toEqual({ search: '?key=%40ben%3Apane-p2' })
+    expect(await (await r.ask(to('@laptop:pane-1'), file())).json()).toEqual({ search: '' })
+    expect(r.master.seen).toHaveLength(3)
+    for (const key of ['pane-p1', '@server-1:pane-p1', '@cleo:p1']) {
+      expect([key, (await r.ask('/api/todos', add(key))).status]).toEqual([key, 409])
+      expect([key, (await r.ask(to(key), file())).status]).toEqual([key, 409])
+    }
+    expect((await r.ask('/api/upload', file())).status).toBe(409)
+    expect((await r.ask('/api/todos', post({ op: 'settings', mode: 'mine', key: '@ben:p1' }))).status).toBe(409)
+    expect(r.master.seen).toHaveLength(3)
+  })
+
+  test('not without X-Board, for a session of the node, or through the remote listener: the master is never asked', async () => {
+    const r = await rig()
+    expect((await r.ask(to('@ben:p1'), { method: 'POST', body: 'x' })).status).toBe(403)
+    for (const init of [{ headers: { 'x-board': '1', 'x-board-session': 'pane-p1' } }, { remote: true }]) {
+      expect((await r.ask(to('@ben:p1'), { ...file(), ...init })).status).toBe(403)
+      expect((await r.ask('/api/todos', { ...add('@ben:p1'), ...init })).status).toBe(403)
+    }
+    expect(r.master.seen).toHaveLength(0)
+  })
+})
+
+describe("other machines' terminals (#830)", () => {
+  const STREAM = '/api/term/@ben:pane-p2/agent/stream'
+
+  test("the stream goes up without the node's token, only for one who has it; keys come back with their order", async () => {
+    const r = await rig()
+    expect((await r.ask(`${STREAM}?t=other`)).status).toBe(403)
+    expect((await r.ask(STREAM)).status).toBe(403)
+    expect(r.master.seen).toHaveLength(0)
+    const ac = new AbortController()
+    const res = await r.ask(`${STREAM}?t=node-token`, { signal: ac.signal })
+    expect([res.status, res.headers.get('content-type')]).toEqual([200, 'text/event-stream'])
+    expect(r.master.seen.map(s => [s.path, s.who.kind])).toEqual([[STREAM, 'owner']])
+    ac.abort()
+    const deadline = Date.now() + 2000
+    while (r.master.termReads() && Date.now() < deadline) await Bun.sleep(10)
+    expect(r.master.termReads()).toBe(0)
+
+    const typed = await r.ask('/api/term/@laptop:pane%2F1/shell/input?t=node-token&timing=1', {
+      ...post({ steps: [{ text: 'я' }] }, { 'x-term-order': 'c1:7' }),
+    })
+    expect([typed.status, typed.headers.get('x-term-order')]).toEqual([200, 'c1:7'])
+    expect(r.master.seen.at(-1)).toMatchObject({
+      path: '/api/term/pane%2F1/shell/input?timing=1',
+      body: '{"steps":[{"text":"я"}]}',
+    })
+  })
+
+  test('a stream that brings nothing for too long ends, there too', async () => {
+    const r = await rig({ termQuietMs: 200 })
+    const res = await r.ask(`${STREAM}?t=node-token`)
+    expect(await res.text()).toBe('data: {"t":"frame"}\n\n')
+    const deadline = Date.now() + 2000
+    while (r.master.termReads() && Date.now() < deadline) await Bun.sleep(10)
+    expect(r.master.termReads()).toBe(0)
+  })
+
+  test('what its caller gave up on while the stream stood still is not done later, with a body or without', async () => {
+    const carry: Carry = {}
+    const r = await rig({ carry })
+    const KEY = '/api/term/@ben:pane-p2'
+    const keys = { steps: [{ text: 'yes' }, { key: 'enter' }] }
+    let goOn = (): void => {}
+    carry.stream = new Promise(resolve => {
+      goOn = resolve
+    })
+    const ac = new AbortController()
+    const late = [
+      r.ask(`${KEY}/agent/input`, { ...post(keys), signal: ac.signal }),
+      r.ask(`${KEY}/shell/open`, { ...post({}), signal: ac.signal }),
+      r.ask(`${KEY}/shell/close`, { method: 'POST', headers: { 'x-board': '1' }, signal: ac.signal }),
+    ]
+    await Bun.sleep(50)
+    ac.abort()
+    await Promise.allSettled(late)
+    goOn()
+    expect((await r.ask(`${KEY}/agent/input`, post(keys))).status).toBe(200)
+    await Bun.sleep(100)
+    expect(r.master.seen.map(s => [s.path, s.body])).toEqual([[`${KEY}/agent/input`, JSON.stringify(keys)]])
+    // One with no body that is still waited for goes through.
+    expect((await r.ask(`${KEY}/shell/close`, { method: 'POST', headers: { 'x-board': '1' } })).status).toBe(200)
+  })
+
+  test('keys held up on their way from the node to the master are not typed late', async () => {
+    const carry: Carry = {}
+    const r = await rig({ carry, termBodyMs: 50 })
+    carry.body = Bun.sleep(150)
+    const late = await r.ask('/api/term/@ben:pane-p2/agent/input', post({ steps: [{ key: 'enter' }] }))
+    expect([late.status, ((await late.json()) as { error: string }).error]).toEqual([504, 'master-relay-timeout'])
+    expect(r.master.seen).toEqual([])
+    expect((await r.ask('/api/term/@ben:pane-p2/agent/input', post({ steps: [] }))).status).toBe(200)
+  })
+
+  test('nor when the request itself was held up, a click in a browser tab the same (#1605)', async () => {
+    const asks = [
+      ['/api/term/@ben:pane-p2/agent/input', { steps: [{ key: 'enter' }] }],
+      ['/api/browser/@ben:pane-p2/input', { type: 'mouse', event: 'down', x: 1, y: 2 }],
+    ] as const
+    for (const [how, carry, status] of [
+      ['held up', {}, 504],
+      // A clock nothing is known of says nothing, nor does a node of a version before.
+      ['no clock', { clock: () => null }, 200],
+      ['an older node', { old: true }, 200],
+    ] as [string, Carry, number][])
+      for (const [path, body] of asks) {
+        const r = await rig({ carry, termBodyMs: 50 })
+        carry.stream = Bun.sleep(150)
+        const res = await r.ask(path, post(body))
+        expect([how, path, res.status, r.master.seen.length]).toEqual([how, path, status, status === 200 ? 1 : 0])
+        // The link is well again.
+        expect((await r.ask(path, post(body))).status).toBe(200)
+      }
+  })
+
+  test("many keys do not push another write's answer out of the ledger", async () => {
+    const r = await rig()
+    const write = () => r.ask('/api/threads/atlas-1', post({ op: 'post', text: 'x' }, { 'idempotency-key': 'k-kept' }))
+    const first = await (await write()).json()
+    for (let i = 0; i < 501; i++) await r.ask('/api/term/@ben:pane-p2/agent/input', post({ steps: [] }))
+    expect(await (await write()).json()).toEqual(first)
+    expect(r.master.writes()).toBe(502)
+  })
+
+  test('more windows than the master streams for one node are refused, not left waiting', async () => {
+    const r = await rig()
+    const ac = new AbortController()
+    onTestFinished(() => ac.abort())
+    for (let i = 0; i < 16; i++) expect((await r.ask(`${STREAM}?t=node-token`, { signal: ac.signal })).status).toBe(200)
+    expect((await r.ask(`${STREAM}?t=node-token`, { signal: ac.signal })).status).toBe(429)
+    // They hold no place among the plain requests.
+    expect((await r.ask('/api/threads')).status).toBe(200)
+  })
+
+  test("with the terminal off on the node, or this node's own session, its own route answers", async () => {
+    const off = await rig({ terminal: false })
+    expect((await off.ask(`${STREAM}?t=node-token`)).status).toBe(409)
+    const r = await rig()
+    const own = await r.ask('/api/term/@server-1:pane-p1/agent/input', post({ steps: [] }))
+    expect(await own.json()).toEqual({ local: true, path: '/api/term/@server-1:pane-p1/agent/input' })
+    const focus = await r.ask('/api/term/@ben:pane-p2/shell/focus', post({}))
+    expect(focus.status).toBe(409)
+    expect([...off.master.seen, ...r.master.seen]).toHaveLength(0)
+  })
+})
+
+describe("other machines' browser tabs (#1605)", () => {
+  const INPUT = '/api/browser/@ben:pane-p2/input'
+  const click = { type: 'mouse', event: 'down', x: 1, y: 2 }
+
+  test('a click its page gave up on, or that was held up on the way, is not done late', async () => {
+    const carry: Carry = {}
+    const r = await rig({ carry, termBodyMs: 50 })
+    let goOn = (): void => {}
+    carry.stream = new Promise(resolve => {
+      goOn = resolve
+    })
+    const ac = new AbortController()
+    const late = r.ask(INPUT, { ...post(click), signal: ac.signal })
+    await Bun.sleep(50)
+    ac.abort()
+    await Promise.allSettled([late])
+    goOn()
+    carry.body = Bun.sleep(150)
+    const held = await r.ask(INPUT, post(click))
+    expect([held.status, ((await held.json()) as { error: string }).error]).toEqual([504, 'master-relay-timeout'])
+    await Bun.sleep(100)
+    expect(r.master.seen).toEqual([])
+  })
+
+  test('what lets go is done, however late, while its page waits', async () => {
+    const carry: Carry = {}
+    const r = await rig({ carry, termBodyMs: 50 })
+    const up = { type: 'key', event: 'up', key: 'Shift' }
+    for (const body of [up, { ...click, event: 'up' }, { type: 'release' }]) {
+      carry.body = Bun.sleep(150)
+      expect([body, (await r.ask(INPUT, post(body))).status]).toEqual([body, 200])
+    }
+    expect(r.master.seen).toHaveLength(3)
+    // Only in a browser tab: a terminal has nothing that is held down.
+    carry.body = Bun.sleep(150)
+    expect((await r.ask('/api/term/@ben:pane-p2/agent/input', post(up))).status).toBe(504)
+    // Its page gives up while the body is on its way.
+    const ac = new AbortController()
+    carry.body = Bun.sleep(150)
+    const gone = r.ask(INPUT, { ...post(up), signal: ac.signal })
+    await Bun.sleep(50)
+    ac.abort()
+    await Promise.allSettled([gone])
+    await Bun.sleep(500)
+    expect(r.master.seen).toHaveLength(3)
+  })
+
+  test("the tabs and the picture are asked for without the node's token", async () => {
+    const r = await rig()
+    for (const path of ['tabs', 'stream'])
+      await r.ask(`/api/browser/@ben:pane-p2/${path}?profile=work&tab_id=11&t=node-token`).catch(() => {})
+    expect(r.master.seen.map(s => s.path)).toEqual([
+      '/api/browser/@ben:pane-p2/tabs?profile=work&tab_id=11',
+      '/api/browser/@ben:pane-p2/stream?profile=work&tab_id=11',
+    ])
+    expect(JSON.stringify(r.master.seen)).not.toContain('node-token')
+  })
+
+  test('nor is it kept: the same key twice is two clicks', async () => {
+    const r = await rig()
+    for (const n of [1, 2])
+      expect(await (await r.ask(INPUT, post(click, { 'idempotency-key': 'k-same' }))).json()).toEqual({ ok: true, n })
   })
 })
 
@@ -618,9 +1016,23 @@ describe('the master holds what a node sends to the table itself', () => {
       '/api/session/@ben:k/../../board',
       '/api/threads/a%5Cb',
       '/api/threads/%65vents',
+      // Half of a character pair, which has no encoding: refused like the others, and the stream goes on.
+      '/api/session/\ud800/message',
+      '/api/session/C%3A%5C\udc00.jsonl',
     ].entries()) {
       const head = await h.ask(`hostile-${i}xx`, path)
       expect([path, head?.status]).toEqual([path, 400])
+    }
+    // A key with a prefix again, or of dots, names no session (core/node-proxy.ts keyedPath).
+    for (const [i, path] of [
+      '/api/session/%40laptop%3A%40laptop%3A../board',
+      '/api/session/%40laptop%3A%40ben%3A../board',
+      '/api/session/%40laptop%3A../board',
+      '/api/session/%40ben%3A../board',
+      '/api/session/%40laptop%3A%40laptop%3Apane-p1',
+    ].entries()) {
+      const head = await h.ask(`no-key-${i}xx`, path)
+      expect([path, head?.status]).toEqual([path, 404])
     }
     expect(h.replayed()).toBe(0)
     const fine = await h.ask('fine-1234', '/api/threads/atlas-1')

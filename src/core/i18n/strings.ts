@@ -35,12 +35,14 @@ import { PROFILE_STRINGS } from './profile-strings.ts'
 import { QUIET_WINDOW_STRINGS } from './quiet-window-strings.ts'
 import { RELAY_STRINGS } from './relay-strings.ts'
 import { REMOTE_STRINGS } from './remote-strings.ts'
+import { SEASON_STRINGS } from './season-strings.ts'
 import { SECRET_STRINGS } from './secret-strings.ts'
 import { SERVER_STRINGS } from './server-strings.ts'
 import { SETUP_STRINGS } from './setup-strings.ts'
 import { SLASH_STRINGS } from './slash-strings.ts'
 import { SPAWN_STRINGS } from './spawn-strings.ts'
 import { SPEND_STRINGS } from './spend-strings.ts'
+import { SUB_LANE_STRINGS } from './sub-lane-strings.ts'
 import { SWITCH_STRINGS } from './switch-strings.ts'
 import { SYNC_STRINGS } from './sync-strings.ts'
 import { SYSTEM_STRINGS } from './system-strings.ts'
@@ -56,6 +58,7 @@ import { VAULT_STRINGS } from './vault-strings.ts'
 import { VERIFY_STRINGS } from './verify-strings.ts'
 import { WAKE_STRINGS } from './wake-strings.ts'
 import { WATCH_STRINGS } from './watch-strings.ts'
+import { WINTER_STRINGS } from './winter-strings.ts'
 
 export type Entry = string | string[]
 export type Dictionary = Record<string, Entry>
@@ -123,13 +126,47 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'limits.titleAll': 'Usage',
     'limits.claudeTitle': 'Claude',
     'limits.agyTitle': 'Gemini (agy)',
-    'limits.agyPill': 'Gemini',
     'limits.agyOtherModels': 'Other models',
     'limits.agyOtherModelsHint': 'Third-party models in Antigravity, such as Claude',
     'limits.hint': 'Claude usage of this account, {time}, as Claude Code reported it to the status line.',
     'limits.hintUsagebar':
       'Claude usage, {time}. From the usagebar cache of the default profile; the board does not check it is the account of these sessions.',
     'limits.stale': 'Claude usage, {time}: an old reading, the windows may have reset since.',
+    'quota.display': 'Quota display',
+    'quota.remaining': 'Remaining',
+    'quota.used': 'Used',
+    'quota.shortWindow': '5 h',
+    'quota.weekWindow': 'Week',
+    'quota.codexDedicated': 'Codex · dedicated profile',
+    'quota.in': 'in {duration}',
+    'quota.pending': 'Waiting for updated data',
+    'quota.resetPending': 'Reset time passed. Waiting for updated data.',
+    'quota.exhausted': 'Limit exhausted',
+    'quota.warningDetails': 'Quota warning details',
+    'quota.plan': 'Plan: {plan}',
+    'quota.resetLabel': 'Reset · {window}',
+    'quota.rate': 'Usage rate · {window}',
+    'quota.rateUnit': '{value} per hour',
+    'quota.daily': 'Available per day · {window}',
+    'quota.dailyUnit': '{value} of quota',
+    'quota.exhaustion': 'Estimated exhaustion · {window}',
+    'quota.observed': 'Last observed',
+    'quota.stale': 'Last observed (stale)',
+    'quota.sourceCodex': 'Source: local Codex subscription reading',
+    'quota.sourceStatusline': 'Source: local status line',
+    'quota.forecastOut': '{window} · runs out {when}',
+    'quota.forecastLasts': 'Enough until reset at this pace',
+    'limits.agyExhausted': 'Gemini limit exhausted',
+    'limits.agyPending': 'Gemini · waiting for updated data',
+    'limits.agyRemaining': '0% remaining',
+    'limits.agyReset': 'Reset {when}',
+    'limits.agyResetPassed': 'Reset time passed. Waiting for updated data.',
+    'limits.agyResetUnknown': 'Reset time unknown',
+    'limits.agyCountdown': 'Time until reset: {duration}',
+    'limits.agyObserved': 'Last observed: {time}',
+    'limits.agyObservedStale': 'Last observed: {time} (stale)',
+    'limits.resetDateTime': '{day} at {time}',
+    'limits.moscowZone': 'MSK',
     'limits.agyHint': 'Gemini usage, {time}, as Antigravity CLI reported it to the status line.',
     'limits.agyStale': 'Gemini usage, {time}: an old reading, the windows may have reset since.',
     'limits.agyUnavailable':
@@ -199,6 +236,9 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'status.done': 'done',
     'status.idle': 'idle',
     'status.sleeping': 'asleep',
+    'status.no-pane': 'No tab',
+    'status.dayAway': 'Not running',
+    'status.dayAway.title': 'MokuPilot is not running: messages for the day wait until it goes on',
     'status.unknown': '?',
     'status.ext': 'waiting on others',
     'lane.work': 'Work',
@@ -266,6 +306,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'meter.sent': 'Sent /{command}',
     'menu.favorite': 'Add to Favorites',
     'menu.unfavorite': 'Remove from Favorites',
+    'menu.markProjectMaster': 'Mark as project master',
+    'menu.unmarkProjectMaster': 'Remove project master role',
     'tool.peer': '→ another session',
 
     // messages and errors from the board
@@ -316,6 +358,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'err.restart.herdr': 'herdr did not answer ({why})',
     'err.noPane': 'The session has no pane',
     'err.dayOver': '{name}: its MokuPilot day is over',
+    'err.dayAway': '{name}: MokuPilot is not running now, nothing was sent',
     'err.focus': 'Could not go to {name}: {why}',
     'err.emptyMessage': 'Empty message',
     'err.blocked': '{name} waits for a decision in the terminal',
@@ -328,6 +371,9 @@ export const STRINGS: Record<Lang, Dictionary> = {
       'The message is in the input box of {name}, but Claude Code did not take it: Retry, or Enter in its terminal, sends it',
     'err.pasteSlow':
       'Claude Code in {name} is still reading the pictures: the message waits in its input box; Retry, or Enter in its terminal, sends it',
+    'err.limitWait': '{name} waits for its usage limit to reset: only your own message goes in now',
+    'err.enterLost':
+      'The message is typed into {name}, but Enter did not send it: it stays in the input box, press Enter there',
     'err.sessionChanged': '{name}: another session is in that pane now, refresh the board',
     'err.qa.notWaiting': '{name} no longer waits in a dialog',
     'err.qa.answered': 'This question is no longer open in {name}: it was answered or closed',
@@ -353,6 +399,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'qa.codexAllow': 'Allow once',
     'qa.codexDeny': 'Deny',
     'qa.perm.more': ['{n} more line: see the terminal screen', '{n} more lines: see the terminal screen'],
+    'qa.perm.cut':
+      'Its start is above the terminal screen, so here it can only be refused: Yes needs the terminal, where all of it can be read',
     'qa.step.start': 'the start',
     'qa.step.back': 'going back to the first question',
     'qa.step.question': 'opening it',
@@ -389,6 +437,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'qa.thread.closed': 'Closed without an answer',
     'err.send': 'Could not send to {name}: {why}',
     'err.codexDeliveryUnavailable': 'Waiting for the Codex conversation journal',
+    'err.codexWhich':
+      'This Codex has had no prompt yet, and the board cannot tell which one the message is for. Type its first prompt in its terminal, or send the message again',
     'err.codexDeliveryUnknown': 'Codex delivery could not be confirmed. Check the conversation before resending.',
     'err.gone': 'The session is no longer on the board',
     'err.unavailable': 'Session unavailable',
@@ -415,6 +465,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'ql.reveal': 'Show in folder',
     'ql.copy': 'Copy path',
     'ql.copied': 'Path copied',
+    'ql.prevImage': 'Previous image',
+    'ql.nextImage': 'Next image',
     'ql.back': 'Back (Backspace)',
     'ql.view': 'Preview',
     'ql.source': 'Source',
@@ -451,9 +503,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'tb.search': 'Search',
     'tb.sleepersTitle': 'Show sleeping sessions',
     'tb.cats': 'Categories',
-    // the toolbar's overflow menu, and the folded toolbar's filter button (its name says what is filtered)
-    'tb.more': 'More',
-    'tb.moreAlert': 'More (something in it needs a look)',
+    // the folded toolbar's filter button (its name says what is filtered)
     'tb.filters': 'Filters',
     'tb.filtersOn': 'Filters: {text}',
     'tb.catsTitle': 'Categories: titles, colors, folders, order',
@@ -488,6 +538,13 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'error.panelAbout': 'The rest of the board still works.',
     'error.reload': 'Reload',
     'error.close': 'Close',
+    // a part of the page that did not come (web/src/components/SidePanels.tsx)
+    'error.partUpdated': 'The board was updated, and this page is from before. Reload it: what you typed is kept.',
+    'error.partUpdatedUnsent':
+      'The board was updated, and this page is from before. Send what you have not sent yet, then reload it: a reload now loses that.',
+    'error.partOffline': 'This did not load: no connection to the board. Try again, or reload the page.',
+    'update.waits': 'The board was updated. This page reloads by itself once you send or remove what is not sent yet',
+    'update.waits.now': 'Reload now',
     all: 'All',
     'sum.sessions': ['session', 'sessions'],
     'sum.working': ['working', 'working'],
@@ -523,6 +580,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'mokupilot.err.placeholder': 'mokupilot.command: {name} is not a value the board knows ({session} and {cwd} are)',
     'mokupilot.err.mode': 'Unknown MokuPilot mode: {mode} (auto, local or link)',
     'mokupilot.err.nodeOffline': 'Node {device} is offline: cannot start a MokuPilot call with its session',
+    'mokupilot.err.updating': '{device} is being updated, and a call would be cut off: try again in a minute',
     'mokupilot.err.nodeApi': 'Node {device} runs an incompatible board version for a MokuPilot call',
     'mokupilot.err.nodeOld': 'Node {device} does not support MokuPilot calls yet: update the board on that node',
     'mokupilot.err.nodeLink': 'MokuPilot calls for a node session start from the master computer where MokuPilot runs',
@@ -595,6 +653,9 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'sleep.entry': 'Put to sleep once free',
     'sheet.asleep': 'Asleep',
     'panel.place': 'Where the panel sits',
+    'panel.pinChat': 'Pin chat',
+    'panel.pinChatHint': 'Keep this chat open on background clicks. Switching chats removes the pin.',
+    'panel.unpinChatHint': 'Unpin chat. Switching chats also removes the pin.',
     'panel.showSide': 'Switch to side panel',
     'panel.showModal': 'Switch to modal window',
     'panel.right': 'Docked right',
@@ -625,6 +686,11 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'why.later': 'PARKED BY YOU',
     'why.access': 'LOST ACCESS',
     'why.default': 'WAITS FOR YOU',
+    'access.agyQuota': 'Antigravity individual quota reached',
+    'access.agyPicker':
+      'Refused: the agy quota menu is blocking this session. Press Esc there. Once the turn stops, run board sleep <session> and try again.',
+    'access.agyQuotaUntil': 'Antigravity individual quota reached. Reset {when}',
+    'access.agyQuotaPassed': 'Antigravity individual quota reached. Reset time passed ({when})',
     'access.limitUntil': 'limit until {when}',
     'access.limit': 'usage limit reached',
     'access.loggedOut': 'logged out',
@@ -636,6 +702,17 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'asked.noReply': 'No reply needed',
     'asked.later': 'You put it here to look at later. It leaves once you write to the session.',
     'asked.terminal': 'Answer in the terminal: Go to herdr',
+    'asked.full': 'Show the whole message',
+    'asked.fullLess': 'Hide the message',
+    'asked.reply': 'Your answer',
+    'asked.send': 'Answer',
+    'asked.sending': 'Sending the answer…',
+    'asked.sent': 'Answer sent',
+    'asked.failed': 'Not sent: {error} Retry it at the end of the conversation.',
+    'asked.moved': 'The question has changed. Check your answer and send it again.',
+    'asked.wakes': 'The session sleeps: the answer wakes it.',
+    'asked.busy': 'Another message is still on its way. Answer once it has gone.',
+    'asked.changed': 'The question has changed: the answer was not sent.',
     'thread.title': 'Conversation',
     'thread.empty': 'Nothing yet',
     'thread.whole': 'Show all',
@@ -693,6 +770,20 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'compose.pasteFailed': 'Could not read the clipboard: {why}',
     'compose.placeholder': 'Message the session… Ctrl+V pastes a screenshot',
     'compose.placeholderPhone': 'Message the session…',
+    'dictation.listening': 'Listening',
+    'dictation.start': 'Start local dictation',
+    'dictation.stop': 'Stop and transcribe',
+    'dictation.cancel': 'Cancel dictation',
+    'dictation.permission': 'Waiting for the microphone…',
+    'dictation.recording': 'Recording locally…',
+    'dictation.recognizing': 'Transcribing on this Mac…',
+    'dictation.denied': 'Microphone access was denied.',
+    'dictation.device': 'Could not use the microphone.',
+    'dictation.format': 'Could not read the recording.',
+    'dictation.empty': 'No speech recognized.',
+    'dictation.busy': 'The local recognizer is busy.',
+    'dictation.timeout': 'Dictation timed out.',
+    'dictation.engine': 'The local recognizer failed.',
     'compose.label': 'Message',
     'compose.send': 'Send (Enter)',
     'compose.sendLabel': 'Send',
@@ -746,9 +837,49 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'sched.cancelled': 'Cancelled: {text}',
     'sched.pending': 'Waits until the session is free',
     'sched.draft': 'Waits: unsent text in the session’s input box',
+    'card.promptHeld': [
+      'Input box holds unsent text · {n} message waits',
+      'Input box holds unsent text · {n} messages wait',
+    ],
+    'card.promptHeldHint': 'The board never clears or sends that text: send or clear it in the terminal',
+    'sched.held.told': [
+      'Your {n} message to {name} waits: its input box has held the same unsent text for {min} min. The board does not clear or send that text; ask its owner to send or clear it, and yours goes in by itself',
+      'Your {n} messages to {name} wait: its input box has held the same unsent text for {min} min. The board does not clear or send that text; ask its owner to send or clear it, and yours go in by themselves',
+    ],
+    'card.stuck': ['{n} entry waits since {since}. {why}', '{n} entries wait since {since}. {why}'],
+    'card.stuckHint':
+      'What is due for this session does not reach it. Whoever sent it is told, and the session picked in Settings → Sleep and wake…',
+    'sched.stuck.told': [
+      '{name} does not take what is due for it: {n} entry waits since {since}. {why}',
+      '{name} does not take what is due for it: {n} entries wait since {since}. {why}',
+    ],
+    // after a line on what waits: how long the board tries
+    'sched.stuck.limit': 'What is not taken after {after} is given up',
+    'sched.stuck.gaveUp': [
+      '{n} entry for {name}, due since {since}, was given up and not delivered. Send it again if it is still needed. The reason: {why}',
+      '{n} entries for {name}, due since {since}, were given up and not delivered. Send them again if they are still needed. The reason: {why}',
+    ],
+    'sched.stuck.dialog': 'A dialog is open in its terminal',
+    'sched.stuck.draft': 'Its input box holds unsent text',
+    'sched.stuck.gone': 'It is not on the board',
+    'sched.stuck.wake': 'Sleep and wake does not answer, or cannot start it now',
+    'sched.stuck.node': 'Its device could not wake it or type into it',
+    'sched.stuck.other': 'The board could not reach it in its terminal',
+    // why as it came: a failed wake's own words
+    'sched.stuck.as': '{why}',
+    'sched.update.told': [
+      'Your {n} message to {name} waits: its Codex has been asking for {min} min whether to update. The board does not answer that; ask its owner to skip it (Esc) in its terminal, and yours goes in by itself',
+      'Your {n} messages to {name} wait: its Codex has been asking for {min} min whether to update. The board does not answer that; ask its owner to skip it (Esc) in its terminal, and yours go in by themselves',
+    ],
+    'sched.codexGone.told':
+      'Your message to {name} was not delivered: the board could not reach the Codex it was for, and does not type it into another one. Send it again if it is still needed. It said: {text}',
+    'sched.codexUnconfirmed.told':
+      'The board could not confirm that your message to {name} arrived: its conversation has not shown it for {after}. The board does not send it again. Look there or ask before you do. It said: {text}',
     'sched.dialog': 'Waits: a dialog is open in the session',
     'sched.tasks': 'Waits: background tasks run in the session',
     'sched.nodeOffline': 'Waits: the device is not reachable',
+    'sched.dayAway': 'Waits: MokuPilot is not running',
+    'sched.limitWait': 'Waits: the usage limit',
     'sched.codexDeliveryUnknown': 'Delivery unconfirmed. Check the Codex conversation before resending.',
     'sched.mode.onTime': 'On time',
     'sched.mode.idle': 'When free',
@@ -762,6 +893,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'sched.waiting': 'Due, waiting for the session',
     'sched.sent': 'Sent',
     'sched.missed': 'Missed',
+    'sched.unconfirmed': 'Not confirmed',
     'sched.failedRun': 'Did not happen',
     'sched.lateBy': '{late} late',
     'sched.why.busy': 'the session stayed busy',
@@ -769,7 +901,10 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'sched.why.draft': 'the input box held unsent text',
     'sched.why.dialog': 'a dialog stayed open',
     'sched.why.tasks': 'background tasks kept running',
+    'sched.why.question': 'its question stayed unanswered',
+    'sched.why.sleep': 'it was to be put to sleep',
     'sched.why.node-revoked': 'the device was revoked',
+    'sched.why.delivery-unknown': 'not seen in the conversation; look there before you send it again',
     'sched.why.node-forgotten': 'the device was removed',
     'sched.runs': ['{n} run', '{n} runs'],
     'sched.missedN': ['{n} missed', '{n} missed'],
@@ -908,13 +1043,47 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'limits.titleAll': 'Расход',
     'limits.claudeTitle': 'Claude',
     'limits.agyTitle': 'Gemini (agy)',
-    'limits.agyPill': 'Gemini',
     'limits.agyOtherModels': 'Другие модели',
     'limits.agyOtherModelsHint': 'Сторонние модели в Antigravity, например Claude',
     'limits.hint': 'Расход Claude по этому аккаунту, {time}, как Claude Code сообщил в строку состояния.',
     'limits.hintUsagebar':
       'Расход Claude, {time}. Из кэша usagebar профиля по умолчанию; доска не проверяет, что это аккаунт этих сессий.',
     'limits.stale': 'Расход Claude, {time}: старые данные, окна могли уже обнулиться.',
+    'quota.display': 'Показ лимитов',
+    'quota.remaining': 'Осталось',
+    'quota.used': 'Использовано',
+    'quota.shortWindow': '5 ч',
+    'quota.weekWindow': 'Неделя',
+    'quota.codexDedicated': 'Codex · отдельный профиль',
+    'quota.in': 'через {duration}',
+    'quota.pending': 'Ждём обновления данных',
+    'quota.resetPending': 'Время сброса прошло, ждём обновления данных',
+    'quota.exhausted': 'Лимит исчерпан',
+    'quota.warningDetails': 'Подробности предупреждения о лимите',
+    'quota.plan': 'Тариф: {plan}',
+    'quota.resetLabel': 'Сброс · {window}',
+    'quota.rate': 'Темп расхода · {window}',
+    'quota.rateUnit': '{value} в час',
+    'quota.daily': 'Доступно в день · {window}',
+    'quota.dailyUnit': '{value} лимита',
+    'quota.exhaustion': 'Прогноз исчерпания · {window}',
+    'quota.observed': 'Время наблюдения',
+    'quota.stale': 'Время наблюдения (данные устарели)',
+    'quota.sourceCodex': 'Источник: локальное наблюдение квоты Codex',
+    'quota.sourceStatusline': 'Источник: локальная строка состояния',
+    'quota.forecastOut': '{window} · закончится {when}',
+    'quota.forecastLasts': 'До сброса хватит при текущем темпе',
+    'limits.agyExhausted': 'Лимит Gemini исчерпан',
+    'limits.agyPending': 'Gemini · ждём обновления',
+    'limits.agyRemaining': 'Осталось 0%',
+    'limits.agyReset': 'Сброс {when}',
+    'limits.agyResetPassed': 'Время сброса прошло, ждём обновления данных',
+    'limits.agyResetUnknown': 'Время сброса неизвестно',
+    'limits.agyCountdown': 'До сброса {duration}',
+    'limits.agyObserved': 'Время наблюдения: {time}',
+    'limits.agyObservedStale': 'Время наблюдения: {time} (данные устарели)',
+    'limits.resetDateTime': '{day} в {time}',
+    'limits.moscowZone': 'МСК',
     'limits.agyHint': 'Расход Gemini, {time}, как Antigravity CLI сообщил в строку состояния.',
     'limits.agyStale': 'Расход Gemini, {time}: старые данные, окна могли уже обнулиться.',
     'limits.agyUnavailable':
@@ -984,6 +1153,9 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'status.done': 'готово',
     'status.idle': 'простой',
     'status.sleeping': 'спит',
+    'status.no-pane': 'Нет вкладки',
+    'status.dayAway': 'Не запущен',
+    'status.dayAway.title': 'MokuPilot не запущен: сообщения для дня ждут, пока он продолжится',
     'status.ext': 'ждёт внешнего',
     'lane.work': 'Работа',
     'lane.personal': 'Личные',
@@ -1047,6 +1219,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'meter.sent': 'Отправлено /{command}',
     'menu.favorite': 'В избранное',
     'menu.unfavorite': 'Убрать из избранного',
+    'menu.markProjectMaster': 'Назначить мастером проекта',
+    'menu.unmarkProjectMaster': 'Снять роль мастера проекта',
     'tool.peer': '→ другой сессии',
 
     session: 'Сессия',
@@ -1096,6 +1270,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'err.restart.herdr': 'herdr не ответил ({why})',
     'err.noPane': 'У сессии нет панели',
     'err.dayOver': '{name}: день в MokuPilot уже закончился',
+    'err.dayAway': '{name}: MokuPilot сейчас не запущен, сообщение не отправлено',
     'err.focus': 'Не перешёл в {name}: {why}',
     'err.emptyMessage': 'Пустое сообщение',
     'err.blocked': '{name} ждёт решения в терминале',
@@ -1108,6 +1283,9 @@ export const STRINGS: Record<Lang, Dictionary> = {
       'Сообщение в поле ввода {name}, но Claude Code его не принял: отправит «Повторить» или Enter в его терминале',
     'err.pasteSlow':
       'Claude Code в {name} ещё читает картинки: сообщение ждёт в поле ввода; отправит «Повторить» или Enter в его терминале',
+    'err.limitWait': '{name} ждёт сброса лимита: сейчас введётся только ваше сообщение',
+    'err.enterLost':
+      'Сообщение напечатано в {name}, но Enter его не отправил: оно осталось в поле ввода, нажми там Enter',
     'err.sessionChanged': '{name}: в панели теперь другая сессия, обнови доску',
     'err.qa.notWaiting': '{name} больше не ждёт в диалоге',
     'err.qa.answered': 'Этот вопрос в {name} уже не открыт: на него ответили или его закрыли',
@@ -1138,6 +1316,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
       'Ещё {n} строки: смотри экран терминала',
       'Ещё {n} строк: смотри экран терминала',
     ],
+    'qa.perm.cut':
+      'Начало выше экрана терминала, поэтому здесь можно только отказать: разрешить можно в терминале, где запрос виден целиком',
     'qa.step.start': 'начало',
     'qa.step.back': 'возврат к первому вопросу',
     'qa.step.question': 'открытие вопроса',
@@ -1174,6 +1354,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'qa.thread.closed': 'Закрыт без ответа',
     'err.send': 'Не отправил в {name}: {why}',
     'err.codexDeliveryUnavailable': 'Ждём журнал диалога Codex',
+    'err.codexWhich':
+      'У этого Codex ещё не было ни одного запроса, и доска не может понять, какому Codex сообщение. Напиши ему первый запрос в терминале или отправь сообщение ещё раз',
     'err.codexDeliveryUnknown': 'Не удалось подтвердить доставку в Codex. Проверь диалог перед повторной отправкой.',
     'err.gone': 'Сессии больше нет на доске',
     'err.unavailable': 'Сессия недоступна',
@@ -1200,6 +1382,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'ql.reveal': 'Показать в папке',
     'ql.copy': 'Скопировать путь',
     'ql.copied': 'Путь скопирован',
+    'ql.prevImage': 'Предыдущий снимок',
+    'ql.nextImage': 'Следующий снимок',
     'ql.back': 'Назад (Backspace)',
     'ql.view': 'Просмотр',
     'ql.source': 'Исходник',
@@ -1233,8 +1417,6 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'tb.search': 'Поиск',
     'tb.sleepersTitle': 'Показывать спящие сессии',
     'tb.cats': 'Категории',
-    'tb.more': 'Ещё',
-    'tb.moreAlert': 'Ещё (в нём есть, на что посмотреть)',
     'tb.filters': 'Фильтры',
     'tb.filtersOn': 'Фильтры: {text}',
     'tb.catsTitle': 'Категории: названия, цвета, папки, порядок',
@@ -1267,6 +1449,13 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'error.panelAbout': 'Остальная доска работает.',
     'error.reload': 'Обновить',
     'error.close': 'Закрыть',
+    'error.partUpdated': 'Доска обновилась, а эта страница ещё прежняя. Обновите её: набранное сохранится.',
+    'error.partUpdatedUnsent':
+      'Доска обновилась, а эта страница ещё прежняя. Сначала отправьте то, что ещё не отправлено, потом обновите её: сейчас оно пропадёт.',
+    'error.partOffline': 'Не загрузилось: нет связи с доской. Попробуйте ещё раз или обновите страницу.',
+    'update.waits':
+      'Доска обновилась. Страница обновится сама, когда вы отправите или уберёте то, что ещё не отправлено',
+    'update.waits.now': 'Обновить сейчас',
     all: 'Все',
     'sum.sessions': ['сессия', 'сессии', 'сессий'],
     'sum.working': ['работает', 'работают', 'работают'],
@@ -1301,6 +1490,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'mokupilot.err.placeholder': 'mokupilot.command: {name} доска не знает (знает {session} и {cwd})',
     'mokupilot.err.mode': 'Неизвестный режим MokuPilot: {mode} (auto, local или link)',
     'mokupilot.err.nodeOffline': 'Нода {device} не в сети: нельзя начать звонок MokuPilot с её сессией',
+    'mokupilot.err.updating': '{device} обновляется, и звонок бы оборвался: попробуйте через минуту',
     'mokupilot.err.nodeApi': 'Нода {device} на несовместимой версии доски для звонка MokuPilot',
     'mokupilot.err.nodeOld': 'Нода {device} ещё не поддерживает звонки MokuPilot: обнови доску на этой ноде',
     'mokupilot.err.nodeLink':
@@ -1374,6 +1564,9 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'sleep.entry': 'Уснёт, когда освободится',
     'sheet.asleep': 'Спит',
     'panel.place': 'Где стоит панель',
+    'panel.pinChat': 'Закрепить чат',
+    'panel.pinChatHint': 'Не закрывать чат при клике на фон. При смене чата закрепление снимется.',
+    'panel.unpinChatHint': 'Открепить чат. При смене чата закрепление также снимется.',
     'panel.showSide': 'Переключить на боковую панель',
     'panel.showModal': 'Переключить на модальное окно',
     'panel.right': 'Справа',
@@ -1404,6 +1597,11 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'why.later': 'ОТЛОЖЕНО ТОБОЙ',
     'why.access': 'НЕТ ДОСТУПА',
     'why.default': 'ЖДЁТ ТЕБЯ',
+    'access.agyQuota': 'Достигнута персональная квота Antigravity',
+    'access.agyPicker':
+      'Отказ: сессию блокирует меню квоты agy. Нажми в нём Esc. Когда ход завершится, выполни board sleep <сессия> и попробуй снова.',
+    'access.agyQuotaUntil': 'Достигнута персональная квота Antigravity. Сброс {when}',
+    'access.agyQuotaPassed': 'Достигнута персональная квота Antigravity. Время сброса прошло ({when})',
     'access.limitUntil': 'лимит до {when}',
     'access.limit': 'достигнут лимит',
     'access.loggedOut': 'разлогинен',
@@ -1415,6 +1613,17 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'asked.noReply': 'Не ждёт ответа',
     'asked.later': 'Ты перенёс сюда, чтобы посмотреть позже. Уйдёт отсюда, когда напишешь сессии.',
     'asked.terminal': 'Ответь в терминале: Перейти в herdr',
+    'asked.full': 'Показать всё сообщение',
+    'asked.fullLess': 'Свернуть сообщение',
+    'asked.reply': 'Твой ответ',
+    'asked.send': 'Ответить',
+    'asked.sending': 'Отправляю ответ…',
+    'asked.sent': 'Ответ отправлен',
+    'asked.failed': 'Не отправлено: {error} Повторить — в конце разговора.',
+    'asked.moved': 'Вопрос сменился. Проверь ответ и отправь ещё раз.',
+    'asked.wakes': 'Сессия спит: ответ её разбудит.',
+    'asked.busy': 'Другое сообщение ещё отправляется. Ответь, когда оно уйдёт.',
+    'asked.changed': 'Вопрос сменился: ответ не отправлен.',
     'thread.title': 'Переписка',
     'thread.empty': 'Пока пусто',
     'thread.whole': 'Показать всё',
@@ -1470,6 +1679,20 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'compose.pasteFailed': 'Не получилось прочитать буфер: {why}',
     'compose.placeholder': 'Написать сессии… Ctrl+V вставит скриншот',
     'compose.placeholderPhone': 'Написать сессии…',
+    'dictation.listening': 'Слушаю',
+    'dictation.start': 'Начать локальную диктовку',
+    'dictation.stop': 'Остановить и распознать',
+    'dictation.cancel': 'Отменить диктовку',
+    'dictation.permission': 'Ожидание микрофона…',
+    'dictation.recording': 'Локальная запись…',
+    'dictation.recognizing': 'Распознавание на этом Mac…',
+    'dictation.denied': 'Доступ к микрофону запрещён.',
+    'dictation.device': 'Не удалось использовать микрофон.',
+    'dictation.format': 'Не удалось прочитать запись.',
+    'dictation.empty': 'Речь не распознана.',
+    'dictation.busy': 'Локальный распознаватель занят.',
+    'dictation.timeout': 'Истекло время ожидания диктовки.',
+    'dictation.engine': 'Ошибка локального распознавателя.',
     'compose.label': 'Сообщение',
     'compose.send': 'Отправить (Enter)',
     'compose.sendLabel': 'Отправить',
@@ -1525,9 +1748,58 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'sched.cancelled': 'Отменено: {text}',
     'sched.pending': 'Ждёт, пока сессия освободится',
     'sched.draft': 'Ждёт: в поле ввода сессии недописанный текст',
+    'card.promptHeld': [
+      'В поле ввода недописанный текст · ждёт {n} сообщение',
+      'В поле ввода недописанный текст · ждут {n} сообщения',
+      'В поле ввода недописанный текст · ждут {n} сообщений',
+    ],
+    'card.promptHeldHint': 'Доска этот текст не стирает и не отправляет: отправь или очисти его в терминале',
+    'sched.held.told': [
+      'Твоё {n} сообщение для {name} ждёт: в его поле ввода уже {min} мин один и тот же недописанный текст. Доска его не стирает и не отправляет; попроси владельца отправить или очистить его, и твоё уйдёт само',
+      'Твои {n} сообщения для {name} ждут: в его поле ввода уже {min} мин один и тот же недописанный текст. Доска его не стирает и не отправляет; попроси владельца отправить или очистить его, и твои уйдут сами',
+      'Твои {n} сообщений для {name} ждут: в его поле ввода уже {min} мин один и тот же недописанный текст. Доска его не стирает и не отправляет; попроси владельца отправить или очистить его, и твои уйдут сами',
+    ],
+    'card.stuck': [
+      '{n} запись ждёт с {since}. {why}',
+      '{n} записи ждут с {since}. {why}',
+      '{n} записей ждут с {since}. {why}',
+    ],
+    'card.stuckHint':
+      'Сессия не получает то, что ей пора получить. Об этом сказано отправителям и сессии, выбранной в Настройки → Сон и пробуждение…',
+    'sched.stuck.told': [
+      '{name} не получает то, что ей пора получить: {n} запись ждёт с {since}. {why}',
+      '{name} не получает то, что ей пора получить: {n} записи ждут с {since}. {why}',
+      '{name} не получает то, что ей пора получить: {n} записей ждут с {since}. {why}',
+    ],
+    // after a line on what waits: how long the board tries
+    'sched.stuck.limit': 'Что не доставлено за {after}, доска снимает',
+    'sched.stuck.gaveUp': [
+      '{n} запись для {name}, ждала с {since}, снята и не доставлена. Отправь ещё раз, если ещё нужно. Причина: {why}',
+      '{n} записи для {name}, ждали с {since}, сняты и не доставлены. Отправь ещё раз, если ещё нужно. Причина: {why}',
+      '{n} записей для {name}, ждали с {since}, сняты и не доставлены. Отправь ещё раз, если ещё нужно. Причина: {why}',
+    ],
+    'sched.stuck.dialog': 'В её терминале открыт диалог',
+    'sched.stuck.draft': 'В её поле ввода недописанный текст',
+    'sched.stuck.gone': 'Её нет на доске',
+    'sched.stuck.wake': 'Сон и пробуждение не отвечают или не могут сейчас её запустить',
+    'sched.stuck.node': 'Её устройство не смогло её разбудить или набрать в неё текст',
+    'sched.stuck.other': 'Доска не смогла достучаться до её терминала',
+    // why as it came: a failed wake's own words
+    'sched.stuck.as': '{why}',
+    'sched.update.told': [
+      'Твоё {n} сообщение для {name} ждёт: его Codex уже {min} мин спрашивает, обновляться ли. Доска на это не отвечает; попроси владельца пропустить вопрос (Esc) в терминале, и твоё уйдёт само',
+      'Твои {n} сообщения для {name} ждут: его Codex уже {min} мин спрашивает, обновляться ли. Доска на это не отвечает; попроси владельца пропустить вопрос (Esc) в терминале, и твои уйдут сами',
+      'Твои {n} сообщений для {name} ждут: его Codex уже {min} мин спрашивает, обновляться ли. Доска на это не отвечает; попроси владельца пропустить вопрос (Esc) в терминале, и твои уйдут сами',
+    ],
+    'sched.codexGone.told':
+      'Твоё сообщение для {name} не доставлено: доска не смогла достучаться до Codex, которому оно предназначалось, а в другой его не печатает. Отправь ещё раз, если оно ещё нужно. Текст: {text}',
+    'sched.codexUnconfirmed.told':
+      'Доска не смогла подтвердить, что твоё сообщение для {name} дошло: в диалоге его нет уже {after}. Ещё раз доска его не отправит. Посмотри там или спроси, прежде чем отправлять снова. Текст: {text}',
     'sched.dialog': 'Ждёт: в сессии открыт диалог',
     'sched.tasks': 'Ждёт: в сессии идут фоновые задачи',
     'sched.nodeOffline': 'Ждёт: устройство не на связи',
+    'sched.dayAway': 'Ждёт: MokuPilot не запущен',
+    'sched.limitWait': 'Ждёт: сброса лимита',
     'sched.codexDeliveryUnknown': 'Доставка не подтверждена. Проверь диалог Codex перед повторной отправкой.',
     'sched.mode.onTime': 'Вовремя',
     'sched.mode.idle': 'Когда свободна',
@@ -1541,6 +1813,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'sched.waiting': 'Срок наступил, ждут сессию',
     'sched.sent': 'Отправлено',
     'sched.missed': 'Пропущено',
+    'sched.unconfirmed': 'Не подтверждено',
     'sched.failedRun': 'Не состоялось',
     'sched.lateBy': 'опоздание {late}',
     'sched.why.busy': 'сессия была занята',
@@ -1548,7 +1821,10 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'sched.why.draft': 'в поле ввода был недописанный текст',
     'sched.why.dialog': 'диалог так и был открыт',
     'sched.why.tasks': 'шли фоновые задачи',
+    'sched.why.question': 'её вопрос остался без ответа',
+    'sched.why.sleep': 'её собирались усыпить',
     'sched.why.node-revoked': 'устройство было отозвано',
+    'sched.why.delivery-unknown': 'в диалоге его не видно; посмотри там, прежде чем отправлять снова',
     'sched.why.node-forgotten': 'устройство было удалено',
     'sched.runs': ['{n} запуск', '{n} запуска', '{n} запусков'],
     'sched.missedN': ['{n} пропуск', '{n} пропуска', '{n} пропусков'],
@@ -1672,6 +1948,7 @@ for (const code of Object.keys(UPDATE_STRINGS) as Lang[]) Object.assign(STRINGS[
 for (const code of Object.keys(DECISION_STRINGS) as Lang[]) Object.assign(STRINGS[code], DECISION_STRINGS[code])
 for (const code of Object.keys(THREAD_STRINGS) as Lang[]) Object.assign(STRINGS[code], THREAD_STRINGS[code])
 for (const code of Object.keys(FEATURE_STRINGS) as Lang[]) Object.assign(STRINGS[code], FEATURE_STRINGS[code])
+for (const code of Object.keys(SUB_LANE_STRINGS) as Lang[]) Object.assign(STRINGS[code], SUB_LANE_STRINGS[code])
 for (const code of Object.keys(VERIFY_STRINGS) as Lang[]) Object.assign(STRINGS[code], VERIFY_STRINGS[code])
 // And secrets through the board: the owner's form on the card and the board's own store (#273).
 for (const code of Object.keys(SECRET_STRINGS) as Lang[]) Object.assign(STRINGS[code], SECRET_STRINGS[code])
@@ -1711,6 +1988,8 @@ for (const code of Object.keys(COMPACT_STRINGS) as Lang[]) Object.assign(STRINGS
 for (const code of Object.keys(SYSTEM_STRINGS) as Lang[]) Object.assign(STRINGS[code], SYSTEM_STRINGS[code])
 // And the redesigned header, rail, settings panel and provider marks (#651).
 for (const code of Object.keys(DESIGN_STRINGS) as Lang[]) Object.assign(STRINGS[code], DESIGN_STRINGS[code])
+for (const code of Object.keys(SEASON_STRINGS) as Lang[]) Object.assign(STRINGS[code], SEASON_STRINGS[code])
+for (const code of Object.keys(WINTER_STRINGS) as Lang[]) Object.assign(STRINGS[code], WINTER_STRINGS[code])
 // And continue after restart (#633).
 for (const code of Object.keys(TURN_RESUME_STRINGS) as Lang[]) Object.assign(STRINGS[code], TURN_RESUME_STRINGS[code])
 // And token spend (#636).

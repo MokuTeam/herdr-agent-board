@@ -2,6 +2,7 @@
 // the owner's domain): a path decoded, what they refuse whoever calls, what a desk may ask of
 // /api/remote, and event streams that end the moment the caller's pairing or login does.
 import { isRecord } from '../adapters/json-store.ts'
+import { DICTATION_PATH } from '../core/dictation.ts'
 import {
   DESK_REMOTE_OPS,
   deskFocus,
@@ -9,6 +10,7 @@ import {
   localOnly,
   ownerTeam,
   ownerThreads,
+  ownerWinter,
   ownServerSettings,
   ownServerTeam,
   secretsPath,
@@ -53,6 +55,7 @@ export function remoteRefusal(
     ownerAdmin = false,
   }: { desk?: boolean; ownServer?: boolean; teamOwner?: boolean; owner?: boolean; ownerAdmin?: boolean } = {},
 ): Response | null {
+  if (path === DICTATION_PATH || raw === DICTATION_PATH) return json(403, { error: 'local' })
   const focus = desk && deskFocus(raw) && deskFocus(path)
   if (!focus && (desktopOnly(raw) || desktopOnly(path))) return json(403, { error: 'desktop' })
   if (!ownServer && (secretsPath(raw) || secretsPath(path))) return json(403, { error: 'local' })
@@ -68,9 +71,10 @@ export function remoteRefusal(
   const team =
     teamOwner &&
     ((ownerTeam(raw) && ownerTeam(path)) || (ownServer && owner && ownServerTeam(raw) && ownServerTeam(path)))
-  // The owner's own login reads and writes threads as on the computer (#392).
+  // The owner's own login reads and writes threads as on the computer (#392), and the winter (#1414).
   const threads = owner && ownerThreads(raw) && ownerThreads(path)
-  if (!pairing && !team && !threads && (local(raw) || local(path))) return json(403, { error: 'local' })
+  const winter = owner && ownerWinter(raw) && ownerWinter(path)
+  if (!pairing && !team && !threads && !winter && (local(raw) || local(path))) return json(403, { error: 'local' })
   return null
 }
 

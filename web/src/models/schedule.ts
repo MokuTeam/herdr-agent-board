@@ -50,6 +50,8 @@ const WAITS: Record<string, string> = {
   // A sleep waits for them too, as a restart does.
   tasks: 'sched.tasks',
   'node-offline': 'sched.nodeOffline',
+  'day-away': 'sched.dayAway',
+  limit: 'sched.limitWait',
 }
 
 /** Why a due entry has not gone out yet; nothing while it is not waiting. A restart: how it stands. */
@@ -140,7 +142,7 @@ export interface LogRecord {
   by: string
   due: number
   at: number
-  /** 'sent', 'missed', 'dropped', or 'failed' (a restart that did not happen). */
+  /** 'sent', 'missed', 'dropped', 'failed' (a restart that did not happen), or 'delivery-unknown' (#1151). */
   result: string
   why: string
   n: number | undefined
@@ -170,7 +172,7 @@ export function logRecords(log: unknown[]): LogRecord[] {
   )
 }
 
-const MISSED_WHY = ['busy', 'gone', 'draft', 'dialog', 'tasks', 'node-revoked', 'node-forgotten']
+const MISSED_WHY = ['busy', 'gone', 'draft', 'dialog', 'tasks', 'question', 'sleep', 'node-revoked', 'node-forgotten']
 
 /** Why a run did not go out: the scheduler's word for it in a line, or the reason as it came. */
 export const logWhy = (r: Pick<LogRecord, 'why'>, t: Translator): string =>
@@ -193,21 +195,25 @@ export function logView(r: LogRecord, itemOf: (key: string) => Item | undefined,
       ? t('sched.why.dropped', { n: r.n ?? 3 })
       : r.result === 'missed' || r.result === 'failed'
         ? logWhy(r, t)
-        : r.kind === 'restart' || r.kind === 'sleep' || r.result === 'fired'
-          ? ''
-          : late > 120_000
-            ? t('sched.lateBy', { late: span(late, t) })
-            : ''
+        : r.result === 'delivery-unknown'
+          ? t('sched.why.delivery-unknown')
+          : r.kind === 'restart' || r.kind === 'sleep' || r.result === 'fired'
+            ? ''
+            : late > 120_000
+              ? t('sched.lateBy', { late: span(late, t) })
+              : ''
   // A watch's probe that fired (#486) is a run that did what it is for.
   const TITLES: Record<string, string> = {
     sent: 'sched.sent',
     dropped: 'sched.dropped',
     failed: 'sched.failedRun',
+    'delivery-unknown': 'sched.unconfirmed',
     fired: 'watch.log.fired',
   }
   return {
-    // Its row looks as a sent run's (app.css .log-row.sent); its title says what it was.
-    result: r.result === 'fired' ? 'sent' : r.result,
+    // Its row looks as a sent run's (app.css .log-row.sent), an unconfirmed one's as a missed one's; its title
+    // says what it was.
+    result: r.result === 'fired' ? 'sent' : r.result === 'delivery-unknown' ? 'missed' : r.result,
     icon: r.result === 'sent' || r.result === 'fired' ? 'check' : r.result === 'dropped' ? '×' : '!',
     iconTitle: t(TITLES[r.result] ?? 'sched.missed'),
     when: capital(longWhen(r.at, t, now), t),

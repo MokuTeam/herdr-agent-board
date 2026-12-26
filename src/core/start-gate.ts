@@ -92,9 +92,13 @@ export function liveTickets(
 }
 
 /**
- * Whether ticket `id` may begin now (null) or why it waits: the slots all taken, memory below the
- * guard's warn level (`warnMb` null: the guard is off or memory could not be read), or others that
- * asked before it still waiting. `tickets`: liveTickets, its own among them.
+ * Whether ticket `id` may begin now (null) or why it waits: its own session starting or waking in
+ * another's turn, the slots all taken, memory below the guard's warn level (`warnMb` null: the guard is
+ * off or memory could not be read), or others that asked before it still waiting. `tickets`:
+ * liveTickets, its own among them. One turn per session at a time: two processes that wake the same one
+ * (the board's page and its terminal, wake on its way out and the board) would both find its pane at
+ * the prompt and type the wake line twice; the second finds it up. One that waits for its session's turn
+ * holds up no one behind it.
  */
 export function startTurn(
   tickets: readonly StartTicket[],
@@ -102,11 +106,16 @@ export function startTurn(
   o: { atOnce: number; freeMb: number | null; warnMb: number | null },
 ): StartWait | null {
   const own = tickets.find(t => t.id === id)
-  const running = tickets.filter(t => t.since !== undefined && t.id !== id).length
+  const others = tickets.filter(t => t.since !== undefined && t.id !== id)
+  const underWay = (t: StartTicket): boolean => !!t.session && others.some(r => r.session === t.session)
+  if (own && underWay(own)) return { kind: 'order', ahead: 1 }
+  const running = others.length
   if (o.atOnce > 0 && running >= o.atOnce) return { kind: 'starts', running, max: o.atOnce }
   if (o.warnMb !== null && o.freeMb !== null && o.freeMb < o.warnMb)
     return { kind: 'memory', freeMb: o.freeMb, needMb: o.warnMb }
-  const ahead = own ? tickets.filter(t => t.since === undefined && t.id !== id && asked(t, own) < 0).length : 0
+  const ahead = own
+    ? tickets.filter(t => t.since === undefined && t.id !== id && asked(t, own) < 0 && !underWay(t)).length
+    : 0
   return ahead > 0 ? { kind: 'order', ahead } : null
 }
 

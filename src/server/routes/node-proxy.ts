@@ -25,12 +25,16 @@
 // - A device that is not reachable: 503 `{ error: 'node-offline', device }`; one refused for its
 //   link's version: 503 `node-api`. A device config.json does not have: 404, as a session that is gone.
 
+import { randomUUID } from 'node:crypto'
 import { isRecord } from '../../adapters/json-store.ts'
 import { knobMs } from '../../adapters/pacing.ts'
+import { AGY_AGENT, isAgyItem, isAgySession } from '../../core/agy.ts'
 import { busyForIdle } from '../../core/board.ts'
 import { browserViewOn } from '../../core/browser-view.ts'
 import { isCodexItem, isCodexSession } from '../../core/codex.ts'
 import { t } from '../../core/lang.ts'
+import { CLAUDE_AGENT } from '../../core/launch/agents.ts'
+import { AGY_CONTINUATION_RECEIPT, CODEX_DELIVERY_RECEIPT, CODEX_NOW } from '../../core/node-door.ts'
 import {
   type Asked,
   answerHeaders,
@@ -48,11 +52,15 @@ import {
 } from '../../core/node-proxy.ts'
 import { LOCAL, type NodesConfig, nodeKey, nodesConfig, parseNodeKey } from '../../core/nodes.ts'
 import type { Config, Item } from '../../core/types.ts'
+import { isHold } from '../../services/actions.ts'
 import type { Link } from '../../services/nodes/link.ts'
 import type { NodeLinks } from '../../services/nodes/links.ts'
 import type { RemoteDelivery, RemoteDeviceState, RemoteSent } from '../../services/scheduler.ts'
 import { auditForwarded } from '../../services/secrets.ts'
+import { isConfirm } from '../../services/service-answers.ts'
+import { switchRunMs } from '../../services/session-switch.ts'
 import { terminalOn } from '../../services/terminals.ts'
+import { cancelForSleep } from '../../services/thread-continuation.ts'
 import { type Body, type Guard, json, type Route, type RouteContext } from '../http.ts'
 import { MAX_UPLOAD } from '../uploads.ts'
 import type { HtmlTicketStore } from './fs.ts'
@@ -79,6 +87,15 @@ export interface NodeProxyApp {
   onNodeSwitch?(from: string, to: string, name: string): void
   /** Open thread keys on the master assigned to `key`, forwarded into the node's handoff brief (#634). */
   openThreads?(key: string): string[]
+  /**
+   * The handoffs under way: this board's update waits for one a node makes too, whose threads and time
+   * it moves (#1499). Such a one is in it as the session's `@<device>:<key>` and an id of the request's own.
+   */
+  handoffs?: Set<string>
+  /** This board restarts in a moment, at the end of its own update. */
+  restarts?(): boolean
+  /** An update of that device is on its way: its board restarts at the end of it (#1510). */
+  updating?(device: string): boolean
   /** Remove master-held schedule entries for a node session (`board unschedule all`, #997). */
   cancelMasterSchedule?(key: string): number
 }
@@ -132,17 +149,25 @@ function refusal(ctx: RouteContext, guards: readonly Guard[]): Response | null {
   return null
 }
 
-/** `res` with only the headers the page reads; `done` once its body ended or was dropped. */
+/**
+ * `res` with only the headers the page reads; `done` once its body ended or was dropped. One that breaks
+ * off on the way ends in an error, so half a file never looks like a whole one (#1573); an event stream
+ * just ends, and its page opens it again.
+ */
 function passed(res: Response, done: () => void, onCancel?: () => void): Response {
   const headers = answerHeaders(res.headers)
   if (!res.body) {
     done()
     return new Response(null, { status: res.status, headers })
   }
+  const events = (headers.get('content-type') ?? '').toLowerCase().startsWith('text/event-stream')
   const reader = res.body.getReader()
   const body = new ReadableStream<Uint8Array>({
     async pull(controller) {
-      const next = await reader.read().catch(() => ({ done: true as const, value: undefined }))
+      const next = await reader.read().catch((err: unknown) => {
+        if (!events) controller.error(err)
+        return { done: true as const, value: undefined }
+      })
       if (next.done) {
         done()
         try {
@@ -187,7 +212,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
   /**
    * `path` asked of the device through `link`. The answer ends when the caller goes, when the link
    * stops being online, when the device leaves config.json (a terminal's stream too), and when
-   * `limit` aborts.
+   * `limit` aborts. With one, Bun's own limit is off: 5 minutes without a byte, less than some work takes.
    */
   async function forward(
     device: string,
@@ -202,6 +227,8 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
     const end = (): void => ac.abort()
     req?.signal.addEventListener('abort', end, { once: true })
     limit?.addEventListener('abort', end, { once: true })
+    // Gone before it came this far: nothing is asked any more.
+    if (req?.signal.aborted || limit?.aborted) end()
     const offState = link.onState(s => {
       if (s.state !== 'online') end()
     })
@@ -218,7 +245,11 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
       limit?.removeEventListener('abort', end)
     }
     try {
-      const res = await link.fetch(path, { ...init, signal: ac.signal })
+      const res = await link.fetch(path, {
+        ...init,
+        signal: ac.signal,
+        ...(limit && { timeout: false }),
+      } as RequestInit)
       // The link's own word that it has no door now (a pipe that failed while the stream had not
       // gone quiet yet) names the device, as every other offline answer here does.
       if (res.status === 503) {
@@ -279,14 +310,26 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
         const prev = Array.isArray(sent.threads) ? sent.threads.filter((x): x is string => typeof x === 'string') : []
         sent.threads = [...new Set([...masterThreads, ...prev])]
       }
-      const res = await forward(
-        p.device,
-        r.link,
-        `${nodePath(p)}${nodeQuery(ctx.url.searchParams, ['t'])}`,
-        jsonInit(sent),
-        req,
-      )
-      const answer = await answerOf(res)
+      // The threads and the time move here only once the node has answered.
+      if (app.restarts?.()) return json(503, { ok: false, error: t('launch.err.updating') })
+      if (app.updating?.(p.device))
+        return json(503, { ok: false, error: t('launch.err.deviceUpdating', { device: p.device }) })
+      const hold = `${oldMasterKey} ${randomUUID()}`
+      app.handoffs?.add(hold)
+      let res: Response
+      let answer: unknown
+      try {
+        res = await forward(
+          p.device,
+          r.link,
+          `${nodePath(p)}${nodeQuery(ctx.url.searchParams, ['t'])}`,
+          jsonInit(sent),
+          req,
+        )
+        answer = await answerOf(res)
+      } finally {
+        app.handoffs?.delete(hold)
+      }
       if (res.ok && isRecord(answer) && answer.ok === true && typeof answer.key === 'string') {
         const newMasterKey = nodeKey(p.device, answer.key)
         const moved = app.onNodeHandoff?.(oldMasterKey, newMasterKey, String(answer.name ?? '')) ?? {
@@ -321,9 +364,9 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
       const name = app.find(oldMasterKey)?.name ?? ''
       // The link dropping once the move was asked is not "not reachable": the move may run on there
       // (deliveryUnknown, as the urgent send's, #1126). One down before it was sent still is.
-      const res = await forward(p.device, r.link, nodePath(p), jsonInit(sent), req, undefined, {
-        uncertainOnDrop: true,
-      })
+      // The node ends its move itself, so it is waited for a little longer than it lets one run (#1522).
+      const limit = AbortSignal.timeout(switchRunMs() * 1.05)
+      const res = await forward(p.device, r.link, nodePath(p), jsonInit(sent), req, limit, { uncertainOnDrop: true })
       const answer = await answerOf(res)
       if (res.ok && isRecord(answer) && answer.ok === true && typeof answer.to === 'string') {
         const newMasterKey = nodeKey(p.device, answer.to)
@@ -396,7 +439,9 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
             body: JSON.stringify(await ctx.rawBody()),
           }
     // This board's file token is never sent on: the node has a token of its own.
-    return forward(p.device, r.link, `${nodePath(p)}${nodeQuery(ctx.url.searchParams, ['t'])}`, init, req)
+    const res = await forward(p.device, r.link, `${nodePath(p)}${nodeQuery(ctx.url.searchParams, ['t'])}`, init, req)
+    if (p.area === 'session' && p.rest === '/sleep' && res.ok) cancelForSleep(nodeKey(p.device, p.key))
+    return res
   }
 
   /** The node's outcomes of a bulk request, or, when it gave none, one failure for each target it was sent. */
@@ -421,7 +466,11 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
       if (!isRecord(answer)) code = `HTTP ${res.status}`
       else if (typeof answer.error === 'string') code = answer.error
     }
-    return outcomesOf(path, answer, asked, code, o => rekeyOutcome(device, o, asked))
+    const outcomes = outcomesOf(path, answer, asked, code, o => rekeyOutcome(device, o, asked))
+    if (path === '/api/sleep' && body.explicit === true)
+      for (const o of outcomes[0] ?? [])
+        if (typeof o.key === 'string' && (o.result === 'asleep' || o.result === 'already')) cancelForSleep(o.key)
+    return outcomes
   }
 
   /** `answer`'s outcomes (results, or done and failed for the archive), each made by `rekey`; else a failure for each target. */
@@ -727,6 +776,59 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
   return {
     route,
     deviceState,
+    async agyReceipt(key, digest) {
+      const at = parseNodeKey(key)
+      if (!at || deviceState(at.device) !== 'online') return
+      const link = app.links.link(at.device)
+      if (!link) return
+      const res = await forward(
+        at.device,
+        link,
+        AGY_CONTINUATION_RECEIPT,
+        jsonInit({ session: at.key, digest }),
+        undefined,
+        AbortSignal.timeout(sendMs()),
+      )
+      const answer = await answerOf(res)
+      return res.ok && isRecord(answer) ? answer.found === true : undefined
+    },
+    async codexReceipt(key, { session, digest, at: typedAt, until }) {
+      const at = parseNodeKey(key)
+      const state = at && deviceState(at.device)
+      if (state === 'offline') return undefined
+      const link = at && app.links.link(at.device)
+      if (!at || state !== 'online' || !link) return false
+      const now = Date.now()
+      const res = await forward(
+        at.device,
+        link,
+        CODEX_DELIVERY_RECEIPT,
+        // As long ago, not when: the node's clock may differ from this one's.
+        jsonInit({ session, digest, age: now - typedAt, ...(until !== undefined && { until: now - until }) }),
+        undefined,
+        AbortSignal.timeout(sendMs()),
+      )
+      if (isOffline(res)) return undefined
+      const answer = await answerOf(res)
+      return res.ok && isRecord(answer) && answer.found === true
+    },
+    async codexNow(key, run) {
+      const at = parseNodeKey(key)
+      const link = at && deviceState(at.device) === 'online' && app.links.link(at.device)
+      if (!link || !at.key.startsWith('pane-')) return undefined
+      const res = await forward(
+        at.device,
+        link,
+        CODEX_NOW,
+        jsonInit({ pane: at.key.slice('pane-'.length), run }),
+        undefined,
+        AbortSignal.timeout(sendMs()),
+      )
+      const answer = await answerOf(res)
+      if (!res.ok || !isRecord(answer)) return undefined
+      if (answer.other === true) return false
+      return typeof answer.session === 'string' && isCodexSession(answer.session) ? answer.session : undefined
+    },
     async send(key, text, o): Promise<RemoteSent> {
       const beforeSend = o.continuationBudgetMs !== undefined ? { beforeSend: true as const } : {}
       const at = parseNodeKey(key)
@@ -738,17 +840,28 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
       if (state === 'offline') return { ok: false, offline: true, ...beforeSend, error: 'node-offline' }
       const item = app.find(key)
       if (!item) return { ok: false, gone: true, ...beforeSend, error: 'gone' }
-      if (
-        o.continuationBudgetMs !== undefined &&
-        (!isCodexItem(item) || item.session !== at.key || !isCodexSession(at.key))
-      )
-        return { ok: false, gone: true, error: 'Codex continuation session changed' }
+      const agy = o.continuationAgent === AGY_AGENT
+      const claude = o.continuationAgent === CLAUDE_AGENT
+      const same = agy
+        ? isAgyItem(item) && isAgySession(at.key)
+        : (claude ? item.agent === CLAUDE_AGENT : isCodexItem(item)) && isCodexSession(at.key)
+      if (o.continuationBudgetMs !== undefined && (item.session !== at.key || !same))
+        return {
+          ok: false,
+          gone: true,
+          error: `${agy ? 'Antigravity' : claude ? 'Claude Code' : 'Codex'} continuation session changed`,
+        }
       // As the scheduler holds a session of its own: one that sleeps waits for a noWake entry, one that works for an idle one.
+      // A MokuPilot day that is away there (#1498) gets it once it goes on.
+      if (item.dayAway) return { ok: false, asleep: true, dayAway: true, error: 'asleep' }
       if (o.noWake && item.sleeping) return { ok: false, asleep: true, error: 'asleep' }
       if (o.idle && busyForIdle(item)) return { ok: false, busy: true, error: 'busy' }
       const link = app.links.link(at.device)
       if (!link) return { ok: false, offline: true, ...beforeSend, error: 'node-offline' }
-      const verifyDelivery = o.verifyDelivery === true && isCodexItem(item)
+      // An older board there would type a confirmation without asking whether it still stands (#1647).
+      if (o.asked && isConfirm(o.asked) && link.view().status?.confirms !== true)
+        return { ok: false, closed: true, error: t('svc.undelivered') }
+      const verifyDelivery = o.verifyDelivery === true && isCodexItem(item) && !item.day
       const uncertain = { ok: false, deliveryUnknown: true, error: t('err.codexDeliveryUnknown') } as const
       const limit = AbortSignal.timeout(Math.min(sendMs(), o.continuationBudgetMs ?? Infinity))
       const res = await forward(
@@ -760,9 +873,13 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
           session: item.session ?? null,
           requestId: o.requestId,
           ...(o.draft && { draft: true }),
+          ...(o.holdAtLimit && { holdAtLimit: true }),
+          ...(o.asked && { answerTo: o.asked, ...(isConfirm(o.asked) && { confirm: true }) }),
           ...(verifyDelivery && { verifyDelivery: true, draft: true, idleOnly: o.idle }),
+          ...(verifyDelivery && o.codexRun && { codexRun: o.codexRun }),
           ...(o.continuationBudgetMs !== undefined && {
             continuationBudgetMs: o.continuationBudgetMs,
+            ...((agy || claude) && { continuationAgent: o.continuationAgent }),
             // Older nodes enforce the original deadline. Updated nodes use their own clock.
             continuationDeadline: Date.now() + o.continuationBudgetMs,
           }),
@@ -774,7 +891,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
       if (res.ok && isRecord(answer) && answer.ok === true)
         return !verifyDelivery || answer.codexDeliveryConfirmed === true ? { ok: true } : uncertain
       if (
-        verifyDelivery &&
+        (verifyDelivery || agy) &&
         (limit.aborted || res.status >= 500 || (isRecord(answer) && answer.deliveryUnknown === true))
       )
         return uncertain
@@ -795,6 +912,17 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
         ...(a.busy === true && { busy: true }),
         ...(a.dialog === true && { dialog: true }),
         ...(a.draft === true && { draft: true }),
+        ...(a.limit === true && { limit: true }),
+        ...(a.draft === true && typeof a.draftId === 'string' && { draftId: a.draftId }),
+        // Typed into its input box there, its Enter not confirmed (#1327): not typed again.
+        ...(a.unsent === true && { unsent: true }),
+        // Its wake there ran and failed (#1389). An older node does not say so: any refusal is a wait then.
+        ...(a.wakeFailed === true && { wakeFailed: true }),
+        // Held asleep there for a move to another device (#1529).
+        ...(a.asleep === true && { asleep: true }),
+        ...(a.replaced === true && { replaced: true }),
+        ...(a.closed === true && { closed: true }),
+        ...(o.continuationBudgetMs !== undefined && isHold(a.held) && { held: a.held }),
         // Being moved to the other agent there (#1117): it waits as for a session at work.
         ...(a.code === 'moving' && { busy: true, moving: true }),
       }

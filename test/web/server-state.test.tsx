@@ -29,7 +29,6 @@ import {
   uptimeText,
 } from '../../web/src/models/server-state.ts'
 import { settingPicked, settingsMenu } from '../../web/src/models/settings-menu.ts'
-import { toolbarEntries } from '../../web/src/models/toolbar-menu.ts'
 import { board, payload, renderInBoard } from './support/board.tsx'
 import { type Element, findAll, type Node } from './support/markup.ts'
 
@@ -189,21 +188,6 @@ describe('where it is offered', () => {
     } finally {
       page.store.set({ view: null, error: null, gone: false })
     }
-  })
-
-  test('More lists the chip with its own words; with no chip its entry is never listed', () => {
-    const base = {
-      canMutate: true,
-      schedule: { count: 0, due: false },
-      tasks: null,
-      next: 0,
-      usage: '',
-      presence: null,
-    }
-    const entry = (server?: string) =>
-      toolbarEntries({ ...base, ...(server !== undefined && { server }) }, t).find(e => e.id === 'server-chip')
-    expect(entry('Server: CPU 25% · RAM 34%')).toEqual({ id: 'server-chip', label: 'Server: CPU 25% · RAM 34%' })
-    expect(entry()).toEqual({ id: 'server-chip', label: 'Server' })
   })
 })
 

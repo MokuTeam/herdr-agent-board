@@ -3,11 +3,13 @@ import { closeSync, fstatSync, openSync, readSync } from 'node:fs'
 import { readCard } from '../adapters/cards.ts'
 import type { BoardDb, Tx } from '../adapters/db.ts'
 import { addEntry, listEntries, removeEntry } from '../adapters/schedule-store.ts'
-import { appendEntry, getThread, pairedContinuationThreads } from '../adapters/work-thread-store.ts'
-import { CONTINUATION_HEADER, codexUserEcho, isCodexSession } from '../core/codex.ts'
+import { appendEntry, entriesOf, getThread, pairedContinuationThreads } from '../adapters/work-thread-store.ts'
+import { AGY_AGENT, isAgySession } from '../core/agy.ts'
+import { CODEX_AGENT, CONTINUATION_HEADER, codexUserEcho, isCodexSession } from '../core/codex.ts'
+import { CLAUDE_AGENT } from '../core/launch/agents.ts'
 import { parseNodeKey } from '../core/node-key.ts'
 import type { ScheduleEntry } from '../core/schedule-rules.ts'
-import { isSession, type ThreadEntry, type ThreadHead } from '../core/work-threads.ts'
+import { EVENT_FROM, isSession, type ThreadEntry, type ThreadHead } from '../core/work-threads.ts'
 import type { Deps } from './deps.ts'
 import { withThreadsDb } from './work-threads.ts'
 
@@ -20,7 +22,10 @@ export const CONTINUATION_TIMEOUT_MS = 30_000
 const MAX_RECEIPT_BYTES = 2 << 20
 
 type Phase = 'pending' | 'queued' | 'dispatching' | 'started' | 'missed' | 'cancelled'
+export type ContinuationAgent = typeof CODEX_AGENT | typeof AGY_AGENT | typeof CLAUDE_AGENT
 type Run = {
+  agent: ContinuationAgent
+  input_claimed: number
   thread: string
   rev: number
   sid: string
@@ -54,25 +59,54 @@ export type ContinuationTurn = Ref
 
 export function continuationForPrompt(db: BoardDb, sid: string, prompt: string): ContinuationTurn | undefined {
   if (!prompt.startsWith(CONTINUATION_HEADER) || db.newer) return
-  const row = db.db
-    .query('SELECT thread, rev FROM thread_continuations WHERE device IS NULL AND sid = ? AND prompt = ?')
-    .get(sid, prompt) as ContinuationTurn | null
-  return row ?? undefined
+  const run = db.db
+    .query('SELECT * FROM thread_continuations WHERE device IS NULL AND sid = ? AND prompt = ?')
+    .get(sid, prompt) as Run | null
+  if (!run) return
+  // Claude Code has no transcript receipt to recover from: its UserPromptSubmit is the receipt.
+  if (
+    run.agent === CLAUDE_AGENT &&
+    run.phase === 'dispatching' &&
+    Date.now() - (run.reserved_at ?? run.created_at) < CONTINUATION_TIMEOUT_MS
+  )
+    phase(db, run, 'started')
+  return { thread: run.thread, rev: run.rev }
 }
 
 /** A paired node reports the exact native prompt occurrence via its authenticated start uplink. */
 export function pairedContinuationStart(db: BoardDb, key: string, marker: string): ContinuationTurn | undefined {
   const { sid, device } = identity(key)
-  if (!device || !marker.startsWith('codex:') || db.newer) return
+  const agent = marker.startsWith('agy:')
+    ? AGY_AGENT
+    : marker.startsWith('codex:')
+      ? CODEX_AGENT
+      : marker.startsWith('claude:')
+        ? CLAUDE_AGENT
+        : null
+  if (!device || !agent || db.newer) return
   const runs = db.db
-    .query('SELECT * FROM thread_continuations WHERE device = ? AND sid = ? AND prompt IS NOT NULL')
-    .all(device, sid) as Run[]
-  const run = runs.find(r => r.prompt && `codex:${createHash('sha256').update(r.prompt).digest('hex')}` === marker)
-  if (!run) return
+    .query('SELECT * FROM thread_continuations WHERE device = ? AND sid = ? AND agent = ? AND prompt IS NOT NULL')
+    .all(device, sid, agent) as Run[]
+  const [, digest] = marker.split(':')
+  const run = runs.find(r => r.prompt && createHash('sha256').update(r.prompt).digest('hex') === digest)
+  if (!run || (agent === AGY_AGENT && (!run.input_claimed || run.reserved_at === null))) return
   if (run.phase === 'dispatching' && Date.now() - (run.reserved_at ?? run.created_at) < CONTINUATION_TIMEOUT_MS)
     phase(db, run, 'started')
   // An exact late receipt still belongs to this run. Its Stop must not create a fresh chain.
   return { thread: run.thread, rev: run.rev }
+}
+
+/** A new agy turn without a hook receipt may still be the claimed input. Bind its Stop to that
+ * reservation without counting it as started. Recovery alone can prove delivery in this case. */
+export function claimedAgyTurn(db: BoardDb, key: string): ContinuationTurn | undefined {
+  const { sid, device } = identity(key)
+  if (!device || db.newer) return
+  const rows = db.db
+    .query(
+      "SELECT thread, rev FROM thread_continuations WHERE device = ? AND sid = ? AND agent = 'agy' AND phase = 'dispatching' AND input_claimed = 1 LIMIT 2",
+    )
+    .all(device, sid) as ContinuationTurn[]
+  return rows.length === 1 ? rows[0] : undefined
 }
 
 export function continuationPrompt(entry: ScheduleEntry): string {
@@ -84,11 +118,30 @@ export function continuationPrompt(entry: ScheduleEntry): string {
 export const isContinuationForTurn = (entry: ScheduleEntry, turn?: ContinuationTurn): boolean =>
   !!turn && sameRun(entry, turn)
 
-function allowed(head: ThreadHead | null, sid: string): head is ThreadHead {
+/**
+ * A pending thread line that holds only an assignee's news (#1314): the hand-over, what the creator and
+ * the owner write. Not something the session waits for, as an answer or a sub-thread's done is.
+ */
+export const isThreadNews = (entry: ScheduleEntry): boolean => entry.by === 'threads' && entry.threadsOnlyNews === true
+
+/**
+ * A pending entry the session is not waiting on: news as above, and the board's own request to put
+ * it to sleep, which `board sleep --self` queues before the turn's Stop runs. One somebody else asked
+ * for holds a continuation, which stays (#1397, services/actions.ts continuationHeld).
+ */
+export const isNoWait = (entry: ScheduleEntry): boolean => isThreadNews(entry) || entry.kind === 'sleep'
+
+/** What a thread's --continue holds for each agent: Codex's is the plain one. */
+const optInOf = (agent: ContinuationAgent) => (agent === CODEX_AGENT ? true : agent)
+
+export const continuationAgentOf = (head: ThreadHead): ContinuationAgent =>
+  head.continueLocal === AGY_AGENT ? AGY_AGENT : head.continueLocal === CLAUDE_AGENT ? CLAUDE_AGENT : CODEX_AGENT
+
+function allowed(head: ThreadHead | null, sid: string, agent: ContinuationAgent): head is ThreadHead {
   return (
     !!head &&
     head.scope === 'local' &&
-    head.continueLocal === true &&
+    head.continueLocal === optInOf(agent) &&
     head.status === 'doing' &&
     (head.createdBy.kind === 'owner' ||
       (head.createdBy.kind === 'session' && (!!parseNodeKey(sid) || !parseNodeKey(head.createdBy.key)))) &&
@@ -100,10 +153,13 @@ function allowed(head: ThreadHead | null, sid: string): head is ThreadHead {
 }
 
 /** A fresh native input disarms older unsent checkpoints, without locking the usual prompt path. */
-export function supersedeContinuations(db: BoardDb, sid: string, at: number): void {
+export function supersedeContinuations(db: BoardDb, sid: string, at: number, agy = false): void {
   if (db.newer) return
   const target = identity(sid)
-  const pending = "sid = ? AND device IS ? AND created_at <= ? AND phase IN ('pending', 'queued')"
+  const phases = agy
+    ? "agent = 'agy' AND (phase IN ('pending', 'queued') OR (phase = 'dispatching' AND input_claimed = 0))"
+    : "phase IN ('pending', 'queued')"
+  const pending = `sid = ? AND device IS ? AND created_at <= ? AND ${phases}`
   const args = [target.sid, target.device, at] as const
   if (!db.db.query(`SELECT 1 FROM thread_continuations WHERE ${pending} LIMIT 1`).get(...args)) return
   db.write('thread-continuation', tx => {
@@ -111,7 +167,18 @@ export function supersedeContinuations(db: BoardDb, sid: string, at: number): vo
   })
 }
 
-function nextDepth(db: Pick<BoardDb, 'db'>, thread: string, rev: number, sid: string, from?: ContinuationTurn): number {
+/** Somebody else wrote in the thread after the checkpoint `rev`: the creator, the owner, not the board itself. */
+const othersWrote = (db: Pick<BoardDb, 'db'>, thread: string, rev: number, sid: string): boolean =>
+  entriesOf(db, thread, { since: rev }).some(e => e.type !== 'system' && !isSession(e.author, sid))
+
+function nextDepth(
+  db: Pick<BoardDb, 'db'>,
+  thread: string,
+  rev: number,
+  sid: string,
+  agent: ContinuationAgent,
+  from?: ContinuationTurn,
+): number {
   const run = db.db.query('SELECT * FROM thread_continuations WHERE thread = ?').get(thread) as Run | null
   if (
     from &&
@@ -122,11 +189,17 @@ function nextDepth(db: Pick<BoardDb, 'db'>, thread: string, rev: number, sid: st
       (run.phase !== 'started' && (run.device !== null || run.phase !== 'dispatching')))
   )
     return 0
-  if (
-    run &&
-    (rev <= run.rev || run.notice !== null || (!from && !['started', 'missed', 'cancelled'].includes(run.phase)))
-  )
-    return 0
+  // Claude Code starts turns by itself (a background task reporting back): the checkpoint of one takes the
+  // place of a continuation not typed yet (#1397).
+  const own = agent === CLAUDE_AGENT && run?.agent === agent && keyOf(run) === sid
+  const over = own ? run.phase !== 'dispatching' : ['started', 'missed', 'cancelled'].includes(run?.phase ?? '')
+  if (run && (rev <= run.rev || run.notice !== null || (!from && !over))) return 0
+  // Such turns would count the chain from 1 again. Its count goes on until someone else writes in the thread. One
+  // that was never typed (no `prompt`) does not count, but one past the limit, which was said then.
+  if (own) {
+    if (othersWrote(db, thread, run.rev, sid)) return 1
+    return run.prompt === null && run.depth <= MAX_CHAIN ? run.depth : run.depth + 1
+  }
   return from && run ? run.depth + 1 : 1
 }
 
@@ -137,37 +210,47 @@ export function reserveContinuation(
   written: ThreadEntry,
   sid: string,
   from?: ContinuationTurn,
+  agent: ContinuationAgent = CODEX_AGENT,
 ): boolean {
   const checkpoint = written.set?.state
   const target = identity(sid)
   if (
     db.newer ||
-    !isCodexSession(target.sid) ||
-    !allowed(head, sid) ||
+    !(agent === AGY_AGENT ? target.device && isAgySession(target.sid) : isCodexSession(target.sid)) ||
+    !allowed(head, sid, agent) ||
     !checkpoint ||
     !isSession(written.author, sid) ||
-    !nextDepth(db, head.id, written.n, sid, from)
+    !nextDepth(db, head.id, written.n, sid, agent, from)
   )
     return false
   return db.write('thread-continuation', tx => {
     const live = getThread(db, head.id)
-    if (!allowed(live, sid) || live.state?.text !== checkpoint) return false
+    if (!allowed(live, sid, agent) || live.state?.text !== checkpoint) return false
     const newerState = tx.db
       .query(
         "SELECT 1 FROM thread_entries WHERE thread = ? AND n > ? AND json_type(fields, '$.state') IS NOT NULL LIMIT 1",
       )
       .get(head.id, written.n)
     if (newerState) return false
-    const depth = nextDepth(tx, head.id, written.n, sid, from)
+    const depth = nextDepth(tx, head.id, written.n, sid, agent, from)
     if (!depth) return false
     const capped = depth > MAX_CHAIN
+    // Its own turns go on past the limit: said once, not at every checkpoint until somebody writes (#1397).
+    const said = depth > MAX_CHAIN + 1
     const now = Date.now()
+    // A session has one not typed yet, its newest checkpoint's (#1397): Claude Code's own turns can save another thread's.
+    if (agent === CLAUDE_AGENT && !capped)
+      tx.db
+        .query(
+          "UPDATE thread_continuations SET phase = 'cancelled' WHERE sid = ? AND device IS ? AND thread <> ? AND phase IN ('pending', 'queued')",
+        )
+        .run(target.sid, target.device, head.id)
     tx.db
       .query(`
-      INSERT INTO thread_continuations (thread, rev, sid, device, checkpoint, created_at, depth, phase)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO thread_continuations (thread, rev, sid, device, checkpoint, created_at, depth, phase, agent)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(thread) DO UPDATE SET rev = excluded.rev, sid = excluded.sid, device = excluded.device, checkpoint = excluded.checkpoint,
-        created_at = excluded.created_at, depth = excluded.depth, phase = excluded.phase, prompt = NULL, reserved_at = NULL
+        created_at = excluded.created_at, depth = excluded.depth, phase = excluded.phase, agent = excluded.agent, prompt = NULL, reserved_at = NULL, input_claimed = 0
     `)
       .run(
         head.id,
@@ -176,10 +259,11 @@ export function reserveContinuation(
         target.device,
         checkpoint,
         now,
-        Math.min(depth, MAX_CHAIN),
+        Math.min(depth, MAX_CHAIN + 1),
         capped ? 'cancelled' : 'pending',
+        agent,
       )
-    if (capped)
+    if (capped && !said)
       recordNotice(
         tx,
         live,
@@ -192,28 +276,87 @@ export function reserveContinuation(
   })
 }
 
+/**
+ * Whether a pending entry of its session leaves a Claude Code continuation as it is (#1397): the board's own line on
+ * another thread, which starts a turn nobody typed, or another thread's continuation that is over or of an older
+ * checkpoint.
+ */
+function leavesClaude(db: BoardDb, run: Run, entry: ScheduleEntry): boolean {
+  if (run.agent !== CLAUDE_AGENT) return false
+  const ref = refOf(entry)
+  if (!ref) return entry.from?.key === EVENT_FROM.key
+  const other = db.db
+    .query('SELECT phase, created_at FROM thread_continuations WHERE thread = ? AND rev = ?')
+    .get(ref.thread, ref.rev) as Pick<Run, 'phase' | 'created_at'> | null
+  if (other?.phase === 'dispatching') return false
+  return !other || !['pending', 'queued'].includes(other.phase) || other.created_at < run.created_at
+}
+
 function current(db: BoardDb, run: Run, entries: ScheduleEntry[]): ThreadHead | null {
   const head = getThread(db, run.thread)
   const key = keyOf(run)
   const card = run.device ? null : readCard(key)
   if (
-    !allowed(head, key) ||
+    !allowed(head, key, run.agent) ||
     head.state?.text !== run.checkpoint ||
     card?.wait ||
     card?.ask ||
-    entries.some(e => e.key === key && !(refOf(e)?.thread === run.thread && Number(e.stateRev) <= run.rev))
+    entries.some(
+      e =>
+        e.key === key &&
+        !isNoWait(e) &&
+        !leavesClaude(db, run, e) &&
+        !(refOf(e)?.thread === run.thread && Number(e.stateRev) <= run.rev),
+    )
   )
     return null
+  // The line that tells a Claude Code session of it starts a turn nobody typed, so the word itself disarms (#1397).
+  if (run.agent === CLAUDE_AGENT && othersWrote(db, run.thread, run.rev, key)) return null
   const later = db.db
     .query(`
     SELECT 1 FROM thread_entries WHERE thread = ? AND n > ? AND (
       json_type(fields, '$.state') IS NOT NULL OR json_type(fields, '$.assignee') IS NOT NULL
-      OR json_extract(fields, '$.continueLocal') = 0
+      OR json_extract(fields, '$.continueLocal') IN (0, 'agy')
       OR json_extract(fields, '$.status') IN ('waiting', 'owner', 'done', 'dropped')
     ) LIMIT 1
   `)
     .get(run.thread, run.rev)
   return later ? null : head
+}
+
+/** The paired node claims the input after wake and the screen guard, while consent is still live. */
+export function claimAgyInput(key: string, digest: string): boolean {
+  const { sid, device } = identity(key)
+  if (!device) return false
+  return (
+    withThreadsDb(false, db => {
+      if (!db || db.newer) return false
+      return db.db
+        .transaction(() => {
+          const runs = db.db
+            .query(
+              "SELECT * FROM thread_continuations WHERE device = ? AND sid = ? AND agent = 'agy' AND phase = 'dispatching' AND input_claimed = 0",
+            )
+            .all(device, sid) as Run[]
+          const run = runs.find(r => r.prompt && createHash('sha256').update(r.prompt).digest('hex') === digest)
+          if (
+            !run ||
+            run.reserved_at === null ||
+            Date.now() >= run.reserved_at + CONTINUATION_TIMEOUT_MS ||
+            !current(db, run, listEntries())
+          )
+            return false
+          return (
+            db.db
+              .query(
+                'UPDATE thread_continuations SET input_claimed = 1 WHERE thread = ? AND rev = ? AND input_claimed = 0',
+              )
+              .run(run.thread, run.rev).changes === 1
+          )
+        })
+        .immediate()
+    }) ?? false
+  )
 }
 
 function phase(db: Pick<BoardDb, 'db'>, run: Run, to: Phase, prompt: string | null = run.prompt) {
@@ -276,23 +419,25 @@ export function recoverContinuations(
   deps: Deps,
   entries: ScheduleEntry[],
   now: number,
-  pairedIdentityChanged?: (key: string) => boolean,
+  pairedIdentityChanged?: (key: string, agent: ContinuationAgent) => boolean,
+  agyReceipt?: (key: string, digest: string) => Promise<boolean | undefined>,
 ): void {
   withThreadsDb(false, db => {
     if (!db || db.newer) return
     if (pairedIdentityChanged) {
       for (const head of pairedContinuationThreads(db)) {
         const key = head.assignee?.kind === 'session' ? head.assignee.key : ''
-        if (!parseNodeKey(key) || !pairedIdentityChanged(key)) continue
+        const agent = continuationAgentOf(head)
+        if (!parseNodeKey(key) || !pairedIdentityChanged(key, agent)) continue
         db.write('thread-continuation', tx => {
           const live = getThread(db, head.id)
-          if (!live?.continueLocal || !isSession(live.assignee, key)) return
+          if (live?.continueLocal !== head.continueLocal || !isSession(live?.assignee, key)) return
           appendEntry(tx, head.id, {
             at: now,
             author: OWNER_PARTY,
             type: 'system',
             private: true,
-            text: 'Continuation disabled because the paired Codex identity changed.',
+            text: `Continuation disabled because the paired ${agent === AGY_AGENT ? 'Antigravity' : agent === CLAUDE_AGENT ? 'Claude Code' : 'Codex'} identity changed.`,
             set: { continueLocal: false },
           })
         })
@@ -338,7 +483,11 @@ export function recoverContinuations(
           .immediate()
       } else if (run.phase === 'dispatching') {
         if (!run.device && nativeStart(deps, run)) phase(db, run, 'started')
-        else if (now - (run.reserved_at ?? run.created_at) >= CONTINUATION_TIMEOUT_MS) missed(db, run, now)
+        else if (now - (run.reserved_at ?? run.created_at) >= CONTINUATION_TIMEOUT_MS) {
+          if (run.agent === AGY_AGENT && run.input_claimed && agyReceipt && run.prompt && run.reserved_at !== null)
+            reconcileAgy(run, agyReceipt, now)
+          else missed(db, run, now)
+        }
       } else if (run.notice) {
         queueMissedNotice(db, run, entries, now)
       } else if (!entries.some(e => sameRun(e, run))) {
@@ -346,6 +495,28 @@ export function recoverContinuations(
       }
     }
   })
+}
+
+const reconciling = new Set<string>()
+
+function reconcileAgy(run: Run, lookup: NonNullable<Parameters<typeof recoverContinuations>[4]>, now: number): void {
+  if (!run.prompt || run.reserved_at === null || reconciling.has(run.thread)) return
+  reconciling.add(run.thread)
+  const digest = createHash('sha256').update(run.prompt).digest('hex')
+  // The persisted prompt includes a unique delivery UUID. Its exact digest identifies this
+  // occurrence without comparing the master's reservation time to the node's SQLite clock.
+  void lookup(keyOf(run), digest)
+    .catch(() => undefined)
+    .then(found => {
+      if (found === undefined && now - (run.reserved_at ?? now) < 2 * CONTINUATION_TIMEOUT_MS) return
+      withThreadsDb(false, db => {
+        if (!db || db.newer) return
+        if (found) phase(db, run, 'started')
+        else missed(db, run, now)
+      })
+    })
+    .finally(() => reconciling.delete(run.thread))
+    .catch(() => {}) // A later scheduler tick can reconcile if the Board DB could not be opened.
 }
 
 function missed(db: BoardDb, run: Run, now: number): void {
@@ -447,12 +618,47 @@ export function continuationReady(entry: ScheduleEntry, entries: ScheduleEntry[]
   )
 }
 
+export const continuationAgent = (entry: ScheduleEntry): ContinuationAgent | undefined =>
+  withRun(entry, (_db, run) => run.agent)
+
 export function settleContinuation(entry: ScheduleEntry, result: 'retry' | 'cancelled' | 'missed'): void {
   withRun(entry, (db, run) => {
     if (result === 'cancelled' && run.phase === 'queued') phase(db, run, 'cancelled')
     if (result === 'missed' && run.phase === 'queued') missed(db, run, Date.now())
     if (run.phase === 'dispatching' && result === 'retry') phase(db, run, 'queued', null)
   })
+}
+
+/**
+ * A Claude Code continuation nobody has typed (#1397): held, disarmed, or behind a later checkpoint's, its entry
+ * there until the scheduler looks again. The turn a background task starts meanwhile does not wait for it.
+ */
+export function isUnsent(entry: ScheduleEntry): boolean {
+  const ref = refOf(entry)
+  if (!ref) return false
+  return (
+    withThreadsDb(false, db => {
+      if (!db || db.newer) return false
+      const run = db.db.query('SELECT * FROM thread_continuations WHERE thread = ?').get(ref.thread) as Run | null
+      return (
+        run?.agent === CLAUDE_AGENT &&
+        keyOf(run) === entry.key &&
+        (run.rev !== ref.rev || ['pending', 'queued', 'cancelled'].includes(run.phase))
+      )
+    }) ?? false
+  )
+}
+
+/**
+ * This board put a node's session to sleep because somebody asked (#1397): what was ready for it does not wake it. A
+ * node of a version before says nothing of that when it is asked to type. The sleep stands whatever comes of this.
+ */
+export function cancelForSleep(key: string): void {
+  try {
+    withThreadsDb(false, db => {
+      if (db) supersedeContinuations(db, key, Date.now())
+    })
+  } catch {}
 }
 
 /** Dispatching entries belong to receipt recovery and must never re-enter the send path. */

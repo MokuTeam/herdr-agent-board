@@ -206,6 +206,29 @@ export function offlineAnswer(reply: { error?: unknown; device?: unknown }, t: T
   return id ? t('node.offline', { name: titles.get(id) || id }) : t('node.offlineAny')
 }
 
+/** The refusals on the way to another computer's session (#1573): the relay's (core/master-relay.ts), the node proxy's. */
+const FAR_REFUSED: Readonly<Record<string, string>> = {
+  'master-relay-timeout': 'term.err.noAnswer',
+  'master-relay-unknown': 'node.card.unsure',
+  'master-relay-owner': 'term.err.masterOff',
+  'master-relay-remote': 'node.card.hereOnly',
+  'node-api': 'term.err.nodeApi',
+}
+
+/** The words for a request about another computer's session that did not get there; null for any other answer. */
+export function farAnswer(
+  reply: { error?: unknown; device?: unknown; message?: unknown },
+  status: number,
+  t: Translator,
+): string | null {
+  const code = typeof reply.error === 'string' ? reply.error : ''
+  // An old master answers 404; 400 is the path itself, which no update changes.
+  if (code === 'master-relay-path' && status === 404) return t('node.card.masterOld')
+  if (Object.hasOwn(FAR_REFUSED, code)) return t(FAR_REFUSED[code] ?? '')
+  if (code.startsWith('master-relay-') && typeof reply.message === 'string' && reply.message) return reply.message
+  return offlineAnswer(reply, t)
+}
+
 // ---------------------------------------------------------------- Settings, Devices (#510)
 
 /** What the panel shows beside the devices, from `GET /api/nodes` (core/nodes.ts NodesPanelSettings). */
@@ -238,6 +261,10 @@ export function refusedText(status: number, error: unknown, t: Translator): stri
   // The list the panel showed is not the board's any more (a device added or left out meanwhile).
   return t('node.dev.refusedStale')
 }
+
+/** Why an asked update did not go now but will by itself (#1024): a call or a move holds it; null for any other answer. */
+export const updateHeldText = (error: unknown, t: Translator): string | null =>
+  error === 'busy-call' || error === 'busy-move' ? t(`node.dev.updateHeld.${error}`) : null
 
 /** The thresholds the panel edits, in the order its fields show. */
 export const THRESHOLDS = ['maxSessions', 'minFreeMemMb', 'maxLoad'] as const
@@ -297,7 +324,7 @@ export interface DeviceRow {
 
 /** A node's version against this board's (#590): what its row says, and whether it offers Update. */
 export interface UpdateLine {
-  state: 'behind' | 'updating' | 'restarting' | 'failed'
+  state: 'behind' | 'waits' | 'updating' | 'restarting' | 'failed'
   text: string
   offer: boolean
 }
@@ -338,6 +365,7 @@ const UPDATE_CODES: ReadonlySet<string> = new Set([
   'token',
   'update',
   'loads',
+  'page',
   'node',
   'git',
   'git-dirty',
@@ -354,7 +382,7 @@ const UPDATE_CODES: ReadonlySet<string> = new Set([
  * version with nothing under way. Update is offered only while the device is online.
  */
 export function updateLine(
-  d: Pick<BoardDevice, 'kind' | 'sameCommit' | 'update' | 'link' | 'status' | 'revoked'>,
+  d: Pick<BoardDevice, 'kind' | 'sameCommit' | 'update' | 'updateWaits' | 'link' | 'status' | 'revoked'>,
   t: Translator,
 ): UpdateLine | null {
   if (d.kind === null || d.revoked) return null
@@ -362,6 +390,18 @@ export function updateLine(
   const u = d.update
   if (u?.state === 'updating') return { state: 'updating', text: t('node.dev.updating'), offer: false }
   if (u?.state === 'restarting') return { state: 'restarting', text: t('node.dev.restarting'), offer: false }
+  // It goes by itself once these end (#1454); Update sends it now.
+  const w = d.updateWaits
+  if (w) {
+    const what = [
+      ...(w.turns ? [t('node.dev.waitsTurns', { n: w.turns, names: w.names.join(', ') })] : []),
+      ...(w.starts ? [t('node.dev.waitsStarts', { n: w.starts })] : []),
+      ...(w.call ? [t('node.dev.waitsCall')] : []),
+      ...(w.move ? [t('node.dev.waitsMove')] : []),
+    ].join(', ')
+    // None of these: a kind of a newer master's.
+    return { state: 'waits', text: t('node.dev.waits', { what: what || t('node.dev.waitsOther') }), offer: online }
+  }
   if (u?.state === 'failed') {
     const error = u.error ?? ''
     const why = UPDATE_CODES.has(error) ? t(`node.dev.upd.${error}`) : t('node.dev.upd.other', { error })
@@ -408,7 +448,7 @@ function heldForDevice(
 ): DeviceRow['held'] {
   if (d.kind === null) return null
   const matched = (schedules ?? []).filter(
-    e => !e.device && e.why === NODE_OFFLINE_WHY && parseNodeKey(e.key)?.device === d.id,
+    e => e.device !== d.id && e.why === NODE_OFFLINE_WHY && parseNodeKey(e.key)?.device === d.id,
   )
   const count = Math.max(d.held ?? 0, matched.length)
   if (count <= 0) return null

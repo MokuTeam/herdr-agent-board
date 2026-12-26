@@ -604,6 +604,34 @@ test('repeat call-start by --call-id fills optional fork/title in-place while qu
   assert.match(conflict.stderr, /conflict/i)
 })
 
+test('a call-start that went on with a MokuPilot day (#1537) is filled in where it waits now, by either conversation', async () => {
+  const box = await sandbox()
+  writeConfig(box)
+  const at = recentTbilisiStart(8).iso
+  const start = async (session: string, more: string[] = []): Promise<Record<string, unknown>> => {
+    const r = await cli(box, ['call-start', '--session', session, '--start', at, '--call-id', 'day-1', ...more])
+    assert.equal(r.code, 0, r.stderr)
+    return JSON.parse(r.stdout)
+  }
+  const first = await start(SID)
+  // As the scheduler leaves them once the day went on: the entry for the new conversation, its receipt saying so.
+  const next = 'bbbbbbbb-cccc-dddd-eeee-ffffffffffff'
+  const journal = join(stateDir(box), 'call-receipts.json')
+  const saved = JSON.parse(readFileSync(journal, 'utf8')) as { records: Record<string, Record<string, unknown>> }
+  for (const r of Object.values(saved.records)) r.went = [next]
+  writeFileSync(journal, JSON.stringify(saved))
+  writeFileSync(join(schedDir(box), `${first.entryId}.json`), JSON.stringify({ ...entriesOf(box)[0], key: next }))
+
+  const same = { session: SID, entryId: first.entryId, state: 'queued', reused: true, updated: true, followedTo: next }
+  assert.deepEqual(await start(next, ['--title', 'Weekly']), { callId: 'day-1', ...same })
+  assert.deepEqual(await start(SID, ['--fork', FORK_SID]), { callId: 'day-1', ...same })
+  const [entry, ...others] = entriesOf(box)
+  assert.deepEqual(others, [])
+  assert.equal(entry?.key, next)
+  assert.match(String(entry?.text), /Weekly/)
+  assert.match(String(entry?.text), new RegExp(FORK_SID))
+})
+
 test('concurrent calls clear per --call-id via call-report and call-end (with and without --session)', async () => {
   const box = await sandbox()
   writeConfig(box)

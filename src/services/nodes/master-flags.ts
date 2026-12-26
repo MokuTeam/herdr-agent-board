@@ -7,18 +7,21 @@ import { journalConfig } from '../../core/journal.ts'
 import type { MasterFlagKey, MasterFlagsWire } from '../../core/master-flags.ts'
 import { type Presence, presenceConfig } from '../../core/presence.ts'
 import { remoteConfig } from '../../core/remote.ts'
+import { subLanesOn } from '../../core/sub-lanes.ts'
 import { teamConfig } from '../../core/team.ts'
 import { timeConfig } from '../../core/time.ts'
 import { todosConfig } from '../../core/todos.ts'
 import { tunnelConfig } from '../../core/tunnel.ts'
 import type { Config } from '../../core/types.ts'
 import { watchesConfig } from '../../core/watches.ts'
+import { ownerZone } from '../../core/when.ts'
 import { threadsConfig } from '../../core/work-threads.ts'
 import { workdeskConfig } from '../../core/workdesk.ts'
 
 /**
- * The master's flags: names and switches only, never a section's own values (hubs, keys, sources);
- * with presence on, the user's state as `presence` (the board's view of it) has it.
+ * The master's flags: names and switches only, never a section's own values (hubs, keys, sources)
+ * but `time.zone` (#1570); with presence on, the user's state as `presence` (the board's view of it)
+ * has it.
  */
 export function masterFlagsFor(
   cfg: Config,
@@ -31,6 +34,7 @@ export function masterFlagsFor(
   const todos = todosConfig(raw.todos)
   const decisions = decisionsConfig(raw.decisions)
   const presenceOn = presenceConfig(raw.presence)
+  const zone = ownerZone(raw.time)
   const on: Record<MasterFlagKey, boolean> = {
     threads: threads !== null,
     time: timeConfig(raw.time) !== null,
@@ -44,6 +48,7 @@ export function masterFlagsFor(
     workdesk: workdeskConfig(raw.workdesk) !== null,
     remote: remoteConfig(raw.remote).on,
     tunnel: tunnelConfig(raw.tunnel).on,
+    subLanes: subLanesOn(cfg),
   }
   return {
     master,
@@ -64,5 +69,7 @@ export function masterFlagsFor(
         presence: { state: presence.state, since: presence.since, by: presence.by, mode: presenceOn.mode },
       }),
     ...(pageOpen && { pageOpen: true as const }),
+    closedRule: true as const,
+    ...(zone && { zone }),
   }
 }

@@ -29,6 +29,14 @@ The settings are variables at the top of the script (profiles, ports, versions).
 file it is about to change into `~agent-board/browser/backups/<time>/` and restarts the browser
 units; it never restarts `herdr`, because that ends the node's running sessions.
 
+Chrome may keep the old service worker of an extension whose files were replaced in place, over its own
+restart too (#894). So once the units are up, the script asks each profile through the mokutab bridge which
+build it runs (`chrome_reload_extension` with `check_only`), reloads the extension where it is not the one in
+`~/browser/extensions/mokutab`, and asks again. A profile that still does not run it is named with what to do,
+and the script ends with status 1; everything else is installed by then. The same check alone, as the node user:
+`node ~/browser/bin/mokutab-reload.mjs 12306 ~/browser/extensions/mokutab work personal` (the bridge port, the
+folder, the profiles).
+
 What needs root, and why: `apt-get` (xvfb, x11vnc, novnc, websockify, unzip, and Chrome's libraries
 when `ldd` finds some missing), `loginctl enable-linger`, the sudoers drop-in, and an AppArmor profile
 that lets Chrome's sandbox use user namespaces (Ubuntu 23.10 and later forbid them by default).

@@ -17,6 +17,7 @@ import { isCodexItem, isCodexSession } from '../../core/codex.ts'
 import { t } from '../../core/lang.ts'
 import { forkName, sessionWorkspace } from '../../core/launch/names.ts'
 import { callable } from '../../core/mokupilot.ts'
+import { subLanesOn } from '../../core/sub-lanes.ts'
 import type { Config, Item, LaunchView } from '../../core/types.ts'
 import type { Deps } from '../deps.ts'
 import { herdrCannotResume, launcherFor } from './launcher.ts'
@@ -108,7 +109,17 @@ export async function forkSession(deps: Deps, app: ForkApp, item: Item, body: un
   const name = String(b.name ?? '').trim() || forkName(item.name, t('fork.mark'))
   const message = typeof b.message === 'string' ? b.message : ''
   const started = await app.launches.start(
-    { name, cwd, category: item.category, workspace, message, parent: item.key },
+    // Its sub-lane goes with its lane (#1251), '' for the lane itself so its folder does not pick
+    // another (request.ts checkRequest); only while sub-lanes are on.
+    {
+      name,
+      cwd,
+      category: item.category,
+      ...(subLanesOn(cfg) && { subLane: item.subLane ?? '' }),
+      workspace,
+      message,
+      parent: item.key,
+    },
     items,
     { fork: item.session, ...(codex && { codexFork: true }), ...(agy && { agyFork: true }) },
   )

@@ -7,7 +7,12 @@ import { describe, expect, onTestFinished, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { configFile, editFeatures, editThreads, editTodos } from '../../src/adapters/config-file.ts'
-import { masterFlagsFile, nodeMasterFlags, readMasterFlags } from '../../src/adapters/master-flags-store.ts'
+import {
+  masterFlagsFile,
+  nodeMasterFlags,
+  readMasterFlags,
+  threadsOnHere,
+} from '../../src/adapters/master-flags-store.ts'
 import { readPresence } from '../../src/adapters/presence-store.ts'
 import { useLanguage } from '../../src/core/lang.ts'
 import type { MasterFlagsWire } from '../../src/core/master-flags.ts'
@@ -42,6 +47,7 @@ describe("the master's flags", () => {
       threads: { agents: false, cases: true, verify: false, share: true },
       todos: { agents: true, autoClose: true },
       decisions: { defaults: false },
+      closedRule: true,
     })
     expect(JSON.stringify(f)).not.toMatch(/hub|secret|anna|example/)
   })
@@ -57,8 +63,17 @@ describe("the master's flags", () => {
     expect(masterFlagsFor({} as Config, 'laptop', view).presence).toBeUndefined()
   })
 
+  test("the zone its config.json names (#1570), this computer's own too; none, or no zone at all: nothing", () => {
+    const zoneOf = (time: unknown) => masterFlagsFor({ time } as unknown as Config, 'laptop').zone
+    const here = Intl.DateTimeFormat().resolvedOptions().timeZone
+    expect(zoneOf({ zone: 'Asia/Tokyo' })).toBe('Asia/Tokyo')
+    expect(zoneOf({ zone: here })).toBe(here)
+    expect(zoneOf({ on: false, zone: 'Asia/Tokyo' })).toBe('Asia/Tokyo')
+    for (const time of [undefined, true, {}, { zone: 'Mars/Olympus' }]) expect(zoneOf(time)).toBeUndefined()
+  })
+
   test('a master with none of them on sends an empty list', () => {
-    expect(masterFlagsFor({} as Config, 'laptop')).toEqual({ master: 'laptop', on: [] })
+    expect(masterFlagsFor({} as Config, 'laptop')).toEqual({ master: 'laptop', on: [], closedRule: true })
   })
 })
 
@@ -95,6 +110,18 @@ describe("the node's copy", () => {
     holder.take({ master: 'laptop', on: ['todos'] })
     expect(cfg.watches).toBeUndefined()
     expect(cfg.todos).toEqual({ agents: false })
+  })
+
+  test("the master's zone is in the live config for the scheduler (#1570), and goes when the master sets none", () => {
+    isolatedHome()
+    const cfg = { node: NODE } as unknown as Config
+    const holder = createNodeMasterFlags({ cfg, log: () => {}, changed: () => {} })
+    holder.take({ ...FLAGS, zone: 'Asia/Tokyo' })
+    expect(cfg.time as unknown).toEqual({ on: false, zone: 'Asia/Tokyo' })
+    holder.take({ ...FLAGS, zone: 'Europe/Kyiv' })
+    expect(cfg.time as unknown).toEqual({ on: false, zone: 'Europe/Kyiv' })
+    holder.take(FLAGS)
+    expect('time' in cfg).toBe(false)
   })
 
   test('a reload of config.json: apply puts them back', () => {
@@ -139,6 +166,59 @@ describe("the node's copy", () => {
     expect(readPresence()).toEqual({ state: 'here', since: 2000, by: 'auto' })
     expect(readMasterFlags()?.presence?.state).toBe('here')
     expect(changed).toBe(1)
+  })
+
+  test("the master's threads (#711): told once when they come on, taken back when that master leaves, its flags gone", () => {
+    isolatedHome()
+    const cfg = { node: NODE } as unknown as Config
+    const told: boolean[] = []
+    let changed = 0
+    const make = () =>
+      createNodeMasterFlags({ cfg, log: () => {}, changed: () => changed++, threads: on => void told.push(on) })
+    const holder = make()
+    holder.take({ master: 'laptop', on: ['watches'] })
+    expect(told).toEqual([])
+    expect(threadsOnHere(cfg)).toBe(false)
+    holder.take(FLAGS)
+    holder.take(FLAGS)
+    expect(told).toEqual([true])
+    expect(threadsOnHere(cfg)).toBe(true)
+    // After a restart they are on already.
+    for (const k of ['watches', 'todos'] as const) delete cfg[k]
+    const again = make()
+    again.take(FLAGS)
+    expect(told).toEqual([true])
+    changed = 0
+    again.forget()
+    expect(told).toEqual([true, false])
+    expect(changed).toBe(1)
+    expect(again.current()).toBeNull()
+    expect(existsSync(masterFlagsFile())).toBe(false)
+    expect(cfg.watches).toBeUndefined()
+    expect(threadsOnHere(cfg)).toBe(false)
+    expect(threadsOnHere({ node: NODE, threads: true })).toBe(true)
+    // Threads turned off by the master before it left: the skill it brought is still here, and goes.
+    again.take(FLAGS)
+    again.take({ master: 'laptop', on: ['watches'] })
+    expect(told).toEqual([true, false, true])
+    again.forget()
+    expect(told).toEqual([true, false, true, false])
+  })
+
+  test('a skill that cannot be written is logged; the flags are kept all the same', () => {
+    isolatedHome()
+    const lines: string[] = []
+    const holder = createNodeMasterFlags({
+      cfg: { node: NODE } as unknown as Config,
+      log: line => void lines.push(line),
+      changed: () => {},
+      threads: () => {
+        throw new Error('read-only')
+      },
+    })
+    expect(holder.take(FLAGS).status).toBe(200)
+    expect(readMasterFlags()?.on).toEqual(FLAGS.on)
+    expect(lines).toEqual(['master flags: the threads skill was not changed: read-only'])
   })
 
   test('a board without node reads nothing and adds nothing', () => {

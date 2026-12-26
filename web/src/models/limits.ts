@@ -92,14 +92,31 @@ const agyWindowGroup = (id: string): number => {
   return 1
 }
 
+const isGeminiWindow = (w: AgyLimitReading): boolean => agyWindowGroup(w.id) === 0
+
+export const isExhaustedGemini = (w: AgyLimitReading): boolean => w.usedPercentage === 100 && isGeminiWindow(w)
+
+export const agyResetAt = (w: AgyLimitReading): number | null =>
+  typeof w.resetsAt === 'number' && w.resetsAt > 0 && Number.isFinite(new Date(w.resetsAt).getTime())
+    ? w.resetsAt
+    : null
+
 /** Antigravity (Gemini) usage reading (#647); null when `agyLimits` is omitted (agy not installed). */
-export function agyLimitInfo(agyLimits: unknown, { connected = true, now = Date.now() } = {}): AgyLimitInfo | null {
+export function agyLimitInfo(
+  agyLimits: unknown,
+  { connected = true, now = Date.now(), showExhausted = false, showElapsedGemini = false } = {},
+): AgyLimitInfo | null {
   if (agyLimits === undefined) return null
   const l = fields(agyLimits)
   const windows = (Array.isArray(l.windows) ? l.windows : [])
     .filter(isAgyReading)
     .map(w => ({ ...w, minutes: typeof w.minutes === 'number' ? w.minutes : null }))
-    .filter(w => !(typeof w.resetsAt === 'number' && Number.isFinite(w.resetsAt) && w.resetsAt <= now))
+    .filter(
+      w =>
+        (showElapsedGemini && isGeminiWindow(w)) ||
+        (showExhausted && isExhaustedGemini(w)) ||
+        !(typeof w.resetsAt === 'number' && Number.isFinite(w.resetsAt) && w.resetsAt <= now),
+    )
     .filter(w => !(isAgyThirdParty(w.id) && w.usedPercentage <= 0))
     .sort((a, b) => {
       const g = agyWindowGroup(a.id) - agyWindowGroup(b.id)
@@ -123,6 +140,35 @@ export function agyLimitInfo(agyLimits: unknown, { connected = true, now = Date.
   }
 }
 
+/**
+ * The API can drop an expired bucket from the same observation, or return null when all
+ * buckets disappear. Keep only the expired evidence from this open popover. A different
+ * observation or plan replaces it; undefined means Gemini is absent from the payload.
+ */
+export function pendingAgyWindows(
+  current: AgyLimitInfo | null,
+  previous: AgyLimitInfo | null,
+  now: number,
+  includePartial = false,
+) {
+  if (
+    !current ||
+    !previous?.observedAt ||
+    (current.observedAt !== null &&
+      (current.observedAt !== previous.observedAt || current.planTier !== previous.planTier))
+  )
+    return []
+  return previous.windows.filter(w => {
+    const reset = agyResetAt(w)
+    return (
+      (includePartial ? isGeminiWindow(w) : isExhaustedGemini(w)) &&
+      reset !== null &&
+      reset <= now &&
+      !current.windows.some(next => next.id === w.id)
+    )
+  })
+}
+
 /** A shown profile's usage: `recent` when it has windows and they are not stale. */
 export interface ProfileUsage {
   id: string
@@ -133,8 +179,8 @@ export interface ProfileUsage {
 }
 
 /**
- * Each shown profile's usage, in the list's order; null with fewer than two shown, where the pill
- * and the popover show the board's own usage, as before profiles.
+ * Each shown profile's usage, in the list's order; null with fewer than two shown, where the Status
+ * button shows the board's own usage, as before profiles.
  */
 export function profileUsage(
   profiles: BoardProfile[] | undefined,
@@ -184,7 +230,7 @@ export function agyWindowLabel(w: AgyLimitReading, t: Translator): string {
   return label.replace(/\b5h\b/gi, () => t('limits.5h')).replace(/\b7d\b/gi, () => t('limits.7d'))
 }
 
-/** The pill's color for a window: red from 90 %, orange from 70 %. */
+/** The Status button's color for a window: red from 90 %, orange from 70 %. */
 export const heat = (usedPercentage: number): 'hot' | 'warm' | '' =>
   usedPercentage >= 90 ? 'hot' : usedPercentage >= 70 ? 'warm' : ''
 

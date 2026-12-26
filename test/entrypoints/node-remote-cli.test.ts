@@ -11,6 +11,7 @@ import {
   foreignTargets,
   snapshotMoveTargets,
   verifyDeviceMoveOnNode,
+  verifyUpdateOnNode,
 } from '../../src/entrypoints/node-remote-cli.ts'
 import { root, type Sandbox, sandbox } from '../support/sandbox.ts'
 
@@ -205,7 +206,7 @@ test("board sleep, fork and move --device on a node: another machine's session b
     const moved = await nodeCli(box, board.port, ['move', 'atlas', '--device', 'local'])
     expect(moved.code).toBe(0)
     expect(board.posted).toEqual([
-      { path: '/api/sleep', body: { targets: [`@server-2:${SID}`] } },
+      { path: '/api/sleep', body: { targets: [`@server-2:${SID}`], explicit: true } },
       { path: `/api/session/${encodeURIComponent(`@server-2:${SID}`)}/fork`, body: {} },
       { path: '/api/move', body: { targets: ['@server-1:b1c2d3e4-0000-4000-8000-000000000001'], device: 'local' } },
     ])
@@ -748,7 +749,7 @@ test('board move --profile and --device from a node resolve board-wide (includin
     expect(sleptSessionless.out).toBe('ok · 1 put to sleep\ncleo: asleep')
     expect(calls).toEqual([
       { path: '/api/node-cli', body: { cmd: 'agents', argv: ['--json'] } },
-      { path: '/api/sleep', body: { targets: [`@server-2:${SID}`] } },
+      { path: '/api/sleep', body: { targets: [`@server-2:${SID}`], explicit: true } },
     ])
 
     calls.length = 0
@@ -757,7 +758,7 @@ test('board move --profile and --device from a node resolve board-wide (includin
     expect(sleptMixed.out).toBe('ok · 1 put to sleep, 1 asleep already\nLocalWorker (p1): asleep already\ncleo: asleep')
     expect(calls).toEqual([
       { path: '/api/node/call', body: { cmd: 'agents', argv: ['--json'], session: ME, lane: null, files: [] } },
-      { path: '/api/sleep', body: { targets: [`@server-2:${SID}`] } },
+      { path: '/api/sleep', body: { targets: [`@server-2:${SID}`], explicit: true } },
     ])
 
     // Explicit @device:<id> unschedule and unschedule all --session <remote>.
@@ -828,3 +829,166 @@ test('board move --profile and --device from a node resolve board-wide (includin
     board.stop(true)
   }
 }, 30_000)
+
+// `board update` on a node (#1400): the update restarts the board its answer comes back through. The
+// board here is a stand-in whose GET /api/nodes gives the answers of the list, the last one again.
+const NEW = 'abcdef0123456789abcdef0123456789abcdef01'
+const WAS = '0123456789abcdef0123456789abcdef01234567'
+const mine = (sameCommit: boolean, ownUpdate?: Record<string, unknown>): Response =>
+  Response.json({
+    master: 'server-1',
+    devices: [
+      { id: 'server-1', status: { commit: NEW }, sameCommit: null },
+      { id: 'local', status: { commit: sameCommit ? NEW : WAS }, sameCommit },
+    ],
+    ...(ownUpdate && { ownUpdate }),
+  })
+const away = (): Response => Response.json({ ok: false, error: RELAY_ERRORS.offline }, { status: 503 })
+
+function updating(post: () => Response | Promise<Response>, answers: (() => Response)[]) {
+  const asked = { post: 0, get: 0 }
+  const fetch = (req: Request): Response | Promise<Response> => {
+    if (new URL(req.url).pathname !== '/api/nodes') return new Response(null, { status: 404 })
+    if (req.method === 'POST') {
+      asked.post++
+      return post()
+    }
+    const answer = answers[Math.min(asked.get++, answers.length - 1)]
+    return answer ? answer() : new Response(null, { status: 404 })
+  }
+  let server = Bun.serve({ hostname: '127.0.0.1', port: 0, idleTimeout: 0, fetch })
+  const port = server.port as number
+  return {
+    port,
+    asked,
+    /** The board gone with its open requests, and back after `ms`. */
+    async restart(ms: number) {
+      await server.stop(true)
+      await Bun.sleep(ms)
+      server = Bun.serve({ hostname: '127.0.0.1', port, fetch })
+    },
+    stop: () => server.stop(true),
+  }
+}
+const unknownAnswer = (): Response => Response.json({ ok: false, error: RELAY_ERRORS.unknown }, { status: 504 })
+const PACED = { BOARD_TEST_PACE: '0.02' }
+
+test('board update on a node: its answer lost with the restart, it says the update went through once the board is back', async () => {
+  const box = await sandbox()
+  // The relay's own word that the answer was lost, and the node's board gone with the connection.
+  const relayed = updating(unknownAnswer, [
+    away,
+    () => mine(false, { state: 'restarting', commit: NEW, at: 1 }),
+    () => mine(true),
+  ])
+  const dropped = updating(() => {
+    void dropped.restart(200)
+    return new Promise<Response>(() => {})
+  }, [() => mine(true)])
+  try {
+    for (const board of [relayed, dropped]) {
+      const r = await nodeCli(box, board.port, ['update'], PACED)
+      expect(r).toEqual({
+        code: 0,
+        out: 'ok · laptop runs abcdef012345 now: its board restarted on it, its sessions keep running',
+      })
+      expect(board.asked.post).toBe(1)
+    }
+    expect(relayed.asked.get).toBe(3)
+  } finally {
+    relayed.stop()
+    dropped.stop()
+  }
+}, 30_000)
+
+test('board update on a node: a lost answer to an update that failed, never came, or cannot be looked up', async () => {
+  const box = await sandbox()
+  const env = { ...PACED, BOARD_UPDATE_RECOVER_MS: '300' }
+  const said = async (answers: (() => Response)[], args = ['update']) => {
+    const board = updating(unknownAnswer, answers)
+    try {
+      return { ...(await nodeCli(box, board.port, args, env)), get: board.asked.get }
+    } finally {
+      board.stop()
+    }
+  }
+  const failed = await said([
+    () => mine(false, { state: 'updating', commit: NEW, at: 1 }),
+    () => mine(false, { state: 'failed', commit: NEW, error: 'install', detail: 'no space left', at: 2 }),
+  ])
+  expect([failed.code, failed.get]).toEqual([1, 2])
+  expect(failed.out).toStartWith('not updated · laptop: ')
+  expect(failed.out).toContain('no space left')
+  // An older master says nothing of the update: the commit alone decides, at the end of the wait.
+  const older = await said([() => mine(false)])
+  expect(older.code).toBe(1)
+  expect(older.out).toBe(
+    "not updated yet · laptop: its board runs 0123456789ab, not the master's; board nodes says when that changes",
+  )
+  const lost = await said([away])
+  expect(lost.code).toBe(1)
+  expect(lost.out).toStartWith('not known · laptop: ')
+  // Another device's update restarts nothing here: its answer is told as it came.
+  const other = await said([() => mine(true)], ['nodes', 'update', 'server-2'])
+  expect([other.code, other.get]).toEqual([1, 0])
+  expect(other.out).toContain('not updated · server-2: ')
+}, 60_000)
+
+test("board nodes update waits for its own limit, not Bun's, for a board that works that long before it answers (#1522)", async () => {
+  const box = await sandbox()
+  const board = updating(() => Bun.sleep(10_000).then(() => Response.json({ ok: true, commit: NEW })), [])
+  try {
+    // Bun's own limit without a byte, 5 minutes unless this says less: at 1 it ends a request within 8 s.
+    const r = await nodeCli(box, board.port, ['nodes', 'update', 'server-2'], { BUN_CONFIG_HTTP_IDLE_TIMEOUT: '1' })
+    expect(r).toEqual({
+      code: 0,
+      out: 'ok · server-2 took abcdef012345: its board restarts on it, its sessions keep running',
+    })
+  } finally {
+    board.stop()
+  }
+}, 40_000)
+
+test('board update on a node: an answer that came is told as before, and no board at all is said at once', async () => {
+  const box = await sandbox()
+  const board = updating(() => Response.json({ ok: true, commit: NEW }), [])
+  try {
+    expect(await nodeCli(box, board.port, ['update'], PACED)).toEqual({
+      code: 0,
+      out: 'ok · laptop took abcdef012345: its board restarts on it, its sessions keep running',
+    })
+    expect(board.asked.get).toBe(0)
+  } finally {
+    board.stop()
+  }
+  const none = await nodeCli(box, board.port, ['update'], PACED)
+  expect(none.code).toBe(1)
+  expect(none.out).toContain('the board')
+}, 30_000)
+
+test('verifyUpdateOnNode: a node the master counts as unheard may yet come back; one under way is waited for past the wait', async () => {
+  const board = updating(unknownAnswer, [
+    () => mine(false, { state: 'failed', commit: NEW, error: 'offline', at: 1 }),
+    ...Array.from({ length: 8 }, () => () => mine(false, { state: 'restarting', commit: NEW, at: 2 })),
+    () => mine(true),
+  ])
+  try {
+    expect(await verifyUpdateOnNode({ port: board.port, waitMs: 120, pollMs: 30 })).toEqual({
+      state: 'updated',
+      commit: NEW.slice(0, 12),
+    })
+    expect(board.asked.get).toBe(10)
+  } finally {
+    board.stop()
+  }
+  const gone = updating(unknownAnswer, [() => mine(false, { state: 'failed', commit: NEW, error: 'offline', at: 1 })])
+  try {
+    expect(await verifyUpdateOnNode({ port: gone.port, waitMs: 60, pollMs: 20 })).toEqual({
+      state: 'failed',
+      error: 'offline',
+      detail: undefined,
+    })
+  } finally {
+    gone.stop()
+  }
+})

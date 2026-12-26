@@ -11,7 +11,9 @@ import {
   eventTone,
   isBar,
   isCalAnswer,
+  isLongDescription,
   joinProvider,
+  linkifyText,
   sourceColors,
   sourceLabel,
   stepDate,
@@ -125,4 +127,20 @@ test('an event’s card: beside what was tapped where there is room, else under 
 test('the board’s answer is checked before it is drawn', () => {
   assert.equal(isCalAnswer({ from: 1, to: 2, events: [], sources: [], busy: [] }), true)
   assert.equal(isCalAnswer({ ok: false, error: 'off' }), false)
+})
+
+test('linkifyText: only http(s) URLs become links; trailing punctuation stays text; unsafe schemes ignored', () => {
+  assert.deepEqual(linkifyText('See https://en.wikipedia.org/wiki/Foo_(bar), and http://example.com/a?x=1!'), [
+    { kind: 'text', text: 'See ' },
+    { kind: 'link', text: 'https://en.wikipedia.org/wiki/Foo_(bar)', href: 'https://en.wikipedia.org/wiki/Foo_(bar)' },
+    { kind: 'text', text: ', and ' },
+    { kind: 'link', text: 'http://example.com/a?x=1', href: 'http://example.com/a?x=1' },
+    { kind: 'text', text: '!' },
+  ])
+  assert.deepEqual(linkifyText('javascript:alert(1) data:text/html,<script> file:///etc/passwd'), [
+    { kind: 'text', text: 'javascript:alert(1) data:text/html,<script> file:///etc/passwd' },
+  ])
+  assert.equal(isLongDescription('short'), false)
+  assert.equal(isLongDescription('a'.repeat(281)), true)
+  assert.equal(isLongDescription('1\n2\n3\n4\n5\n6'), true)
 })

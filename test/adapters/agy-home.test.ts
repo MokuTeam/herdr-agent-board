@@ -1,9 +1,13 @@
 import { Database } from 'bun:sqlite'
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { newAgyIds } from '../../src/adapters/agy-conversation.ts'
 import { createAgyHome } from '../../src/adapters/agy-home.ts'
+import { AGY_SCHEMA } from '../../src/core/agy-conversation.ts'
+import { encodeStep, STEP_COLUMNS, userInputStep } from '../../src/core/agy-steps.ts'
 
 const ID = '18fb0773-7c19-4e3d-8e9b-ceadaef29211'
 const CHILD = '909adb87-3850-4c02-acf4-dc87166db197'
@@ -28,6 +32,8 @@ function writeSummariesDb(
   rows: {
     id: string
     title: string
+    /** The first prompt; the title when not given. */
+    preview?: string
     workspace: string
     status?: string
     parent?: string
@@ -61,7 +67,7 @@ function writeSummariesDb(
       ins.run(
         r.id,
         r.title,
-        r.title,
+        r.preview ?? r.title,
         r.modified ?? '2026-11-23 12:47:20.000+00:00',
         JSON.stringify([`file://${r.workspace}`]),
         r.status ?? 'CASCADE_RUN_STATUS_IDLE',
@@ -80,6 +86,39 @@ afterEach(() => {
 })
 
 describe('AgyHome adapter (adapters/agy-home.ts)', () => {
+  test('native user receipt compares every byte and only reads the exact root DB after the reservation', () => {
+    const root = makeRoot('agy receipt 100%')
+    const dir = join(root, 'conversations')
+    mkdirSync(dir)
+    writeSummariesDb(root, [{ id: CHILD, parent: ID, title: 'Child', workspace: root }])
+    const text = `[board continuation] atlas-1 checkpoint rev 3\n${'синтетика ✅\r\n'.repeat(3200)}end\n`
+    const digest = (prompt: string) => createHash('sha256').update(prompt).digest('hex')
+    const at = Date.UTC(2026, 11, 11, 10, 0)
+    const row = encodeStep(userInputStep(10, at, newAgyIds(), text))
+    for (const sid of [ID, CHILD]) {
+      using db = new Database(join(dir, `${sid}.db`))
+      const schema = AGY_SCHEMA.find(sql => sql.startsWith('CREATE TABLE `steps`'))
+      if (!schema) throw new Error('test needs the native steps schema')
+      db.run(AGY_SCHEMA[0] ?? '')
+      db.run('INSERT INTO trajectory_meta (cascade_id) VALUES (?)', [sid])
+      db.run(schema)
+      db.query(`INSERT INTO steps (${STEP_COLUMNS.join(', ')}) VALUES (${STEP_COLUMNS.map(() => '?')})`).run(
+        ...STEP_COLUMNS.map(col => row[col]),
+      )
+    }
+    const home = createAgyHome(root)
+    const path = join(dir, `${ID}.db`)
+    copyFileSync(path, join(dir, `${OTHER}.db`))
+    const before = readFileSync(path)
+    expect(home.userInputAt(ID, digest(text), at - 1)).toBe(at)
+    expect(home.userInputAt(ID, digest(text.replaceAll('\r\n', '\n')), at - 1)).toBeUndefined()
+    expect(home.userInputAt(ID, digest(text.trim()), at - 1)).toBeUndefined()
+    expect(home.userInputAt(ID, digest(text), at + 1)).toBeUndefined()
+    expect(home.userInputAt(CHILD, digest(text), at - 1)).toBeUndefined()
+    expect(home.userInputAt(OTHER, digest(text), at - 1)).toBeUndefined()
+    expect(readFileSync(path)).toEqual(before)
+  })
+
   test('reads transcripts, DB titles/cwds, subagent helpers, helper detail, and history', async () => {
     const root = makeRoot('agy дом 100%')
     const cwd = join(root, 'work')
@@ -176,6 +215,31 @@ describe('AgyHome adapter (adapters/agy-home.ts)', () => {
     const history = await home.searchHistory(cwd, 'checklist', ID)
     expect(history.results).toHaveLength(2)
     expect(history.results[0]).toMatchObject({ session: OTHER, title: 'Deploy Run', source: 'agy' })
+  })
+
+  test('a title or preview without the tags of a paste carried from Claude Code (#1179); a tag alone is no title', async () => {
+    const root = makeRoot('agy paste 100%')
+    const paste = (text: string) => `<pasted_content id="aefc">\n${text}\n</pasted_content id="aefc">`
+    const PLAIN = 'b2c3d4e5-f6a7-4890-abcd-0123456789ef'
+    writeTranscript(root, ID, [
+      { step_index: 0, type: 'USER_INPUT', created_at: '2026-11-23T12:47:12Z', content: 'Посчитай 50%' },
+    ])
+    writeSummariesDb(root, [
+      { id: ID, title: '<pasted_content id="aefc">', preview: paste('Посчитай 50% от счёта'), workspace: root },
+      { id: CHILD, title: '', preview: paste('Проверь отчёт'), workspace: root, parent: ID },
+      { id: OTHER, title: paste('Named by agy'), preview: 'x', workspace: root },
+      { id: PLAIN, title: ' write <pasted_content> as a tag ', workspace: root },
+    ])
+    const home = createAgyHome(root)
+    expect([ID, OTHER, PLAIN].map(id => [home.sessionTitle(id), home.sessionNativeTitle(id)])).toEqual([
+      ['Посчитай 50% от счёта', ''],
+      ['Named by agy', 'Named by agy'],
+      ['write <pasted_content> as a tag', 'write <pasted_content> as a tag'],
+    ])
+    expect(home.transcriptInfo(ID)?.title).toBe('Посчитай 50% от счёта')
+    expect(home.sessionHelpers(ID).helpers.map(h => h.description)).toEqual(['Проверь отчёт'])
+    const { results } = await home.searchHistory(root, 'посчитай', OTHER)
+    expect(results.map(r => r.title)).toEqual(['Посчитай 50% от счёта'])
   })
 
   test('degrades cleanly when transcript or summaries DB is missing or unreadable', () => {

@@ -15,8 +15,10 @@ import type { AgySleepers } from '../../src/core/wake/agy.ts'
 import { wakeConfig } from '../../src/core/wake/config.ts'
 import { type AgyOps, defaultAgyOps } from '../../src/services/wake/agy.ts'
 import { createWakeEngine, type WakeEngineDeps } from '../../src/services/wake/engine.ts'
+import { DRAFT, deliverLive } from '../../src/services/wake/telegram.ts'
 import { isolatedHome } from '../support/env.ts'
 import { type FakePane, type FakeWakeHerdr, fakeWakeHerdr } from '../support/fake-wake-herdr.ts'
+import { spawnCollector } from '../support/spawn-collect.ts'
 import { runningSession } from '../support/wake-fixtures.ts'
 
 const ID = '509dfc37-b58e-4851-9988-a8c7befe9f0d'
@@ -698,6 +700,42 @@ test('sleep dismisses the agy feedback survey with 0 when idle or done, logs it,
   }
 })
 
+test('delivery and the reaper accept a coloured agy mode hint and protect a typed copy', async () => {
+  const hint = 'Auto mode: edits & safe commands auto-approved (shift+tab to cycle)'
+  const w = world({ screen: agyScreen(`> ${hint}`), reaper: { enabled: true, idleMinutes: 5 } })
+  const engine = createWakeEngine(w.deps)
+  expect(await deliverLive(w.io, 'w5:p9', 'hello', {})).toEqual(DRAFT)
+  await engine.reapRound()
+  w.clock.at += 5 * 60_000
+  await engine.reapRound()
+  await engine.reapRound()
+  expect(w.io.calls.some(a => a[1] === 'prompt')).toBe(false)
+  const refusal = 'reaper: Gemini Dev did not go to sleep (busy, or text in its input box)'
+  expect(w.log).toEqual([refusal])
+
+  w.io.inputBoxes['w5:p9'] = agyScreen(`> \x1b[38;5;8m${hint}\x1b[0m`)
+  expect(await deliverLive(w.io, 'w5:p9', 'hello', {})).toEqual({ ok: true })
+  await engine.reapRound()
+  expect(await engine.sleepingAll()).toMatchObject([{ agent: 'agy', session: ID }])
+
+  // Sleep and wake between snapshots: the reaper never sees the session leave.
+  expect((await engine.wake(ID)).ok).toBe(true)
+  w.io.inputBoxes['w5:p9'] = agyScreen(`> ${hint}`)
+  w.clock.at += 5 * 60_000
+  await engine.reapRound()
+  expect(w.log.filter(line => line === refusal)).toHaveLength(2)
+})
+
+test('repeated agy exit failures give one reaper log entry', async () => {
+  const w = world({ exitOn: 'never', reaper: { enabled: true, idleMinutes: 5 } })
+  const engine = createWakeEngine(w.deps)
+  await engine.reapRound()
+  w.clock.at += 5 * 60_000
+  await engine.reapRound()
+  await engine.reapRound()
+  expect(w.log).toEqual(['reaper: Gemini Dev did not go to sleep (Antigravity did not exit)'])
+})
+
 test('idle reaper puts idle/done agy sessions to sleep after idleMinutes and respects focus, exclude, hold, maxPerRound, helpers, and deleted cwd', async () => {
   const w = world({ status: 'done', screen: SURVEY_SCREEN, reaper: { enabled: true, idleMinutes: 5 } })
   w.io.on(
@@ -815,4 +853,33 @@ test('idle reaper puts idle/done agy sessions to sleep after idleMinutes and res
   wMax.clock.at += 10 * 60_000
   await eMax.reapRound()
   expect(await eMax.sleepingAll()).toHaveLength(1)
+})
+
+test('#1248 native rename survives sleep and wake on the same SID', async () => {
+  const title = 'Новое имя 50%-ab'
+  const w = world()
+  w.ops.sessionNativeTitle = () => title
+  w.ops.sessionTitle = () => title
+  const engine = createWakeEngine({ ...w.deps, agyCard: () => ({ spawnName: 'Helper' }) })
+  const check = await spawnCollector(w.io, engine, ID)
+  await check(false, title)
+  expect(await engine.sleep(ID)).toMatchObject({ ok: true, name: title })
+  await check(true, title)
+  await check(true, title, '')
+  expect(await engine.wake(ID)).toMatchObject({ ok: true, name: title })
+  await check(false, title)
+})
+
+test('#1296 agy wake timeout logs outcome and skips Codex lock-screen pane reads', async () => {
+  const w = world()
+  w.deps.settings = () => wakeConfig({ enabled: true, wakeTimeoutSec: 2 })
+  const engine = createWakeEngine(w.deps)
+  expect(await engine.sleep(ID)).toMatchObject({ ok: true })
+  w.io.run = async (paneId, line) => {
+    w.io.calls.push(['pane', 'run', paneId, line])
+  }
+  w.io.calls.length = 0
+  expect(await engine.wake(ID)).toEqual({ ok: false, error: 'it did not start in time' })
+  expect(w.log).toContain('Gemini Dev (agy) did not wake: it did not start in time')
+  expect(w.io.calls.some(c => c[0] === 'pane' && c[1] === 'read')).toBe(false)
 })

@@ -1,4 +1,4 @@
-// The setup note's state: whether the toolbar shows it (models/setup.ts), the list it opens and
+// The setup note's state: whether the Status popover shows it (models/setup.ts), the list it opens and
 // its motion, the checks read again on every opening and "Check again" (only the newest answer
 // counts), "Hide until something changes", the copy buttons. The page closes it on a press
 // outside, on Escape (the focus back to the note) and on Back (useDialogHistory).
@@ -26,7 +26,7 @@ export interface SetupNoteState {
   open: boolean
   /** It was opened at least once: until then it holds no list. */
   opened: boolean
-  /** The toolbar shows the note. */
+  /** The Status popover shows the note, and its button counts it. */
   shown: boolean
   /** The list is closed and done moving. */
   hidden: boolean
@@ -112,7 +112,7 @@ export function useSetupNote(): SetupNoteState {
         setChecks(r.checks)
         setLoadFailed(false)
         loadedLang.current = latest.current.t.lang
-        setSummary({ todo: r.todo, sig: r.sig })
+        setSummary({ todo: r.todo, sig: r.sig, ...(r.machine && { machine: r.machine }) })
       } catch {
         if (mine === asked.current) setLoadFailed(true)
       } finally {
@@ -129,13 +129,18 @@ export function useSetupNote(): SetupNoteState {
   // changed (or the language did since it was read).
   const boardSig = fromBoard?.sig ?? ''
   const boardTodo = fromBoard?.todo
+  const boardMachine = fromBoard?.machine
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new summary or language is when to follow, the rest is read as it is
   useEffect(() => {
     const now = latest.current
     const changed = boardSig !== (now.summary?.sig ?? '')
-    setSummary(boardTodo === undefined ? null : { todo: boardTodo, sig: boardSig })
+    setSummary(
+      boardTodo === undefined
+        ? null
+        : { todo: boardTodo, sig: boardSig, ...(boardMachine && { machine: boardMachine }) },
+    )
     if (now.open && (changed || loadedLang.current !== t.lang)) void load(false)
-  }, [boardSig, boardTodo, t.lang])
+  }, [boardSig, boardTodo, boardMachine, t.lang])
 
   const show = useCallback(() => {
     if (latest.current.open) return
@@ -203,7 +208,7 @@ export function useSetupNote(): SetupNoteState {
     if (!open) return
     const onPress = (e: PointerEvent): void => {
       const target = e.target instanceof Element ? e.target : null
-      if (target?.closest('#setup-pop, #setup-note')) return
+      if (target?.closest('#setup-pop')) return
       pressAway(e, window)
       close(false)
     }

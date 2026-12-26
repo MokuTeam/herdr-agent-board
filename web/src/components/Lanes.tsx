@@ -2,6 +2,7 @@
 // color square and crisp 2px bottom underline when active. On desktop, overflowing tabs fold cleanly
 // into a single "+N more" menu button (picks.open); on phone widths (<= 760px), all lanes sit in a
 // smooth horizontal scrollable strip with edge fades. Also supports `folded` for single-picker mode.
+// While sub-lanes are on (#1251), a lane's sub-lanes follow it as small secondary tabs.
 import { useLayoutEffect, useRef, useState } from 'react'
 import { useLaneFades } from '../hooks/useLaneFades.ts'
 import type { SegmentPicks } from '../hooks/useSegmentPicks.ts'
@@ -106,7 +107,7 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
             <button
               type="button"
               key={o.id}
-              className={classNames('lane-tab', active && 'on', overflowed && 'lane-over')}
+              className={classNames('lane-tab', active && 'on', overflowed && 'lane-over', o.sub && 'lane-sub')}
               data-id={o.id}
               aria-pressed={active}
               hidden={overflowed}

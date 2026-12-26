@@ -11,6 +11,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { homedir } from 'node:os'
 import type { HerdrSnapshot } from '../../adapters/herdr.ts'
 import type { WakeHerdr } from '../../adapters/wake-herdr.ts'
+import { resumeQuestion } from '../../core/dialogs/claude-resume.ts'
 import { inputDraft } from '../../core/dialogs/input-box.ts'
 import { sameDir } from '../../core/launch/names.ts'
 import { defaultProfileDir, type ProfileSet, profileForDir } from '../../core/profiles.ts'
@@ -23,16 +24,17 @@ import {
   promptShows,
   tabFocused,
 } from '../../core/wake/freed.ts'
-import { clearKeyFor, plainProfile, wakeLine } from '../../core/wake/rules.ts'
-import { isChannelsWarning, isExitTasksDialog, isTrustDialog } from '../../core/wake/screens.ts'
+import { clearKeyFor, isPosixShell, plainProfile, RESET_KEYS_LINE, wakeLine } from '../../core/wake/rules.ts'
+import { isChannelsWarning, isExitTasksDialog, isLineNotFound, isTrustDialog } from '../../core/wake/screens.ts'
 import { isFreed, type WakeEntry } from '../../core/wake/sessions.ts'
 import type { Follow } from './follow.ts'
+import { largeResume, type ResumeAnswer } from './resume-large.ts'
 import { openTab, type TabOps, type TabPlace } from './tabs.ts'
 
 /** Woken, with the pane it woke in when that is another than the one asked for (a new tab, #204). */
 export type WakeOutcome =
   | { ok: true; pane?: string; already?: true }
-  | { ok: false; why: 'busy' | 'timeout' | 'trust' | 'blocked' | 'line'; error: string }
+  | { ok: false; why: 'busy' | 'timeout' | 'trust' | 'blocked' | 'line' | 'away'; error: string }
 
 /** The clock and the log, for tests; the real ones by default. */
 export interface Timing {
@@ -46,6 +48,8 @@ const READY_POLL_MS = 1500
 /** The development-channels warning gets Enter at most this often, this far apart. */
 const MAX_CONFIRMS = 3
 const CONFIRM_GAP_MS = 5000
+/** "command not found" counts only this long after the wake line: until then its echo may not be there. */
+const NOT_FOUND_AFTER_MS = 3000
 /** How long Claude has to leave after /exit, looked at each second. */
 const EXIT_WAIT_MS = 30_000
 const EXIT_POLL_MS = 1000
@@ -61,8 +65,10 @@ const GONE_WAIT_MS = 500
 const ERRORS = {
   busy: 'its pane runs another program',
   timeout: 'it did not start in time',
+  unread: 'it did not get ready in time: herdr could not show its screen',
   trust: 'it asks whether to trust the folder: answer in its terminal',
   blocked: 'it waits for an answer in its terminal',
+  line: 'command not found: its shell did not run board resume',
 } as const
 const NOT_A_SESSION = 'it is not a Claude session that board resume can wake'
 /** Why a session whose profile id the wake line cannot carry is not woken (and, in the engine, not put to sleep). */
@@ -142,32 +148,88 @@ export const paneBusy = (pane: string): boolean => locks.has(pane)
  * Waits until the pane's Claude is ready for input: 'ready', 'trust', 'blocked' or 'timeout'
  * ('timeout' at once when herdr no longer has the pane: it will not start there).
  * Sessions started with development channels first ask for a confirmation; that one dialog gets
- * Enter here. The folder trust question, and any other, is left to the user.
+ * Enter here, and the large-session resume question its answer by `resumeLarge` (resume-large.ts),
+ * the wait then lasting while the summary is made. The folder trust question, and any other, is
+ * left to the user. `typed`: the session whose wake line was just run in a POSIX shell; 'line' once
+ * that shell answers it with "command not found". A pane or a screen herdr could not show says nothing
+ * and is read again on the next look; 'unread' when the time is up and the last look had none.
  */
 export async function waitReady(
   io: WakeHerdr,
   pane: string,
   timeoutMs: number,
-  t?: Timing,
-): Promise<'ready' | 'trust' | 'blocked' | 'timeout'> {
+  t?: Timing & ResumeAnswer & { typed?: string },
+): Promise<'ready' | 'trust' | 'blocked' | 'timeout' | 'unread' | 'line'> {
   const { sleep, now, log } = clock(t)
+  const resume = largeResume(io, pane, { resumeLarge: t?.resumeLarge, name: t?.name, now })
   let confirms = 0
   let lastConfirm: number | null = null
-  for (const deadline = now() + timeoutMs; now() < deadline; await sleep(READY_POLL_MS)) {
-    const p = await io.pane(pane)
+  let idleUnconfirmed = false
+  let unread = false
+  const since = now()
+  for (let deadline = now() + timeoutMs; now() < deadline; await sleep(READY_POLL_MS)) {
+    idleUnconfirmed = false
+    unread = false
+    const p = await io.pane(pane).catch(() => 'unread' as const)
+    if (p === 'unread') {
+      unread = true
+      continue
+    }
     if (!p) return 'timeout'
-    if (p.agent !== 'claude') continue
-    if (p.agent_status === 'idle' || p.agent_status === 'done') return 'ready'
+    if (p.agent !== 'claude') {
+      if (!t?.typed || now() - since < NOT_FOUND_AFTER_MS) continue
+      if (isLineNotFound(await io.screen(pane).catch(() => ''), t.typed)) return 'line'
+      continue
+    }
+    const held = await resume.hold(p.agent_status)
+    if (held === 'unread') {
+      unread = true
+      continue
+    }
+    if (held !== null) {
+      deadline = Math.max(deadline, held)
+      continue
+    }
+    if (p.agent_status === 'idle' || p.agent_status === 'done') {
+      if (resume.answers) {
+        const screen = await io.screen(pane).catch(() => null)
+        if (screen === null) {
+          unread = true
+          continue
+        }
+        const answered = await resume.answer(screen)
+        if (answered !== null) {
+          deadline = Math.max(deadline, answered)
+          continue
+        }
+        if (resumeQuestion(screen) !== null) return 'blocked'
+        if (!resume.answered && inputDraft(screen) === null) {
+          idleUnconfirmed = true
+          continue
+        }
+      }
+      return 'ready'
+    }
     if (p.agent_status !== 'blocked' || (lastConfirm !== null && now() - lastConfirm < CONFIRM_GAP_MS)) continue
-    const screen = await io.screen(pane)
+    const screen = await io.screen(pane).catch(() => null)
+    if (screen === null) {
+      unread = true
+      continue
+    }
     if (isTrustDialog(screen)) return 'trust'
+    const answered = await resume.answer(screen)
+    if (answered !== null) {
+      deadline = Math.max(deadline, answered)
+      continue
+    }
     if (confirms >= MAX_CONFIRMS || !isChannelsWarning(screen)) return 'blocked'
     log(`confirming the development channels warning in ${pane}`)
     await io.sendKeys(pane, 'enter')
     confirms++
     lastConfirm = now()
   }
-  return 'timeout'
+  if (unread) log(`herdr could not show the screen of ${pane}`)
+  return idleUnconfirmed ? 'ready' : unread ? 'unread' : 'timeout'
 }
 
 export function wakeProfileFor(
@@ -205,6 +267,7 @@ export interface WakeClaudeEntryOpts {
   timeoutMs: number
   platform?: string
   timing?: Timing
+  resumeLarge?: ResumeAnswer['resumeLarge']
   reuseLive?: boolean
   snapshot?: () => Promise<HerdrSnapshot>
   onOpened?: (pane: string) => void
@@ -245,7 +308,7 @@ export async function wakeClaudeEntry(
     const woke = await wakeInPane(
       opts.herdr,
       { pane: openedPane, session: entry.session, profile },
-      { ...opts.timing, timeoutMs: opts.timeoutMs, platform, fresh: true },
+      { ...opts.timing, timeoutMs: opts.timeoutMs, platform, fresh: true, resumeLarge: opts.resumeLarge, name },
     )
     if (!woke.ok) {
       await opts.herdr.rename(openedPane, `💤 ${name}`).catch(() => {})
@@ -258,8 +321,14 @@ export async function wakeClaudeEntry(
 
   const woke = await wakeInPane(
     opts.herdr,
-    { pane, session: entry?.session ?? session, profile },
-    { ...opts.timing, timeoutMs: opts.timeoutMs, platform },
+    { pane, session: entry?.session ?? session, profile, exited: entry?.exited },
+    {
+      ...opts.timing,
+      timeoutMs: opts.timeoutMs,
+      platform,
+      resumeLarge: opts.resumeLarge,
+      name: entry?.name || entry?.title,
+    },
   )
   if (!woke.ok) return woke
   await opts.onAwake?.(woke.pane ?? pane, false)
@@ -269,26 +338,43 @@ export async function wakeClaudeEntry(
 /**
  * Resumes the pane's sleeping session with `board resume` in its profile and waits until Claude
  * is ready for input. Only into a pane at its shell's prompt: the line is cleared by that shell's
- * key, then the one line run; herdr's errors are thrown. A pane just opened for it (`fresh`, a new
+ * key, for an `exited` one in a POSIX shell the keyboard modes reset (RESET_KEYS_LINE), then the
+ * one line run; herdr's errors are thrown. A pane just opened for it (`fresh`, a new
  * tab, #204) gets the line as it is, its shell maybe still starting. Holds the pane (withPane)
  * itself; a caller that does more in the pane right after (the Telegram router types its message)
  * runs both inside its own withPane, which this joins.
  */
 export async function wakeInPane(
   io: WakeHerdr,
-  target: { pane: string; session: string; profile?: string | null },
-  o: Timing & { timeoutMs: number; platform?: string; fresh?: boolean },
+  target: { pane: string; session: string; profile?: string | null; exited?: boolean | undefined },
+  o: Timing & ResumeAnswer & { timeoutMs: number; platform?: string; fresh?: boolean },
 ): Promise<WakeOutcome> {
   const found = lineFor(target.session, target.profile)
   if ('error' in found) return { ok: false, why: 'line', error: found.error }
   return withPane(target.pane, async () => {
     const prompt = o.fresh ? null : await atPrompt(io, target.pane)
-    if (!o.fresh && !prompt) return { ok: false, why: 'busy', error: ERRORS.busy }
+    if (!o.fresh && !prompt) {
+      // It may be up already: woken by hand, or by another process since the caller looked.
+      const now = await io.pane(target.pane)
+      if (now?.agent === 'claude' && now.agent_session?.value === target.session) return { ok: true, already: true }
+      return { ok: false, why: 'busy', error: ERRORS.busy }
+    }
     clock(o).log(`waking ${target.session} in ${target.pane}`)
     if (prompt) await io.sendKeys(target.pane, clearKeyFor(prompt.shell, o.platform))
+    // Only a Claude that ended on its own, or was killed, leaves its keyboard modes on (#1209).
+    const resettable = !!prompt && isPosixShell(prompt.shell)
+    if (resettable && target.exited) await io.run(target.pane, RESET_KEYS_LINE)
     await io.run(target.pane, found.line)
-    const state = await waitReady(io, target.pane, o.timeoutMs, o)
-    return state === 'ready' ? { ok: true } : { ok: false, why: state, error: ERRORS[state] }
+    // A new tab's shell is not known yet: by the OS then.
+    const posix = prompt ? resettable : (o.platform ?? process.platform) !== 'win32'
+    const state = await waitReady(io, target.pane, o.timeoutMs, { ...o, ...(posix && { typed: target.session }) })
+    if (state === 'line') {
+      clock(o).log(`waking ${target.session} in ${target.pane} failed: ${ERRORS.line}`)
+      // Whatever left the modes on, the next try finds them reset.
+      if (resettable) await io.run(target.pane, RESET_KEYS_LINE)
+    }
+    if (state === 'ready') return { ok: true }
+    return { ok: false, why: state === 'unread' ? 'timeout' : state, error: ERRORS[state] }
   })
 }
 
@@ -385,7 +471,7 @@ export type FreeOptions = FreeRules & {
 /** freePane once its shell is judged: the close where freePlan allows it, on a snapshot taken now. */
 async function closeFreed(io: WakeHerdr, pane: string, marks: FreeMarks, o: FreeOptions): Promise<FreedPlace | null> {
   const plan = freePlan(await io.snapshot(), pane, o.now, o)
-  if (!plan) return null
+  if (!plan || o.keepPane?.()) return null
   marks.freeing(plan.place)
   try {
     if ('tab' in plan.close) await io.closeTab(plan.close.tab)

@@ -23,6 +23,7 @@
 // session. Without `node` no call goes up. config.json's kill switch is read first: wake off, or a
 // config.json that does not parse, and wake is asked nothing.
 // Wake not running or not answering, or anything else amiss: silent, and the tool runs as it would.
+import '../services/held-folders.ts'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -32,6 +33,7 @@ import { isRecord } from '../adapters/json-store.ts'
 import { type LocalFetch, localFetch } from '../adapters/local-key.ts'
 import { loadProfiles } from '../adapters/profiles.ts'
 import { readStdin } from '../adapters/stdin.ts'
+import { hasClosedProfile } from '../core/closed-view.ts'
 import { sameDir } from '../core/launch/names.ts'
 import { type Profile, profileForDir, resolveProfileDir, shownProfiles } from '../core/profiles.ts'
 import { wakeConfig, wakeSwitch } from '../core/wake/config.ts'
@@ -73,6 +75,7 @@ async function api(ask: LocalFetch, port: number, path: string, body: unknown, t
 
 function ago(iso: unknown): string {
   const min = Math.round((Date.now() - Date.parse(String(iso))) / 60_000)
+  if (Number.isNaN(min)) return 'an unknown time'
   return min < 90 ? `${min} min` : min < 48 * 60 ? `${Math.round(min / 60)} h` : `${Math.round(min / 1440)} d`
 }
 
@@ -147,17 +150,21 @@ function otherProfiles(): { list: Profile[]; others: Profile[]; ownDir: string }
 /** The entries of `list` in profile `p` (no profile: the default folder's, as ownSleepers reads it). */
 const inProfile = (list: Entry[], p: Profile): Entry[] => ownSleepers(list, { configDir: p.dir, home: homedir() })
 
+/** A profile's name in a list; a closed one (#1642) says so, before anything is sent to it. */
+const titleOf = (p: Profile): string =>
+  p.closed === true ? `${p.title} (closed: it reads your text as written; name no other lane or client)` : p.title
+
 /** ListAgents: the other shown profiles' running and sleeping sessions, each with its profile; null for none. */
 function othersContext(sleeping: Entry[], running: Entry[] | null, others: Profile[], days: number): string | null {
   const rows: string[] = []
   for (const p of others) {
     for (const s of inProfile(running ?? [], p))
-      rows.push(`  ${s.name}  ·  profile ${p.title}  ·  ${String(s.status)} ${ago(s.since)}`)
+      rows.push(`  ${s.name}  ·  profile ${titleOf(p)}  ·  ${String(s.status)} ${ago(s.since)}`)
     const recent = inProfile(sleeping, p)
       .filter(s => Date.now() - sleptAt(s) < days * 86_400_000)
       .sort((a, b) => sleptAt(b) - sleptAt(a))
       .slice(0, LIST_MAX)
-    for (const s of recent) rows.push(`  ${s.name}  ·  profile ${p.title}  ·  asleep ${ago(s.slept_at)}`)
+    for (const s of recent) rows.push(`  ${s.name}  ·  profile ${titleOf(p)}  ·  asleep ${ago(s.slept_at)}`)
   }
   if (!rows.length) return null
   return (
@@ -168,11 +175,12 @@ function othersContext(sleeping: Entry[], running: Entry[] | null, others: Profi
   )
 }
 
-/** The Claude session id of MokuPilot's day running now (#331), null for none. */
+/** The Claude session id of MokuPilot's day (#331), also one that is away: the board keeps what is for it. null for none. */
 async function daySession(): Promise<string | null> {
   try {
-    const { runningDay } = await import('../adapters/mokupilot-day.ts')
-    return runningDay()?.session ?? null
+    const { currentDay } = await import('../adapters/mokupilot-day.ts')
+    const day = currentDay()
+    return day?.provider === 'claude' ? day.session : null
   } catch {
     return null
   }
@@ -283,12 +291,18 @@ async function masterContext(
  * answer, as before. Asked in two steps, `agents` then `send`, so only a send for a session the master
  * has can be left unanswered and so denied as maybe queued.
  */
-async function sendToMaster(named: string, message: string, sid: string, raw: Record<string, unknown> | null) {
+async function sendToMaster(
+  named: string,
+  message: string,
+  sid: string,
+  raw: Record<string, unknown> | null,
+  localRefusal?: string,
+) {
   // First the read, which has no side effects: a master away or slow, or a name it has no session
   // for (a teammate of this process), is Claude Code's at once. Only a name it has is sent.
   const views = await masterViews(raw, sid)
-  if (!views) return
-  const { matching, targetsOf } = await import('../core/agent-send.ts')
+  if (!views) return localRefusal ? deny(localRefusal) : undefined
+  const { resolveSendTarget, sendBlocked, targetsOf } = await import('../core/agent-send.ts')
   const known = targetsOf(
     views.map(v => {
       // The automatic name too, from a master that sends it (core/agent-send.ts agentViewsOf).
@@ -298,19 +312,26 @@ async function sendToMaster(named: string, message: string, sid: string, raw: Re
         name: v.name,
         autoName: names.find(n => n !== v.name),
         device: v.device,
+        session: v.session,
+        status: v.status,
         sleeping: v.sleeping,
         day: true,
       }
     }),
   )
-  if (!matching(known, named).length) return
+  const hit = resolveSendTarget(known, named)
+  if (!hit) return localRefusal ? deny(localRefusal) : undefined
+  if ('target' in hit) {
+    const blocked = sendBlocked(hit.target)
+    if (blocked) return deny(blocked)
+  }
   const answer = await nodeCall(raw, { cmd: 'send', argv: [named, message], session: sid }, MASTER_SEND_MS)
   if (answer === 'late')
     return deny(
       `The board's main computer did not answer in time: it may have queued the message for "${named.trim()}" all ` +
         `the same. Check before sending it again (board agents lists who is there).`,
     )
-  if (!isRecord(answer) || answer.state !== 'answered') return
+  if (!isRecord(answer) || answer.state !== 'answered') return localRefusal ? deny(localRefusal) : undefined
   const out = linesOf(answer.out).join(' ').slice(0, MASTER_LINE_MAX)
   const why = linesOf(answer.err).join(' ').slice(0, MASTER_LINE_MAX)
   if (answer.code === 0)
@@ -323,7 +344,8 @@ async function sendToMaster(named: string, message: string, sid: string, raw: Re
   // session there, a master that does not take `send` from a node, a call the node's board refused)
   // is Claude Code's, as before: the name may be a teammate of this process.
   if (/fits more than one session \(|^not sent: |^the board could not take the message/.test(why))
-    deny(`Not sent: ${why.replace(/^not sent: /, '')}`)
+    return deny(`Not sent: ${why.replace(/^not sent: /, '')}`)
+  if (localRefusal) deny(localRefusal)
 }
 
 const deny = (reason: string): void =>
@@ -588,19 +610,37 @@ async function sendToBoardTarget(named: string, input: Record<string, unknown>, 
     return
   const payload = await boardPayload(raw)
   if (!payload && !onNode) return
-  const all = A.targetsOf(payload?.items, A.ownDeviceOf(payload))
+  const own = A.ownDeviceOf(payload)
+  const all = A.targetsOf(payload?.items, own)
+  const hit = A.resolveSendTarget(all, named, own)
+  if (hit && 'target' in hit) {
+    const blocked = A.sendBlocked(hit.target)
+    if (blocked) {
+      // For a bare name the master can see an available namesake on another device.
+      const bareName =
+        !ref &&
+        hit.target.names.some(n => n.toLowerCase() === to) &&
+        hit.target.key.toLowerCase() !== to &&
+        hit.target.session?.toLowerCase() !== to
+      return onNode && bareName ? sendToMaster(named, message, sid, raw, blocked) : deny(blocked)
+    }
+  }
   const mine = all.find(t => t.key === sid)
   const name = mine?.name ?? live.find(s => s.sessionId === sid)?.name?.trim() ?? ''
 
   // Local non-Claude agent sessions (`agy`, `pi`, `codex`, #628) first.
-  const localFits = A.matching(all.filter(A.isOtherAgent), named)
+  const localFits =
+    hit && 'target' in hit ? [hit.target].filter(A.isOtherAgent) : A.matching(all.filter(A.isOtherAgent), named)
   if (localFits.length > 1)
     return deny(
       `Not sent: "${to}" fits more than one other agent session on this machine (${localFits.map(t => `${A.labelOf(t)} (${t.agent})`).join(', ')}). ` +
         `Send it to one of them as listed: its name with its ref, or its key.`,
     )
   const [localTarget] = localFits
+  if (localTarget && hit && 'ambiguous' in hit) return deny(`Not sent: ${hit.error}.`)
   if (localTarget) {
+    const blocked = A.sendBlocked(localTarget)
+    if (blocked) return deny(blocked)
     const m = A.messageText(message)
     if ('error' in m) return deny(`Not sent: ${m.error}.`)
     const { addEntry, schedulerRuns } = await import('../adapters/schedule-store.ts')
@@ -626,10 +666,13 @@ async function sendToBoardTarget(named: string, input: Record<string, unknown>, 
   // On a node (#639): the master's sessions, through its `board send`.
   if (!hasNodes) return onNode ? sendToMaster(named, message, sid, raw) : undefined
   // Node sessions (#619): only with `nodes` in config.json.
-  const fits = A.matching(
-    all.filter(t => t.device),
-    named,
-  )
+  const fits =
+    hit && 'target' in hit
+      ? [hit.target].filter(t => t.device)
+      : A.matching(
+          all.filter(t => t.device),
+          named,
+        )
   const [target] = fits
   if (!target) return
   if (fits.length > 1)
@@ -637,8 +680,11 @@ async function sendToBoardTarget(named: string, input: Record<string, unknown>, 
       `Not sent: "${to}" fits more than one session on the board's nodes (${fits.map(t => `${A.labelOf(t)} on node ${t.device}`).join(', ')}). ` +
         `Send it to one of them as listed: its name with its ref, or its key.`,
     )
+  if (hit && 'ambiguous' in hit) return deny(`Not sent: ${hit.error}.`)
   const m = A.messageText(message)
   if ('error' in m) return deny(`Not sent: ${m.error}.`)
+  const blocked = A.sendBlocked(target)
+  if (blocked) return deny(blocked)
   // Signed with this session's name on the board: `board send` on the node finds it by that name.
   const device = A.ownDeviceOf(payload) || 'the board'
   const { addEntry, schedulerRuns } = await import('../adapters/schedule-store.ts')
@@ -673,6 +719,18 @@ async function main(): Promise<void> {
   if (!isRecord(input)) return
   const own = (list: Entry[]): Entry[] =>
     ownSleepers(list, { configDir: process.env.CLAUDE_CONFIG_DIR, home: homedir() })
+  // A closed profile's session (#1642) hears of its own profile's sessions alone, and the board
+  // carries nothing of it elsewhere: the rest is Claude Code's own answer.
+  const view = hasClosedProfile(raw)
+    ? await (await import('../services/closed-profile.ts')).closedView({
+        cfg: { categories: [] },
+        cwd: '',
+        session: String(input.session_id ?? ''),
+      })
+    : null
+  // An input that names another session than the one this process is: the board does nothing of it.
+  if (view?.stranger) return
+  const closed = !!view
 
   if (mode === 'pre-send') {
     const named = String((isRecord(input.tool_input) ? input.tool_input.to : undefined) ?? '')
@@ -684,9 +742,15 @@ async function main(): Promise<void> {
     if (!to) return
     // Wake not answering: nothing of its to go by, as before; a node still asks its master (#639).
     const sleeping = entries(await api(ask, settings.port, '/sleeping', null, 3000).catch(() => null))
-    if (!sleeping && isRecord(raw?.node)) return sendToBoardTarget(named, input, raw)
-    const target = sleeping && own(sleeping).find(s => s.name.toLowerCase() === to)
-    if (sleeping && !target) {
+    if (!sleeping && isRecord(raw?.node) && !closed) return sendToBoardTarget(named, input, raw)
+    const target =
+      sleeping &&
+      own(sleeping).find(
+        s =>
+          s.name.toLowerCase() === to &&
+          (ref.length < 8 || (typeof s.session === 'string' && s.session.toLowerCase().startsWith(ref))),
+      )
+    if (sleeping && !target && !closed) {
       if (await sendElsewhere(to, ref, input, sleeping, ask, settings.port, raw)) return
       // Nothing in Claude profiles on this computer has the name: a local non-Claude (#628) or node (#619) session may.
       return sendToBoardTarget(named, input, raw)
@@ -702,7 +766,7 @@ async function main(): Promise<void> {
 
   // /awake is newer than /sleeping: an older router answers 404, then only the sleepers show.
   // On a node (#639) the master's list is asked beside wake's; nowhere else.
-  const master = isRecord(raw?.node) ? masterContext(raw, input).catch(() => null) : null
+  const master = isRecord(raw?.node) && !closed ? masterContext(raw, input).catch(() => null) : null
   const [list, running] = await Promise.all([
     api(ask, settings.port, '/sleeping', null, 3000).catch(() => null),
     api(ask, settings.port, '/awake', null, 3000).catch(() => null),
@@ -717,6 +781,10 @@ async function main(): Promise<void> {
   }
   const awake = entries(running)
   const ownPart = listContext(own(sleeping), awake && own(awake), settings.port, settings.listSleepingDays)
+  if (closed) {
+    if (ownPart) say(ownPart)
+    return
+  }
   // The other profiles' part on its own: whatever goes wrong there, this profile's still shows.
   let others: string | null = null
   try {

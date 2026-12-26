@@ -2,14 +2,18 @@
 // column with cards a card's readable width, <html> has data-stairs and the staircase's sizes
 // (models/stairs.ts stairsLayout): the card's width (--stair-card) and each column's step, where its
 // cards start (--stair-<column>); data-stairs="aside" where Idle's is past the board's right edge.
+// Idle folded to its counts (#1308, models/board-view.ts narrowIdle) takes no step: --stair-idle is
+// auto there, its counts at the right end.
 // What it goes by: the page's and the board's widths (the window, a panel docked at a side), from a
 // ResizeObserver on the toolbar (the page's width) and its row of heads (as wide as the board's
 // cards), neither of which grows or shrinks with the staircase's cards; and which columns have cards
 // on show (every draw of the toolbar). A board with room, a phone and a narrow window never get the
 // attribute: their page is as it was.
 import { useEffect, useLayoutEffect, useState } from 'react'
+import { narrowIdle } from '../models/board-view.ts'
 import { type BoardRoom, type StairsLayout, stairsLayout, stairsWanted } from '../models/stairs.ts'
 import type { ColumnHead } from '../models/toolbar.ts'
+import { useBoardContext } from '../state/BoardProvider.tsx'
 
 /** What the staircase writes in the page. */
 export interface StairsPage {
@@ -22,13 +26,17 @@ export interface StairsPage {
 export interface Stairs {
   /** The page's and the board's widths as they are now (null: no board). */
   room(room: BoardRoom | null): void
-  /** The columns in their order and which have cards on show, after every draw of the toolbar. */
-  fit(heads: readonly Pick<ColumnHead, 'id' | 'vacant'>[]): void
+  /**
+   * The columns in their order and which have cards on show, after every draw of the toolbar;
+   * `folded`: Idle is folded to its counts.
+   */
+  fit(heads: readonly Pick<ColumnHead, 'id' | 'vacant'>[], folded?: boolean): void
 }
 
 export function stairs(page: StairsPage): Stairs {
   let room: BoardRoom | null = null
   let heads: readonly Pick<ColumnHead, 'id' | 'vacant'>[] = []
+  let folded = false
   let on = false
   /** Idle is out of sight, and the widest the page's scrollbar was. */
   let aside = false
@@ -50,6 +58,7 @@ export function stairs(page: StairsPage): Stairs {
       heads.map(h => h.id),
       room,
       aside ? bar : 0,
+      folded,
     )
     aside = layout.aside
     const key = JSON.stringify(layout)
@@ -63,8 +72,9 @@ export function stairs(page: StairsPage): Stairs {
       bar = Math.max(bar, next?.bar ?? 0)
       apply()
     },
-    fit(next) {
+    fit(next, fold = false) {
       heads = next
+      folded = fold
       apply()
     },
   }
@@ -87,10 +97,11 @@ export function documentStairs(): StairsPage {
         written.clear()
       }
     },
-    sizes({ card, steps, aside }) {
+    sizes({ card, steps, aside, counts }) {
       document.documentElement.setAttribute('data-stairs', aside ? 'aside' : '')
       set('--stair-card', `${card}px`)
       for (const [id, px] of Object.entries(steps)) set(`--stair-${id}`, `${px}px`)
+      if (counts) set(`--stair-${counts}`, 'auto')
     },
   }
 }
@@ -113,10 +124,15 @@ export function roomNow(): BoardRoom | null {
   }
 }
 
-/** After every draw of the toolbar, with the heads it drew (models/toolbar.ts columnHeads). */
+/**
+ * After every draw of the toolbar, with the heads it drew (models/toolbar.ts columnHeads; Idle folded
+ * to its counts as vacant, as for the columns' widths).
+ */
 export function useStairs(heads: readonly Pick<ColumnHead, 'id' | 'vacant'>[]): void {
   const [engine] = useState(() => stairs(documentStairs()))
-  useLayoutEffect(() => engine.fit(heads))
+  const { ui } = useBoardContext()
+  const folded = narrowIdle(ui)
+  useLayoutEffect(() => engine.fit(heads, folded))
   useEffect(() => {
     if (typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(() => engine.room(roomNow()))

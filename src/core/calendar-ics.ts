@@ -11,7 +11,7 @@
 // A TZID is an IANA name when Intl knows it (also inside a longer path, as some exporters write
 // it), else the file's own VTIMEZONE (its STANDARD and DAYLIGHT onsets), else a Windows name from
 // the short list below; a time without a zone (floating) is in X-WR-TIMEZONE or the given zone.
-import { type CalEvent, type EventResponse, eventOf, joinLinkIn } from './calendar.ts'
+import { type CalEvent, type CalPerson, type EventResponse, eventOf, isResourceEmail, joinLinkIn } from './calendar.ts'
 import { addDays, cleanText, instantIn, isDate, knownZone } from './time.ts'
 
 // ------------------------------------------------------------------ the file's lines
@@ -558,6 +558,26 @@ const PARTSTAT: Record<string, EventResponse> = {
   'NEEDS-ACTION': 'needsAction',
 }
 
+function icsPerson(p: IcsProp): { person: CalPerson; resource: boolean } | null {
+  const cutype = (p.params.CUTYPE ?? '').trim().toUpperCase()
+  const rawEmail = p.value.replace(/^mailto:/i, '').trim()
+  const email = /^[^\s@<>]+@[^\s@<>]+$/.test(rawEmail) ? rawEmail : ''
+  const resource = cutype === 'ROOM' || cutype === 'RESOURCE' || (!!email && isResourceEmail(email))
+  const rawCn = (p.params.CN ?? '').trim()
+  let name = rawCn ? cleanText(unescapeText(rawCn), 200) : ''
+  if (email && name.toLowerCase() === email.toLowerCase()) name = ''
+  if (!name && !email) return null
+  const response = PARTSTAT[(p.params.PARTSTAT ?? '').trim().toUpperCase()]
+  const optional = (p.params.ROLE ?? '').trim().toUpperCase() === 'OPT-PARTICIPANT' ? true : undefined
+  const person: CalPerson = {
+    ...(name && { name }),
+    ...(email && { email }),
+    ...(response && { response }),
+    ...(optional && { optional }),
+  }
+  return { person, resource }
+}
+
 /** The compact form of an instance's original start, for its id: 20261102T130000Z or 20261102. */
 const stamp = (at: number | string): string =>
   typeof at === 'string'
@@ -643,9 +663,31 @@ export function icsEvents(text: string, o: IcsOptions): CalEvent[] {
         )
       : undefined
     const response = me ? PARTSTAT[(me.params.PARTSTAT ?? '').toUpperCase()] : undefined
+    const orgProp = prop(comp, 'ORGANIZER')
+    const orgParsed = orgProp ? icsPerson(orgProp) : null
+    const organizer =
+      orgParsed && !orgParsed.resource
+        ? {
+            ...(orgParsed.person.name && { name: orgParsed.person.name }),
+            ...(orgParsed.person.email && { email: orgParsed.person.email }),
+          }
+        : undefined
+    const people: CalPerson[] = []
+    const seen = new Set<string>()
+    for (const p of attendees) {
+      const parsed = icsPerson(p)
+      if (!parsed || parsed.resource) continue
+      if (parsed.person.email) {
+        const key = parsed.person.email.toLowerCase()
+        if (seen.has(key)) continue
+        seen.add(key)
+      }
+      people.push(parsed.person)
+    }
     const status = (prop(comp, 'STATUS')?.value ?? '').trim().toUpperCase()
     const location = cleanText(textProp(comp, 'LOCATION'), 500)
-    const description = textProp(comp, 'DESCRIPTION')
+    const rawDesc = textProp(comp, 'DESCRIPTION')
+    const description = rawDesc.trim() ? rawDesc : textProp(comp, 'X-ALT-DESC')
     const conference = [
       textProp(comp, 'X-GOOGLE-CONFERENCE'),
       ...props(comp, 'CONFERENCE').map(p => p.value),
@@ -660,9 +702,12 @@ export function icsEvents(text: string, o: IcsOptions): CalEvent[] {
       allDay: b.allDay,
       zone: b.allDay ? undefined : b.zone.name,
       location,
+      description: description || undefined,
       join: joinLinkIn(conference, location, description) ?? undefined,
       link: textProp(comp, 'URL') || undefined,
-      attendees: attendees.length || undefined,
+      organizer,
+      people: people.length ? people : undefined,
+      attendees: people.length || undefined,
       status: status === 'CANCELLED' ? 'cancelled' : status === 'TENTATIVE' ? 'tentative' : 'confirmed',
       response,
       kind: busy === 'OOF' ? 'outOfOffice' : undefined,

@@ -2,7 +2,7 @@
 // wake's state line: the switch, the state line and the buttons its state offers, the hooks a
 // shown profile lacks, the reaper and Telegram as GET /api/wake has them; on a phone the state line
 // only, read only. What its controls do goes to POST /api/wake (hooks/useWake.ts wakeActions); the
-// toolbar's quiet "Wake stopped" note opens it; the Profiles panel's Install says when it left
+// Status popover's "Wake stopped" opens it (a press on it: status-popover.test.tsx); the Profiles panel's Install says when it left
 // wake's hooks out beside the old plugin's.
 import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import type { ReactElement } from 'react'
@@ -13,13 +13,12 @@ import { timeOf } from '../../src/core/when-format.ts'
 import { LimitsPop } from '../../web/src/components/LimitsPop.tsx'
 import { ProfilesPanel } from '../../web/src/components/profiles/ProfilesPanel.tsx'
 import { Toolbar } from '../../web/src/components/Toolbar.tsx'
-import { WakeNote } from '../../web/src/components/wake/WakeNote.tsx'
 import { WakeBody, WakePanel } from '../../web/src/components/wake/WakePanel.tsx'
 import { type WakeActions, wakeActions } from '../../web/src/hooks/useWake.ts'
-import { isWakeReply, isWakeView } from '../../web/src/models/wake.ts'
+import { alertChoices, isWakeReply, isWakeView } from '../../web/src/models/wake.ts'
 import type { Board } from '../../web/src/state/BoardProvider.tsx'
 import { PanelProvider } from '../../web/src/state/PanelProvider.tsx'
-import { board, payload, renderInBoard } from './support/board.tsx'
+import { board, item, payload, renderInBoard } from './support/board.tsx'
 import { type FakeElement, FakeWorld } from './support/fake-dom.ts'
 import { byId, canonical, type Element, find, findAll, hasClass, type Node } from './support/markup.ts'
 import { first } from './support/react-commit.ts'
@@ -44,6 +43,7 @@ const CRASHED: WakeView = {
 const SETTINGS: WakeSettingsView = {
   reaper: { enabled: true, idleMinutes: 60, exclude: ['build', 'Проект x 50%'], maxPerRound: 3 },
   telegram: 'auto',
+  resumeLarge: 'summary',
   found: { host: '127.0.0.1:8787' },
   lastError: null,
   log: 'C:\\Users\\Иван Петров\\AppData\\Local\\herdr\\plugins\\agent-board\\wake.log',
@@ -98,6 +98,8 @@ function recorder(): { act: WakeActions; asked: unknown[][] } {
       turn: rec('turn'),
       reaper: rec('reaper'),
       telegram: rec('telegram'),
+      resumeLarge: rec('resumeLarge'),
+      alertTo: rec('alertTo'),
       start: rec('start'),
       again: rec('again'),
       log: rec('log'),
@@ -227,6 +229,12 @@ describe('the panel as drawn', () => {
       ['Off', 'false'],
     ])
     expect(textOf(find([body], el => hasClass(el, 'wake-telegram-line')))).toBe('connected to 127.0.0.1:8787')
+    const large = find([body], el => hasClass(el, 'wake-resume-large'))
+    expect(findAll([large], el => el.tag === 'button').map(b => [textOf(b), b.attrs.get('aria-pressed')])).toEqual([
+      ['From summary', 'true'],
+      ['Full', 'false'],
+      ['Ask me', 'false'],
+    ])
     // The reaper off: no "after".
     const off = bodyOf({ settings: { ...SETTINGS, reaper: { ...SETTINGS.reaper, enabled: false } } })
     expect(findAll([off], el => hasClass(el, 'wake-reaper-after'))).toEqual([])
@@ -415,6 +423,11 @@ test('the panel’s controls ask for what they say', async () => {
   await side.world.fire(auto, 'click')
   await side.world.fire(off, 'click')
   await side.world.fire(side.pick('.wake-launcher'), 'click')
+  // The large-session answer: the one pressed sends nothing.
+  const [summary, full] = side.el.querySelectorAll('.wake-resume-large button')
+  if (!summary || !full) throw new Error('no answers')
+  await side.world.fire(summary, 'click')
+  await side.world.fire(full, 'click')
   // Install for the profile without wake's hooks.
   await side.world.fire(side.pick('.wake-hooks[data-id="work"] button'), 'click')
   expect(asked).toEqual([
@@ -425,8 +438,96 @@ test('the panel’s controls ask for what they say', async () => {
     ['reaper', { exclude: ['build', '/^tmp/'] }],
     ['telegram', 'off'],
     ['launcher'],
+    ['resumeLarge', 'full'],
     ['install', 'work'],
   ])
+})
+
+describe('the session told of the stuck ones (#1389)', () => {
+  const items = [
+    item({ key: 's2', name: 'Ben' }),
+    item({ key: 's1', name: 'Atlas' }),
+    item({ key: '@server-1:0123456789', name: 'Ben' }),
+  ]
+  const picker = (settings: WakeSettingsView, act = recorder().act) =>
+    live(
+      <WakeBody view={RUNNING} settings={settings} log={null} phone={false} canEdit now={NOW} act={act} />,
+      board({ data: payload({ items }) }),
+    )
+
+  test('nobody by default; the board’s sessions by name, twins told apart', () => {
+    const { value, options } = alertChoices({ items }, undefined, translator('en'))
+    expect(value).toBe('')
+    expect(options.map(o => o.label)).toEqual(['Atlas', 'Ben [01234567]', 'Ben [s2]'])
+    const side = picker(SETTINGS)
+    const shown = side.el.querySelectorAll('.wake-alert-to option').map(o => o.textContent)
+    expect(shown).toEqual(['Nobody else', 'Atlas', 'Ben [01234567]', 'Ben [s2]'])
+  })
+
+  test('a pick sends its key and name; the first line sends nobody', async () => {
+    const { act, asked } = recorder()
+    const side = picker({ ...SETTINGS, alertTo: { key: 's2', name: 'Ben' } }, act)
+    const select = side.pick('.wake-alert-to')
+    select.value = '@server-1:0123456789'
+    await side.world.fire(select, 'change')
+    select.value = ''
+    await side.world.fire(select, 'change')
+    expect(asked).toEqual([
+      ['alertTo', { key: '@server-1:0123456789', name: 'Ben' }],
+      ['alertTo', null],
+    ])
+  })
+
+  test('a picked session that left the board stays shown, said so', () => {
+    const gone = { key: 'zz', name: 'Проект 50%' }
+    const { value, options } = alertChoices({ items }, gone, translator('en'))
+    expect([value, options[0]]).toEqual(['zz', { value: 'zz', ref: gone, label: 'Проект 50% (not on the board)' }])
+  })
+
+  describe('the day’s session (#1447)', () => {
+    const PILOT = { installed: true, running: true, version: '1.2.0' }
+    const labels = (data: Parameters<typeof alertChoices>[0], alertTo?: 'day', lang = 'en') => {
+      const { value, options } = alertChoices(data, alertTo, translator(lang))
+      return [value, ...options.map(o => o.label).filter(l => !/^(Atlas|Ben)/.test(l))]
+    }
+    const device = (state: 'online' | 'offline') =>
+      ({ id: 'server-1', title: 'Server', link: { state }, mokupilotStatus: PILOT }) as unknown as NonNullable<
+        BoardPayload['devices']
+      >[number]
+    const today = item({ key: 'dd', name: 'Аня', day: true })
+    const theirs = item({ key: '@server-1:dd', name: 'Аня', day: true })
+
+    test('offered with MokuPilot here or on a device, not without it; says when no day runs', () => {
+      expect(labels({ items })).toEqual([''])
+      expect(labels({ items, mokupilotStatus: { ...PILOT, installed: false } })).toEqual([''])
+      expect(labels({ items, mokupilotStatus: PILOT })).toEqual(['', "The day's session (no day at the moment)"])
+      expect(labels({ items, devices: [device('online')] })).toEqual(['', "The day's session (no day at the moment)"])
+      expect(labels({ items: [...items, today], mokupilotStatus: PILOT })).toEqual(['', "The day's session", 'Аня'])
+      const node = [...items, theirs]
+      expect(labels({ items: node, devices: [device('online')] })).toEqual(['', "The day's session", 'Аня'])
+      // The last day seen there, before the device went away.
+      expect(labels({ items: node, devices: [device('offline')] })[1]).toBe("The day's session (no day at the moment)")
+    })
+
+    test('picked: shown as picked, also where MokuPilot is gone since', () => {
+      expect(labels({ items: [...items, today] }, 'day')).toEqual(['*', "The day's session", 'Аня'])
+      expect(labels({ items }, 'day', 'ru')).toEqual(['*', 'Сессия дня (сейчас дня нет)'])
+      expect(isWakeReply({ view: RUNNING, settings: { ...SETTINGS, alertTo: 'day' } })).toBe(true)
+      expect(isWakeReply({ view: RUNNING, settings: { ...SETTINGS, alertTo: 'today' } })).toBe(false)
+    })
+
+    test('a pick sends the word, not a session', async () => {
+      const { act, asked } = recorder()
+      const side = live(
+        <WakeBody view={RUNNING} settings={SETTINGS} log={null} phone={false} canEdit now={NOW} act={act} />,
+        board({ data: payload({ items: [...items, today] }) }),
+      )
+      const select = side.pick('.wake-alert-to')
+      select.value = '*'
+      await side.world.fire(select, 'change')
+      expect(asked).toEqual([['alertTo', 'day']])
+    })
+  })
 })
 
 describe('what the actions send, and what comes of the answers', () => {
@@ -574,32 +675,6 @@ describe('the toolbar’s quiet note', () => {
       expect([wake.state, canonical(toolbarOf(payload({ wake }), () => {}))]).toEqual([wake.state, without])
     // A page that opens no panel: no note either.
     expect(notesIn(toolbarOf(payload({ wake: CRASHED })))).toEqual([])
-  })
-
-  test('the note opens the panel', async () => {
-    let opened = 0
-    const side = live(<WakeNote onOpen={() => opened++} />, board({ data: payload({ wake: CRASHED }), now: NOW }))
-    expect(side.el.getAttribute('id')).toBe('wake-note')
-    await side.world.fire(side.el, 'click')
-    expect(opened).toBe(1)
-  })
-
-  test('on a phone: no note', () => {
-    expect(
-      onRemotePage(() =>
-        renderInBoard(<WakeNote onOpen={() => {}} />, board({ data: payload({ wake: CRASHED }), now: NOW })),
-      ),
-    ).toEqual([])
-  })
-
-  test('on the board’s own server: the note, which opens the panel there', () => {
-    const nodes = onRemotePage(() =>
-      renderInBoard(
-        <WakeNote onOpen={() => {}} />,
-        board({ data: payload({ wake: CRASHED, server: true }), now: NOW }),
-      ),
-    )
-    expect(texts(findAll(nodes, el => el.attrs.get('id') === 'wake-note'))).toEqual(['Wake stopped'])
   })
 })
 

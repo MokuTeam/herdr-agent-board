@@ -2,7 +2,13 @@
 // grows out of (models/grow.ts draws it), the folder field's list and columns, and the cards of
 // sessions on their way. What the form starts with and lacks is models/launch-form.ts.
 import { baseName, completions, type folderSuggestions } from '../../../src/core/launch/names.ts'
-import { blockerText, type DeviceTitles, deviceName, refusalText } from '../../../src/core/launch/place-text.ts'
+import {
+  blockerText,
+  type DeviceTitles,
+  deviceName,
+  dialogAgent,
+  refusalText,
+} from '../../../src/core/launch/place-text.ts'
 import { turnText } from '../../../src/core/start-gate.ts'
 import type { ColumnId, Item, LaunchView, Translator } from '../../../src/core/types.ts'
 import { FROM_BELOW, type GrowFrom } from './grow.ts'
@@ -163,9 +169,12 @@ export const LOCAL_MS = 15_000
 /** A launch done starting keeps its card this long for herdr to show the session. */
 export const DONE_MS = 30_000
 
-/** A launch of the page's own is still to be shown: the server's board has not got it, and it is recent. */
+/**
+ * A launch of the page's own is still to be shown: the server's board has not got it, nor the start a
+ * node made of it (`asked`, #1574), and it is recent.
+ */
 export const keepsLocal = (l: LaunchView, server: LaunchView[], now: number): boolean =>
-  !server.some(x => x.id === l.id) && now - l.startedAt <= LOCAL_MS
+  !server.some(x => x.id === l.id || x.asked === l.id) && now - l.startedAt <= LOCAL_MS
 
 /** Launches to draw as cards of their own: not yet a session on the board. */
 export function pendingLaunches(
@@ -201,6 +210,8 @@ export function placeholderOf(l: LaunchView): Item {
     launch: l,
     name: l.name,
     category: l.category,
+    // In its sub-lane's group from the start (#1251): a launch has one only while sub-lanes are on.
+    ...(l.subLane ? { subLane: l.subLane } : {}),
     column: launchColumn(l),
     cwd: l.cwd,
     workspace: l.workspace,
@@ -231,7 +242,7 @@ export function stepText(l: LaunchView, t: Translator, launcher: string, devices
   }
   if (l.state === 'done') return t('launch.step.done')
   if (l.resume && l.step === 'agent') return t('archive.step')
-  return t(`launch.step.${l.step}`, { name: launcher })
+  return t(`launch.step.${l.step}`, { name: launcher, agent: dialogAgent(l.agent) })
 }
 
 /** What to do about a failure, by its kind. */

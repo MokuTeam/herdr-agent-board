@@ -176,6 +176,7 @@ function setupAwakeNodeHerdr(
       result: { agent: { agent: 'claude', agent_status: 'idle', agent_session: { value: session } } },
     },
     'agent read': { text: EMPTY_BOX },
+    'pane read': { text: EMPTY_BOX },
     'agent prompt': { result: {} },
   })
 }
@@ -229,6 +230,7 @@ describe('Telegram routing for sessions on nodes (#701)', () => {
           },
           'agent get': { result: { agent: { agent: 'claude', agent_status: 'idle', agent_session: { value: SID2 } } } },
           'agent read': { text: EMPTY_BOX },
+          'pane read': { text: EMPTY_BOX },
           'agent prompt': { result: {} },
         })
       },
@@ -456,6 +458,7 @@ describe('Telegram routing for sessions on nodes (#701)', () => {
         then: { result: { agent: { agent: 'claude', agent_status: 'idle', agent_session: { value: SID } } } },
       },
       'agent read': { text: EMPTY_BOX },
+      'pane read': { text: EMPTY_BOX },
       'agent prompt': { result: {} },
     })
     node.proc.send('refresh')
@@ -603,6 +606,7 @@ describe('Telegram routing for sessions on nodes (#701)', () => {
       },
       'agent get': { result: { agent: { agent: 'claude', agent_status: 'idle', agent_session: { value: SID } } } },
       'agent read': { text: EMPTY_BOX },
+      'pane read': { text: EMPTY_BOX },
       'agent prompt': { result: {} },
     })
     runningSession(join(plain.env.HOME as string, '.claude'), { id: SID, name: 'Plain', cwd: plain.dir, n: 1 })

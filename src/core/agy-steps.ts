@@ -1,8 +1,8 @@
 // The steps of an agy conversation (#1108, #1116): a row of the `steps` table of
 // `<agy root>/conversations/<id>.db` read into its protobuf fields and written back byte for byte, what
 // a step says (readStep), and the steps the board writes (userInputStep and the others). agy publishes
-// no schema: the field numbers were read from agy 1.5.24's own databases, and the fields every one of
-// them held are the ones the codec knows (KNOWN). A field outside that list is reported, not lost.
+// no schema. The field numbers come from agy 1.5.24 and 1.6.0 databases. The codec reports fields
+// outside the known shapes so a move cannot silently drop them.
 import { createHash } from 'node:crypto'
 import {
   bytesField,
@@ -20,6 +20,7 @@ import {
   tryDecodeFields,
   varintField,
 } from './protobuf.ts'
+import { oneLine } from './session-log.ts'
 
 /** The step types agy writes (`step_type`, also field 1 of the payload). */
 export const STEP = {
@@ -123,20 +124,36 @@ export interface AgyCall {
   args: string
 }
 
-/** An image (or other media) inline in a tool result or a user's message. */
+/** An image (or other media) of a tool result or a user's message: its bytes, or none and the file agy keeps it in. */
 export interface AgyMedia {
   mime: string
   bytes: Uint8Array
+  /** Only without bytes. */
+  file?: AgyMediaFile
 }
 
-/** What a step says. Thinking and thought signatures are only counted. */
+/** What a step says of media it holds no bytes of (#1475). It is a stored conversation's word: data, not to be trusted. */
+export interface AgyMediaFile {
+  /** The file agy keeps it in, a path or a file URL; '' when the step names none. */
+  uri: string
+  /** What to call it, on one short line. */
+  name: string
+  /** The file's length in bytes, when the step says it. */
+  size: number | null
+}
+
+/**
+ * What a step says. Thinking and thought signatures are only counted. `notice`: what the model was given
+ * in place of the output of a call that went to the background. `shown`: what it was given of an error,
+ * absent when agy told only the user.
+ */
 export type AgyContent =
   | { kind: 'user'; text: string; left: string[]; media: AgyMedia[] }
   | { kind: 'planner'; text: string; calls: AgyCall[]; thinking: boolean; signatures: number }
-  | { kind: 'tool'; call: AgyCall; output: string; media: AgyMedia[]; error: string }
+  | { kind: 'tool'; call: AgyCall; output: string; media: AgyMedia[]; error: string; notice?: string }
   | { kind: 'system'; text: string; source: string }
   | { kind: 'checkpoint'; text: string }
-  | { kind: 'error' }
+  | { kind: 'error'; shown?: string }
   | { kind: 'unknown' }
 
 /** A step read: when it was made (ms, null without a timestamp), what it says, and the fields the codec does not know. */
@@ -162,22 +179,32 @@ const BODY: Readonly<Record<number, readonly [number, Known]>> = {
       2: 'b',
       3: 'b',
       4: 'b',
-      9: { 1: 'b', 2: 'b', 5: 'b', 23: { 2: 'v', 3: 'v', 4: 'v' } },
+      // The same message as a tool result's 140.2.4, below.
+      9: { 1: 'b', 2: 'b', 5: 'b', 9: 'b', 16: 'v', 23: { 2: 'v', 3: 'v', 4: 'v' }, 25: 'b' },
       12: 'b',
       13: 'b',
       18: 'b',
+      19: 'b', // 1.6.0 input UUID. The prompt and its items are still in 2 and 3.
     },
   ],
   [STEP.PLANNER_RESPONSE]: [20, { 1: 'b', 3: 'b', 6: 'b', 7: CALL, 8: 'b', 11: 'b', 12: 'v', 14: 'b', 15: 'b' }],
-  [STEP.ERROR_MESSAGE]: [24, { 3: 'b', 4: 'v', 5: 'v' }],
+  // 1.6.0 adds a varint (6) to the error. The diagnostic is still in 3. 4 is 1 when the model was told (shownOf).
+  [STEP.ERROR_MESSAGE]: [24, { 3: 'b', 4: 'v', 5: 'v', 6: 'v' }],
   [STEP.CHECKPOINT]: [
     30,
     { 1: 'v', 5: 'b', 11: 'v', 12: 'v', 20: 'b', 21: 'b', 24: 'v', 26: 'b', 27: 'v', 28: 'b', 29: 'b', 30: 'b' },
   ],
   [STEP.SYSTEM_MESSAGE]: [114, { 1: 'b', 2: 'b', 3: 'b', 4: 'b' }],
+  // An image a tool read from a file (140.2.4) says which: display_name (9), the file's name, and source_uri
+  // (25), its file URL, as agy 1.6.4's own schema calls them. The path is in the call's arguments too, so a
+  // move loses nothing with them. The image is in 2, or 2 is empty and it is in the file uri (5) names, a
+  // copy of agy's own (#1475, mediaOf). media_resolution (16) is how closely agy's model was to look at it.
   [STEP.GENERIC]: [
     140,
-    { 1: { 1: 'b', 2: 'b' }, 2: { 1: 'b', 3: 'b', 4: { 1: 'b', 2: 'b', 23: 'b' }, 6: 'b', 7: 'b' } },
+    {
+      1: { 1: 'b', 2: 'b' },
+      2: { 1: 'b', 3: 'b', 4: { 1: 'b', 2: 'b', 5: 'b', 9: 'b', 16: 'v', 23: 'b', 25: 'b' }, 6: 'b', 7: 'b' },
+    },
   ],
 }
 /** Payload fields besides type, status, metadata and the body: an error (31), background task details (147, 148), a response's labels (158). */
@@ -186,7 +213,7 @@ const EXTRA: Readonly<Record<number, Known>> = {
   [STEP.GENERIC]: { 31: 'b', 147: 'b', 148: 'b' },
 }
 
-/** The step types and fields of each that the codec knows: every one agy 1.5.24's databases held. */
+/** Step types with known body shapes from agy 1.5.24 and 1.6.0. */
 export const KNOWN_STEP_TYPES: readonly number[] = Object.keys(BODY)
   .map(Number)
   .sort((a, b) => a - b)
@@ -213,10 +240,25 @@ function msOf(ts: readonly Field[] | undefined): number | null {
   return s === undefined ? null : s * 1000 + Math.floor((int64Of(ts ?? [], 2) ?? 0) / 1e6)
 }
 
-/** Media inline: {1: mime, 2: bytes}. */
+/** Media: {1: mime, 2: bytes}, or without bytes {5: the file agy keeps it in, 9 and 25: what it was read from, 23.2: its length}. */
 function mediaOf(f: Field): AgyMedia {
   const m = decodeFields(f.value as Uint8Array)
-  return { mime: stringOf(m, 1), bytes: bytesOf(m, 2) ?? new Uint8Array() }
+  const mime = stringOf(m, 1)
+  const bytes = bytesOf(m, 2) ?? new Uint8Array()
+  if (bytes.length) return { mime, bytes }
+  const uri = stringOf(m, 5)
+  const name = fileName(stringOf(m, 9) || stringOf(m, 25) || uri)
+  return { mime, bytes, file: { uri, name, size: int64Of(subOf(m, 23) ?? [], 2) ?? null } }
+}
+
+/** The last part of a path or a file URL as one short line, without control or invisible characters. */
+function fileName(from: string): string {
+  let name = from.split(/[\\/]/).pop() ?? ''
+  if (from.startsWith('file:'))
+    try {
+      name = decodeURIComponent(name)
+    } catch {}
+  return oneLine(name) || 'image'
 }
 
 const callOf = (fields: readonly Field[]): AgyCall => ({
@@ -249,6 +291,16 @@ function userItemLeft(bytes: Uint8Array, text: string): string | null {
   return text.includes(ref) || text.includes(path) ? null : 'user_item:mention'
 }
 
+/** The provider diagnostic carried by a native ERROR_MESSAGE. */
+export function agyStepError(step: AgyStep): string {
+  return step.type === STEP.ERROR_MESSAGE ? stringOf(messageOf(step.payload ?? [], 24) ?? [], 3) : ''
+}
+
+/** Whether the error carries the varint at 24.6 seen in agy 1.6.0, regardless of the cause. */
+export function hasAgy16Error(step: AgyStep): boolean {
+  return step.type === STEP.ERROR_MESSAGE && fieldOf(messageOf(step.payload ?? [], 24) ?? [], 6)?.wire === 0
+}
+
 /** What `step` says. Throws a WireError when a field the codec reads as a message is not one. */
 export function readStep(step: AgyStep): AgyStepView {
   const payload = step.payload ?? []
@@ -264,6 +316,30 @@ export function readStep(step: AgyStep): AgyStepView {
   const body = messageOf(payload, bodyN) ?? []
   const fixed = unknown.map(p => p.replace(/^(\d+)\./, '$1:'))
   return { ...base, content: contentOf(step, body, meta, payload), unknown: fixed }
+}
+
+/**
+ * What agy gave its model of a call it took to the background, from 148 {1: the task's id, 2: the path of its
+ * log, 3: the log so far}; undefined for any other call. The step's output is how the task ended, which the
+ * model hears in a system message of its own, if at all. Checked against agy's own requests (#1174): 1178 of
+ * 1178 such results begin so. Most go on with agy's advice for that moment ("YOU MUST TAKE ONE OF THE
+ * FOLLOWING TWO ACTIONS"); the step does not say which, and it is agy's own, so it is left out.
+ */
+function noticeOf(payload: readonly Field[]): string | undefined {
+  const task = subOf(payload, 148) ?? []
+  const [id, path, log] = [stringOf(task, 1), stringOf(task, 2), stringOf(task, 3)]
+  if (!id || !path) return undefined
+  const lines = [`Tool is running as a background task with task id: ${id}`, `Task logs are available at: ${path}`]
+  return [...lines, ...(log ? ['Log output:', log] : [])].join('\n')
+}
+
+/**
+ * What agy gave its model of an error: its short text (24.3.2), when 24.4 says the model was told. In agy's
+ * own requests (#1174) the 16 errors with it are there, and none of the 46 without it.
+ */
+function shownOf(body: readonly Field[]): string | undefined {
+  const text = int64Of(body, 4) ? stringOf(subOf(body, 3) ?? [], 2) : ''
+  return text ? `Error: ${text}` : undefined
 }
 
 function contentOf(step: AgyStep, body: Field[], meta: Field[], payload: Field[]): AgyContent {
@@ -295,20 +371,24 @@ function contentOf(step: AgyStep, body: Field[], meta: Field[], payload: Field[]
     case STEP.GENERIC: {
       const result = messageOf(body, 2) ?? []
       const error = messageOf(payload, 31)
+      const notice = noticeOf(payload)
       return {
         kind: 'tool',
         call: callOf(messageOf(meta, 4) ?? []),
         output: stringOf(result, 1),
         media: fieldsOf(result, 4).map(mediaOf),
         error: error ? stringOf(error, 2) : '',
+        ...(notice !== undefined && { notice }),
       }
     }
     case STEP.SYSTEM_MESSAGE:
       return { kind: 'system', text: stringOf(body, 1), source: stringOf(body, 3) }
     case STEP.CHECKPOINT:
       return { kind: 'checkpoint', text: stringOf(body, 5) }
-    default:
-      return { kind: 'error' }
+    default: {
+      const shown = shownOf(body)
+      return { kind: 'error', ...(shown !== undefined && { shown }) }
+    }
   }
 }
 

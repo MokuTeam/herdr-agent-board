@@ -26,6 +26,8 @@ import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { basename, dirname, resolve } from 'node:path'
 import { type BoardDb, DbError, openDb } from '../adapters/db.ts'
+import { anyAnswerGrant, anyConfirmGrant, markedNote } from '../adapters/owner-services.ts'
+import { noteAsk } from '../adapters/service-answers.ts'
 import {
   childrenOf,
   entriesOf,
@@ -44,13 +46,20 @@ import {
   type AskSpec,
   askSpec,
   type CardDecision,
+  checkConfirm,
   type DecisionsConfig,
+  isServiceFlag,
+  PI_NO_CONFIRM,
   type ReservedDecision,
+  SERVICE_CONFIRM,
+  SERVICE_OK,
 } from '../core/decisions.ts'
+import { t } from '../core/lang.ts'
 import { OWNER_THREAD_SUBS } from '../core/master-relay.ts'
 import { hasDecisionFlags, KEPT_SUBS, type UplinkSettled } from '../core/node-uplink.ts'
 import { nodeConfig, parseNodeKey } from '../core/nodes.ts'
 import { OWNER } from '../core/owner-watch.ts'
+import { splitLane, subLanesOn } from '../core/sub-lanes.ts'
 import { parseTaskFile, TaskFileError } from '../core/thread-import.ts'
 import type { Config } from '../core/types.ts'
 import { caseBriefText, caseHeadLines, caseSessionViews, isCase, sameRef, sameRefNote } from '../core/work-cases.ts'
@@ -81,6 +90,7 @@ import {
   type Watch,
   writeLine,
 } from '../core/work-threads.ts'
+import type { ThreadsView } from '../services/closed-veil.ts'
 import { importTaskFile } from '../services/thread-import.ts'
 import { type CaseResolvers, readCase } from '../services/work-cases.ts'
 import { requestShare } from '../services/work-share.ts'
@@ -101,7 +111,7 @@ import {
   type Written,
   watch,
 } from '../services/work-threads.ts'
-import { giveVerdict, type SelfAnswer, verdictGate } from '../services/work-verify.ts'
+import { asksOut, giveVerdict, type SelfAnswer, verdictGate } from '../services/work-verify.ts'
 import { callBoard, forwardNodeCall, type NodeCall, type NodeCallAnswer, type OwnerCallBody } from './node-call.ts'
 
 export type { NodeCall, NodeCallAnswer }
@@ -124,8 +134,9 @@ board thread open <key>
 board thread import <task board file> [--lane <id>]
 board thread share <key> <name|team|channel> [--history]
   <key>: a key (atlas-12), the first 8 characters of an id, or a bare number in your lane. Every
-  command takes --json. A thread's creator hears of its status changes, its assignee of the owner's
-  answers: one line, "[board reminder from threads] atlas-13 done: <summary>", never its own changes.
+  command takes --json. A thread's creator hears of its status changes; its assignee that it was handed
+  over, then what the creator and the owner write in it: one line, "[board reminder from threads]
+  atlas-13 done: <summary>", never its own changes.
   --notify <session>: delivers the entry to that session at once, waking it if it sleeps (repeatable; name or key, as board send takes).
   watch --owner: whatever starts or stops waiting on the owner, any lane, a card's board ask too, as
   "[board reminder from asks] anna asks the owner: <question> · ben: settled"; not your own.
@@ -139,13 +150,16 @@ board thread post <key> --accept "<check>"
 board thread set <key> --verify on|off
 board thread verdict <key> pass|fail|unsure [--file <report>] "<one line>"
   On a thread with --verify, a session's done is held until a verifier the board starts checks it
-  against the --accept lines; only that verifier gives the verdict, a pass with its report as --file.`
+  against the --accept lines; only that verifier gives the verdict, a pass with its report as --file.
+  The second fail in a row and an unsure are for the session that made the thread (the owner when it
+  is not there): it accepts the work with board thread done <key> "<summary>", or sends it back with
+  board thread post <key> --status doing "<what to fix>".`
 
 /** What the usage says more while case files are on (#488). */
 export const CASES_USAGE = `case files (#488):
-board thread new [--lane <id>] [--ref <ticket id or link>] [--to <Codex session> --continue] "<title>"
+board thread new [--lane <id>] [--ref <ticket id or link>] [--to <Claude Code or Codex session> --continue] "<title>"
 board thread set <key> --ref <r|none>
-board thread set <key> --continue on|off      Codex checkpoint continuation, creator or owner
+board thread set <key> --continue on|off      Checkpoint continuation, creator or owner
 board thread list --ref <r>                    the threads with that reference, closed ones too
 board thread post <key> --state "<where it stands, what is next, what it waits on>"
 board thread done <key> --state "<where it stands>" ["<summary>"]
@@ -155,7 +169,18 @@ board thread brief <key>                       the case for a fresh session: sta
 
 /** The usage, with the case files' lines while they are on. */
 const usageText = (cfg: ThreadsConfig | null): string =>
-  [THREAD_USAGE, ...(cfg?.cases ? [CASES_USAGE] : []), ...(cfg?.verify ? [VERIFY_USAGE] : [])].join('\n')
+  [
+    // `--service-ok` (#1402) only where some owner service holds the answer grant.
+    // `--service-confirm` (#1647) only where one holds the further grant.
+    anyAnswerGrant()
+      ? THREAD_USAGE.replace(
+          '(the flags: decisions on)',
+          anyConfirmGrant() ? '$& [--service-ok | --service-confirm]' : '$& [--service-ok]',
+        )
+      : THREAD_USAGE,
+    ...(cfg?.cases ? [CASES_USAGE] : []),
+    ...(cfg?.verify ? [VERIFY_USAGE] : []),
+  ].join('\n')
 
 /** The flags each command takes: with a value, and bare. `--json` and `--help` go with every one. */
 const FLAGS: Record<string, { values: readonly string[]; bare: readonly string[] }> = {
@@ -191,6 +216,7 @@ function withoutDecisionFlags(args: readonly string[]): string[] {
       i++
       continue
     }
+    if ((cut < 0 || i < cut) && isServiceFlag(a)) continue
     out.push(a)
   }
   return out
@@ -259,7 +285,7 @@ export function parseArgs(
   sub: string,
   rest: readonly string[],
   cases = false,
-  o: { decisions?: boolean; verify?: boolean; paired?: boolean } = {},
+  o: { decisions?: boolean; verify?: boolean; paired?: boolean; subLanes?: boolean } = {},
 ): Args {
   const flags = flagsOf(sub, cases, o.verify, o.paired)
   // Decisions off (#487): `ask` takes no value flag, as on main, so what it prints is main's.
@@ -274,11 +300,13 @@ export function parseArgs(
       break
     }
     if (known.values.includes(a)) {
-      const v = rest[i + 1]
-      if (v === undefined) throw new Usage(`${a} needs a value`)
+      const given = rest[i + 1]
+      if (given === undefined) throw new Usage(`${a} needs a value`)
+      // Threads stay per lane (#1251): while sub-lanes are on, --lane lane/sub is its lane.
+      const v = o.subLanes && a === '--lane' ? splitLane(given).lane : given
       values.set(a, [...(values.get(a) ?? []), v])
       i++
-    } else if (known.bare.includes(a) || EVERY.includes(a)) bare.add(a)
+    } else if (known.bare.includes(a) || EVERY.includes(a) || (sub === 'ask' && isServiceFlag(a))) bare.add(a)
     else if (a.startsWith('--') && flags) throw unknownFlag(sub, a)
     else words.push(a)
   }
@@ -297,8 +325,14 @@ export interface ThreadAskSettled {
 }
 
 export interface ThreadCmdContext {
+  /** Set for a session of a closed profile (#1642): what of the threads it may read and write. */
+  closed?: ThreadsView | undefined
+  /** A node of an older board (#1402): its --service-ok does not count. */
+  noServiceOk?: boolean
+  /** Nor its --service-confirm. */
+  noServiceConfirm?: boolean
   /** `node`: this board is a node, and every command goes to its master (#508). */
-  cfg: Pick<Config, 'threads' | 'port' | 'node' | 'nodes'>
+  cfg: Pick<Config, 'threads' | 'port' | 'node' | 'nodes' | 'subLanes'>
   /** Who runs it: the session (its card key and name), or the owner outside one. */
   actor: Party
   /** The session's lane (its card's category, else the folder's), null outside one. */
@@ -326,6 +360,8 @@ export interface ThreadCmdContext {
       thread: { id: string; key: string; ask?: string }
       reserved?: ReservedDecision | undefined
     },
+    /** The thread ask's entry id: the card keeps it with a plain question (#1402). */
+    entry?: string,
   ) => unknown
   /**
    * Decisions (#487): the question's id and default taken before the thread's question is written
@@ -437,17 +473,33 @@ export async function threadCmd(rest: readonly string[], ctx: ThreadCmdContext):
       else out(usageText(cfg))
       return 0
     }
+    if (ctx.closed) {
+      // A closed profile (#1642): its lane's threads, among the sessions of its own profile. No case
+      // files, verifier, continuation or owner's watch, and nothing shared.
+      const flag = flags.find(f => /^--(ref|verify|accept|continue|owner)(=|$)/.test(f))
+      if (!CLOSED_SUBS.has(sub) || flag)
+        throw new ThreadError(
+          'closed',
+          `board thread ${sub}${flag ? ` ${flag}` : ''}: not available to sessions of this profile`,
+        )
+    }
     // On a node every command goes to the master, which holds the threads (#508): this computer's
     // database is not opened. Without `node` the command runs here, as it always has.
     // Decisions (#781): a question with options goes too, and the master holds it.
     // `open` stays here (#849): it raises this computer's board window, as a notification clicked does,
     // and the node's board passes the reveal on to the master's page in it (#841).
     if (nodeConfig(ctx.cfg.node) && sub === 'open') return await openOnNode(args, ctx, out, json)
+    // Looked at where the session runs, so on a node before the command leaves it (#1647).
+    if (sub === 'ask' && args.includes(SERVICE_CONFIRM) && ctx.actor.kind === 'session') {
+      const { piUnheard } = await import('../services/service-answers.ts')
+      if (piUnheard(ctx.actor.key)) throw new ThreadError('decisions', PI_NO_CONFIRM)
+    }
     if (nodeConfig(ctx.cfg.node)) return await forward(sub, args, ctx, out, json)
     const a = parseArgs(sub, args, !!cfg?.cases, {
       decisions: !!ctx.decisions,
       verify: !!cfg?.verify,
       paired: !!ctx.cfg.nodes || (ctx.actor.kind === 'session' && !!parseNodeKey(ctx.actor.key)),
+      subLanes: subLanesOn(ctx.cfg),
     })
     const base = `http://127.0.0.1:${typeof ctx.cfg.port === 'number' ? ctx.cfg.port : 12422}/`
 
@@ -469,6 +521,25 @@ export async function threadCmd(rest: readonly string[], ctx: ThreadCmdContext):
     const self = ctx.actor.kind === 'session' ? ctx.actor.key : ''
     const said = cfg.verify && self ? (line: string) => out(hideVerifiers(db as BoardDb, line, self)) : out
     const run = new Run(db, cfg, { ...ctx, lane }, a, base, now, said, json)
+    if (ctx.closed && ['new', 'set', 'watch', 'unwatch'].includes(sub)) {
+      // Another lane is not there for it.
+      const other = a.one('--lane')
+      if (other !== undefined && other.toLowerCase() !== ctx.closed.lane)
+        throw new ThreadError('no_lane', `no lane "${other}"`)
+    }
+    if (ctx.closed && ['post', 'done', 'ask', 'set'].includes(sub)) {
+      // What a write prints may name who waits on whom: a closed session gets the key alone.
+      const head = run.thread(a.words[0])
+      const quiet = new Run(db, cfg, { ...ctx, lane }, a, base, now, () => {}, json)
+      try {
+        await quiet.dispatch(sub)
+      } catch (err) {
+        if (err instanceof Usage) throw err
+        throw new ThreadError('closed', `${head.key}: the board refused it`)
+      }
+      if (!quiet.exitCode) out(json ? JSON.stringify({ ok: true, key: head.key }) : `ok · ${head.key}`)
+      return quiet.exitCode
+    }
     await run.dispatch(sub)
     return run.exitCode
   } catch (err) {
@@ -487,7 +558,8 @@ export async function threadCmd(rest: readonly string[], ctx: ThreadCmdContext):
  * there is none (services/web-open.ts), and the thread shown in it: the node's board tells the
  * master's page there (#841). The master is not asked to open anything: it would raise its own window
  * (core/node-uplink.ts NOT_FROM_NODE). A session's or not; the key in full, as the lane's bare
- * numbers live on the master. What it prints is what `open` prints on a board without `node`.
+ * numbers live on the master. What it prints is what `open` prints on a board without `node`; when
+ * nothing was opened it fails (#1575).
  */
 async function openOnNode(
   args: readonly string[],
@@ -507,7 +579,7 @@ async function openOnNode(
   const r = ctx.openBoard ? await ctx.openBoard(key) : { ok: false as const, error: 'cannot open the board' }
   if (json) out(JSON.stringify({ ok: r.ok, key, url, ...(!r.ok && { message: r.error }) }))
   else out(r.ok ? `ok · ${key} · ${url}` : `${r.error} · ${key} · ${url}`)
-  return 0
+  return r.ok ? 0 : 1
 }
 
 /**
@@ -568,6 +640,9 @@ async function forward(
     lane: ctx.lane,
     files,
     ...(self && { self }),
+    // The master holds the threads, so it is the one to hold a closed session to its own (#1642).
+    ...(ctx.closed && { closed: true }),
+    ...(sub === 'ask' && { own: !ctx.own || (await ctx.own()) }),
   }
   const answer = await (ctx.call ?? callBoard(ctx.cfg.port))(body)
   if (!answer) return fail('board', 'the board does not run on this computer: nothing was sent')
@@ -584,7 +659,7 @@ async function forward(
       .trim()
     if (!question) return
     if (answered && ctx.setNodeAsk) ctx.setNodeAsk(question, answered)
-    else ctx.setAsk?.(question)
+    else ctx.setAsk?.(question, undefined, answer.state === 'answered' ? answer.ask : undefined)
   }
   if (answer.state === 'answered') {
     for (const line of answer.out) out(line)
@@ -623,6 +698,20 @@ function hideVerifiers(db: BoardDb, line: string, self: string): string {
 
 const looksLikePeer = (word: string): boolean => word.includes('@') && !parseNodeKey(word)
 
+/** What a closed profile's session may do with threads (#1642). */
+const CLOSED_SUBS: ReadonlySet<string> = new Set([
+  'list',
+  'show',
+  'changes',
+  'post',
+  'done',
+  'ask',
+  'new',
+  'set',
+  'watch',
+  'unwatch',
+])
+
 class Run {
   exitCode = 0
 
@@ -653,7 +742,27 @@ class Run {
 
   thread(word: string | undefined): ThreadHead {
     if (!word) throw new Usage('which thread? give its key')
-    return findThread(this.db, word, this.ctx.lane)
+    const closed = this.ctx.closed
+    if (!closed) return findThread(this.db, word, this.ctx.lane)
+    // A thread it may not see and one that is not there answer alike (#1642).
+    const none = new ThreadError('not_found', `no thread "${word}" on this board`)
+    let head: ThreadHead
+    try {
+      head = findThread(this.db, word, this.ctx.lane)
+    } catch {
+      throw none
+    }
+    if (!closed.sees(head, entriesOf(this.db, head.id))) throw none
+    return head
+  }
+
+  /** Whether the caller reads this thread: every caller but a closed session reads them all. */
+  seen(head: ThreadHead): boolean {
+    return !this.ctx.closed || this.ctx.closed.sees(head, entriesOf(this.db, head.id))
+  }
+
+  veil<T>(value: T): T {
+    return this.ctx.closed ? this.ctx.closed.veil(value) : value
   }
 
   /** The session running it, for what only a session has (watches, changes). */
@@ -703,6 +812,11 @@ class Run {
         : w.entry.out === 'held'
           ? { out: 'held', reason: "the owner's own: send it from the board's page" }
           : undefined
+    // A closed session gets the key alone: the head may name who is not its own.
+    if (this.ctx.closed) {
+      this.out(this.json ? JSON.stringify({ ok: true, key: w.head.key }) : `ok · ${w.head.key}`)
+      return
+    }
     if (this.json) {
       this.out(
         JSON.stringify({
@@ -745,7 +859,9 @@ class Run {
         const toWord = a.one('--to')
         const to = toWord ? await this.party(toWord, '--to') : null
         const rawToLane =
-          !explicitLane && to?.kind === 'session' && this.ctx.sessionLane ? await this.ctx.sessionLane(to.key) : null
+          !explicitLane && !this.ctx.closed && to?.kind === 'session' && this.ctx.sessionLane
+            ? await this.ctx.sessionLane(to.key)
+            : null
         const toLane = rawToLane && LANE.test(rawToLane.toLowerCase()) ? rawToLane.toLowerCase() : null
         const lane = explicitLane ?? toLane ?? this.ctx.lane
         if (!lane)
@@ -874,6 +990,20 @@ class Run {
         const spec = decisions
           ? askSpec(question, a.all('--option'), a.one('--recommend'), a.one('--default-after'), decisions)
           : null
+        // Nor on a question asked for another session, with --session.
+        const flag = a.has(SERVICE_CONFIRM) ? 'confirm' : a.has(SERVICE_OK) ? 'ok' : undefined
+        // Refused before anything is written.
+        if (flag === 'confirm' && this.ctx.closed)
+          throw new ThreadError('decisions', 'a session of a closed profile cannot ask for a confirmation')
+        if (flag === 'confirm') checkConfirm(spec)
+        if (flag === 'confirm' && this.ctx.own && !(await this.ctx.own()))
+          throw new ThreadError(
+            'decisions',
+            "--service-confirm is for the session's own question: the session --session names did not ask it",
+          )
+        const takes = !this.ctx.noServiceOk && !(flag === 'confirm' && this.ctx.noServiceConfirm)
+        const mark = takes && (!this.ctx.own || (await this.ctx.own())) ? flag : undefined
+        if (spec && mark) spec.service = mark
         const head = this.thread(key)
         const session = this.ctx.actor.kind === 'session'
         // Options and a default only on the session's own question: its default would be typed in as
@@ -898,9 +1028,20 @@ class Run {
           ? await this.ctx.setAsk?.(
               w.head.waitingOn,
               spec ? { spec, thread: { id: w.head.id, key: w.head.key, ask: w.entry.id }, reserved } : undefined,
+              // Only where a service may answer (#1402): else the card is written as it was.
+              anyAnswerGrant() ? w.entry.id : undefined,
             )
           : undefined
-        return this.wrote(w, typeof extra === 'string' && extra ? [extra] : [])
+        // A service may answer it only when marked (#1402); the decision, when there is one, is noted with it.
+        let hint = false
+        try {
+          const granted = session && noteAsk([w.entry.id], mark, w.entry.at)
+          hint = granted && !flag && !this.ctx.noServiceOk
+        } catch {}
+        return this.wrote(w, [
+          ...(typeof extra === 'string' && extra ? [extra] : []),
+          ...(hint ? [`note: ${t(markedNote())}`] : []),
+        ])
       }
       case 'set': {
         const head = this.thread(a.words[0])
@@ -917,7 +1058,7 @@ class Run {
           throw new Usage(`--verify is on or off, not "${verify}"`)
         const assignee = assigneeWord !== undefined ? await this.party(assigneeWord, '--assignee') : undefined
         const assigneeLane =
-          lane === undefined && assignee?.kind === 'session' && this.ctx.sessionLane
+          lane === undefined && !this.ctx.closed && assignee?.kind === 'session' && this.ctx.sessionLane
             ? await this.ctx.sessionLane(assignee.key)
             : undefined
         const continuationHolder = assignee === undefined ? head.assignee : assignee
@@ -996,11 +1137,16 @@ class Run {
         const self = await this.ctx.self?.().catch((err: unknown) => ({
           why: err instanceof Error ? err.message : String(err),
         }))
+        // Who made the thread settles it in the owner's place, while it is on the board (#1189).
+        const by = head.createdBy
+        const creator =
+          by.kind === 'session' && asksOut(head, outcome) ? await this.ctx.findNotify?.(by.key).catch(() => null) : null
         const w = giveVerdict(this.write, head, {
           outcome,
           line: words.join(' '),
           files: a.all('--file'),
           self: self ?? null,
+          creator: creator ?? null,
         })
         return this.wrote(w, [`verdict ${outcome}`])
       }
@@ -1055,24 +1201,29 @@ class Run {
   }
 
   async show(): Promise<void> {
-    const head = this.thread(this.a.words[0])
+    const found = this.thread(this.a.words[0])
+    const head = this.veil(found)
     const full = this.a.has('--full')
     const since = intOf(this.a.one('--since'), '--since')
     const last = intOf(this.a.one('--last'), '--last')
-    const entries =
+    const read =
       since !== undefined
         ? entriesOf(this.db, head.id, { since, shared: sharingOf(head) !== null })
         : full && last === undefined
           ? entriesOf(this.db, head.id)
           : entriesOf(this.db, head.id, { last: last ?? SHOW_LAST })
+    const entries = this.veil(read)
     const total = entryCount(this.db, head.id)
-    const kids = childrenOf(this.db, head.id)
-    const parent = head.parent ? getThread(this.db, head.parent) : null
+    const kids = childrenOf(this.db, head.id).filter(k => this.seen(k))
+    const above = head.parent ? getThread(this.db, head.parent) : null
+    const parent = above && this.seen(above) ? above : null
     const link = threadLink(this.base, head.key)
     // Case files (#488): a case's reference, state and sessions in the head, while they are on; a
     // thread that is no case is shown as before, and nobody is asked where its sessions are.
     const c =
-      this.cfg.cases && isCase(head) ? await readCase(this.db, head, this.ctx.cases ?? {}, { reminders: false }) : null
+      this.cfg.cases && !this.ctx.closed && isCase(head)
+        ? await readCase(this.db, head, this.ctx.cases ?? {}, { reminders: false })
+        : null
     const fileAt = await this.resolveFiles(entries)
     if (this.json) {
       this.out(
@@ -1142,6 +1293,7 @@ class Run {
       const lane = a.one('--lane') ?? (all ? undefined : (this.ctx.lane ?? undefined))
       heads = listThreads(this.db, { ...(lane && { lane }), closed, ...(status && { status }) })
     }
+    if (this.ctx.closed) heads = this.veil(heads.filter(h => this.seen(h)))
     // Open ones first, then the closed ones asked for; the newest change first within each.
     heads.sort((x, y) => Number(!isOpen(x.status)) - Number(!isOpen(y.status)) || y.updatedAt - x.updatedAt)
     const shown = all ? heads : heads.slice(0, LIST_MAX)
@@ -1164,8 +1316,11 @@ class Run {
     const all = this.a.has('--all')
     // More than a screen: the newest are shown and nothing is marked read, so none is lost.
     const r = changesFor(this.write, me.key, { peek: this.a.has('--peek'), shown: all ? Infinity : LIST_MAX })
-    const shown = all ? r.changes : r.changes.slice(0, LIST_MAX)
-    const more = r.changes.length - shown.length
+    const changes = this.ctx.closed
+      ? r.changes.filter(c => this.seen(c.head)).map(c => ({ ...c, head: this.veil(c.head) }))
+      : r.changes
+    const shown = all ? changes : changes.slice(0, LIST_MAX)
+    const more = changes.length - shown.length
     if (this.json) {
       this.out(
         JSON.stringify({

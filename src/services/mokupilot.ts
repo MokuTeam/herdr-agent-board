@@ -8,7 +8,7 @@
 import { type SpawnOptions, spawn } from 'node:child_process'
 import { existsSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { cwdOf } from '../adapters/claude-home.ts'
+import { transcriptCwd } from '../adapters/claude-home.ts'
 import { readMokupilotApp } from '../adapters/mokupilot-app.ts'
 import { isAlive } from '../adapters/process.ts'
 import { mokupilotCommand, mokupilotLocalCommand, readText } from '../adapters/setup-facts.ts'
@@ -175,7 +175,8 @@ export async function startCall(
     isRegisteredNodeViewer(viewer, nodeAddresses ? nodeAddresses() : configuredNodeAddresses(nodesConfig(cfg.nodes)))
   if (isClaude && !nodeCall && profiles && profileEnv && decided.resolved === 'link' && !registeredNode) {
     const board = profiles.inherited?.title || profiles.inheritedDir
-    return { ok: false, error: t('mokupilot.err.profile', { board, profile: profileLabel(item, profiles) }) }
+    const text = nodesConfig(cfg.nodes) ? 'mokupilot.err.profileNode' : 'mokupilot.err.profile'
+    return { ok: false, error: t(text, { board, profile: profileLabel(item, profiles) }) }
   }
   const where: Where = {
     resolved: decided.resolved,
@@ -199,7 +200,7 @@ export async function startCall(
     ? nodeCall.cwd
     : isClaude
       ? await (async () => {
-          const recorded = (item.transcript && (await cwdOf(item.transcript))) || item.cwd || ''
+          const recorded = await transcriptCwd(item.transcript, item.cwd)
           return recorded && isDir(recorded) ? recorded : ''
         })()
       : item.cwd && isDir(item.cwd)

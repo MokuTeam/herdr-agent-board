@@ -4,8 +4,11 @@
 // and what the takeover at wake's first start did; what an edit of the reaper's fields sends; and the switches shown as sent until the board says the
 // same (its config watcher reads config.json a moment later). The payload's `wake`, GET /api/wake's
 // answer and Switch over's are read through their guards.
+import { parseNodeKey } from '../../../src/core/node-key.ts'
+import type { BoardPayload } from '../../../src/core/payload.ts'
+import { type AlertTo, alertToOf, dayOn, pickedOn } from '../../../src/core/stuck.ts'
 import type { Translator } from '../../../src/core/types.ts'
-import type { ReaperConfig, TelegramMode } from '../../../src/core/wake/config.ts'
+import { RESUME_LARGE, type ReaperConfig, type ResumeLarge, type TelegramMode } from '../../../src/core/wake/config.ts'
 import type { WakeState } from '../../../src/core/wake/status.ts'
 import type { Switched, WakeSettingsView, WakeView } from '../../../src/core/wake/view.ts'
 import { shortWhen } from '../../../src/core/when-format.ts'
@@ -37,6 +40,7 @@ export const isWakeView = (v: unknown): v is WakeView =>
   typeof v.port === 'number' &&
   (v.error === undefined || typeof v.error === 'string') &&
   (v.crashes === undefined || typeof v.crashes === 'number') &&
+  (v.retryAt === undefined || typeof v.retryAt === 'number') &&
   (v.downSince === undefined || isNumberOrNull(v.downSince)) &&
   (v.telegram === undefined || (isRecord(v.telegram) && ROUTER_STATES.has(v.telegram.state)))
 
@@ -66,6 +70,8 @@ const isSettings = (v: unknown): v is WakeSettingsView =>
   Array.isArray(v.reaper.exclude) &&
   v.reaper.exclude.every(s => typeof s === 'string') &&
   (v.telegram === 'auto' || v.telegram === 'off') &&
+  RESUME_LARGE.some(m => m === v.resumeLarge) &&
+  (v.alertTo === undefined || alertToOf(v.alertTo) !== null) &&
   (v.found === null || (isRecord(v.found) && typeof v.found.host === 'string')) &&
   (v.lastError === null || typeof v.lastError === 'string') &&
   typeof v.log === 'string' &&
@@ -96,8 +102,11 @@ export function stateLine(view: WakeView, t: Translator, now: number): string {
       return view.asleep > 0 ? t('wake.state.offAsleep', { n: view.asleep }) : t('wake.state.off')
     case 'running':
       return t('wake.state.running', { time: shortWhen(view.since ?? now, t, now), n: view.asleep })
-    case 'crashed':
-      return t('wake.state.crashed', { n: view.crashes ?? 0, error: firstLine(view.error ?? '') }).trim()
+    case 'crashed': {
+      const line = t('wake.state.crashed', { n: view.crashes ?? 0, error: firstLine(view.error ?? '') }).trim()
+      if (view.retryAt === undefined) return line
+      return `${line.replace(/\.?$/, '.')} ${t('wake.state.nextTry', { time: shortWhen(view.retryAt, t, now) })}`
+    }
     case 'portTaken': {
       // The separate herdr-wake plugin's router on the port: what wake said of it, which names it
       // (another port would run two wakes); any other program, the line in the board's language.
@@ -109,15 +118,19 @@ export function stateLine(view: WakeView, t: Translator, now: number): string {
   }
 }
 
-// On, but not running: what the toolbar's note waits a minute on.
+// On, but not running: what the Status popover's note waits a minute on.
 const DOWN: ReadonlySet<WakeView['state']> = new Set(['crashed', 'notRunning', 'portTaken', 'starting'])
 
-/** The toolbar's "Wake stopped": wake on, not running (nor off or held) for more than a minute, by `downSince`. */
+/** The Status popover's "Wake stopped": wake on, not running (nor off or held) for more than a minute, by `downSince`. */
 export function noteShown(view: WakeView | undefined, now: number): boolean {
   if (!view?.on || !DOWN.has(view.state)) return false
   const since = view.downSince
   return typeof since === 'number' && now - since > NOTE_AFTER_MS
 }
+
+/** The note's words: "Wake stopped", with the next try's time while one is due. */
+export const noteText = (view: WakeView, t: Translator, now: number): string =>
+  view.retryAt === undefined ? t('wake.stopped') : t('wake.stoppedRetry', { time: shortWhen(view.retryAt, t, now) })
 
 export type WakeButton = 'start' | 'again' | 'log'
 
@@ -222,11 +235,49 @@ export function excludeEdited(board: string[], typed: string): string[] | null {
   return JSON.stringify(list) === JSON.stringify(board) ? null : list
 }
 
+/** The day's session in the list below: no card's key, as a key is a file's name. */
+const DAY = '*'
+
+/**
+ * The sessions "Tell of a stuck session" offers, by name: the board's own and its devices', two of one
+ * name told apart by their ids; before them the day's session (#1447), where MokuPilot is on this
+ * computer or on a device, with a word when no day runs. `value`: the picked one's, a session as it is on
+ * the board now ('' for none); one that is not there stays in the list, said so.
+ */
+export function alertChoices(
+  data: Pick<BoardPayload, 'items' | 'devices' | 'mokupilotStatus'> | null | undefined,
+  alertTo: AlertTo | undefined,
+  t: Translator,
+): { value: string; options: { value: string; ref: AlertTo; label: string }[] } {
+  const items = data?.items ?? []
+  const devices = (data?.devices ?? []).filter(d => !d.revoked)
+  const named = items.filter(i => !!i.name && !i.projectMasterOffline)
+  const options: { value: string; ref: AlertTo; label: string }[] = named
+    .map(({ key, name }) => {
+      const twin = named.some(i => i.name === name && i.key !== key)
+      const label = twin ? `${name} [${(parseNodeKey(key)?.key ?? key).slice(0, 8)}]` : name
+      return { value: key, ref: { key, name }, label }
+    })
+    .sort((a, b) => a.label.localeCompare(b.label, t.lang))
+  const day = dayOn(items, id => devices.some(d => d.id === id && d.link?.state === 'online'))
+  if (alertTo === 'day' || day || [data, ...devices].some(d => d?.mokupilotStatus?.installed))
+    options.unshift({ value: DAY, ref: 'day', label: t(day ? 'wake.alertTo.day' : 'wake.alertTo.noDay') })
+  if (!alertTo) return { value: '', options }
+  if (alertTo === 'day') return { value: DAY, options }
+  const now = pickedOn(alertTo, named)
+  if (now) return { value: now.key, options }
+  const label = t('wake.alertTo.gone', { name: alertTo.name || alertTo.key })
+  return { value: alertTo.key, options: [{ value: alertTo.key, ref: alertTo, label }, ...options] }
+}
+
 /** What the panel sent and the board does not say yet: the main switch, the reaper's fields, Telegram's mode. */
 export interface WakePending {
   on?: boolean
   reaper?: Partial<Pick<ReaperConfig, 'enabled' | 'idleMinutes' | 'exclude'>>
   telegram?: TelegramMode
+  resumeLarge?: ResumeLarge
+  /** null: nobody. */
+  alertTo?: AlertTo | null
 }
 
 /** The view and settings with what was sent over them. */
@@ -235,12 +286,16 @@ export function withPending(
   settings: WakeSettingsView | null,
   pending: WakePending,
 ): { view: WakeView | undefined; settings: WakeSettingsView | null } {
+  const { alertTo, ...kept } = settings ?? {}
+  const told = pending.alertTo === undefined ? alertTo : pending.alertTo
   return {
     view: view && pending.on !== undefined ? { ...view, on: pending.on } : view,
     settings: settings && {
-      ...settings,
+      ...(kept as WakeSettingsView),
+      ...(told && { alertTo: told }),
       reaper: { ...settings.reaper, ...pending.reaper },
       telegram: pending.telegram ?? settings.telegram,
+      resumeLarge: pending.resumeLarge ?? settings.resumeLarge,
     },
   }
 }
@@ -256,6 +311,10 @@ export function settledPending(
   const left: WakePending = {}
   if (pending.on !== undefined && view?.on !== pending.on) left.on = pending.on
   if (pending.telegram !== undefined && settings?.telegram !== pending.telegram) left.telegram = pending.telegram
+  if (pending.resumeLarge !== undefined && settings?.resumeLarge !== pending.resumeLarge)
+    left.resumeLarge = pending.resumeLarge
+  if (pending.alertTo !== undefined && !(settings && same(settings.alertTo ?? null, pending.alertTo)))
+    left.alertTo = pending.alertTo
   const reaper = Object.fromEntries(
     Object.entries(pending.reaper ?? {}).filter(
       ([k, v]) => !settings || !same(settings.reaper[k as keyof ReaperConfig], v),

@@ -58,6 +58,14 @@ function sources(over: Partial<StatusSources> = {}): StatusSources {
 }
 
 describe('the status', () => {
+  test('a handoff counts as a start to its end, and as one with its launch (#1499)', async () => {
+    const launches = async (...handoffs: string[]) =>
+      (await createNodeStatus(sources({ handoffs: () => handoffs })).answer())?.launches
+    expect(await launches()).toBe(2)
+    expect(await launches('1')).toBe(2)
+    expect(await launches('1', '3')).toBe(3)
+  })
+
   test("the answer of 6.3, field for field, from a Linux node's facts", async () => {
     let asked = ''
     const status = createNodeStatus(
@@ -70,6 +78,7 @@ describe('the status', () => {
     )
     expect(await status.answer()).toEqual({
       api: 1,
+      closedRule: true,
       id: 'server-1',
       version: '0.1.0',
       commit: 'ee32fc89',
@@ -87,9 +96,29 @@ describe('the status', () => {
         { id: 'work', loggedIn: false, bundle: null },
       ],
       agents: ['claude'],
+      spendMaxDays: 92,
+      answers: true,
+      confirms: true,
       at: 1795210000000,
     })
     expect(asked.replaceAll('\\', '/')).toMatch(/\/home\/owner\/work$/)
+  })
+
+  test('keeps a positive spend limit and accepts older nodes without one (#1324)', async () => {
+    const s = await createNodeStatus(sources()).answer()
+    expect(nodeStatusOf(s)?.spendMaxDays).toBe(92)
+    const older = JSON.parse(JSON.stringify({ ...s, spendMaxDays: undefined }))
+    expect(nodeStatusOf(older)).toEqual(older)
+    for (const spendMaxDays of [0, -1, 1.5, '92', null]) {
+      expect(nodeStatusOf({ ...s, spendMaxDays })).toEqual(older)
+    }
+  })
+
+  test('says how many calls its board runs; a status without that, or with nonsense, is one of an older board (#1454)', async () => {
+    const s = await createNodeStatus(sources({ calls: () => 1 })).answer()
+    expect(nodeStatusOf(s)?.calls).toBe(1)
+    expect(nodeStatusOf({ ...s, calls: 0 })?.calls).toBe(0)
+    for (const calls of [undefined, -1, 1.5, '1', null]) expect(nodeStatusOf({ ...s, calls })?.calls).toBeUndefined()
   })
 
   test('macOS: memory from vm_stat; a profile without the file may still be logged in (the Keychain)', async () => {

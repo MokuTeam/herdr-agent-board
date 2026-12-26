@@ -71,6 +71,8 @@ const saved = { WebSocket: globalThis.WebSocket, location: Reflect.get(globalThi
 
 beforeAll(async () => {
   dom = miniWindow(800)
+  // The sheet's composer asks for the page's local dictation mark (#1276): there is none on this page.
+  Reflect.set(dom.document, 'querySelector', () => null)
   Reflect.set(globalThis, 'WebSocket', FakeSocket)
   Reflect.set(globalThis, 'location', { protocol: 'http:', host: 'board.test' })
   const { createRoot } = await import('react-dom/client')
@@ -109,6 +111,7 @@ afterEach(() => {
 
 afterAll(async () => {
   await new Promise(done => setTimeout(done, 20))
+  Reflect.deleteProperty(dom.document, 'querySelector')
   dom.uninstall()
   Reflect.set(globalThis, 'WebSocket', saved.WebSocket)
   Reflect.set(globalThis, 'location', saved.location)

@@ -29,9 +29,11 @@ import {
   besidePlugin,
   claimPending,
   goLater,
+  installProduction,
   keepStream,
   loadsIn,
   mirrorTree,
+  pageBuildsIn,
   pluginCommit,
   readPending,
   removeAlive,
@@ -45,6 +47,7 @@ import {
 } from '../../src/adapters/plugin-update.ts'
 import { readTar } from '../../src/core/tar.ts'
 import { createNodeUpdate, type NodeUpdateDeps } from '../../src/services/node/update.ts'
+import { BREAKS, BUILDS, putPage } from '../support/plugin-page.ts'
 import { type PluginRepo, pluginRepo, tarOf } from '../support/plugin-tar.ts'
 
 let dir: string
@@ -98,7 +101,7 @@ function oldCopyStands(): void {
 }
 
 describe('a node updates its plugin', () => {
-  test('an unpack, a load check and a swap that fail leave the old copy, and say which step', async () => {
+  test('an unpack, a load check, a page that does not build and a swap that fail leave the old copy, and say which step', async () => {
     const archive = repo.archive(repo.b)
     const cases = [
       [
@@ -115,6 +118,7 @@ describe('a node updates its plugin', () => {
         'loads',
         'SyntaxError: Unexpected token',
       ],
+      [{ pageBuilds: async () => ({ ok: false, detail: 'no win32 in node:path' }) }, 'page', 'no win32 in node:path'],
       [
         {
           swap: () => {
@@ -359,6 +363,32 @@ describe("the update's files", () => {
     mkdirSync(join(dir, 'good', 'src', 'server'), { recursive: true })
     writeFileSync(join(dir, 'good', 'src', 'server', 'app.ts'), 'export const fine = setInterval(() => {}, 1000)\n')
     expect(await loadsIn(join(dir, 'good'), 30_000)).toEqual({ ok: true, detail: '' })
+  })
+
+  test('pageBuildsIn: a copy whose page does not build is refused, one that builds or has no check passes (#1554)', async () => {
+    const copy = join(dir, 'copy')
+    putPage(copy, BREAKS)
+    const bad = await pageBuildsIn(copy)
+    expect(bad.ok).toBe(false)
+    expect(bad.detail).toContain('win32')
+    putPage(copy, BUILDS)
+    expect(await pageBuildsIn(copy)).toEqual({ ok: true, detail: '' })
+    expect(await pageBuildsIn(join(dir, 'none'))).toEqual({ ok: true, detail: '' })
+  })
+
+  test('a build that was killed, or a Bun that did not start, says so (#1554)', async () => {
+    const copy = join(dir, 'copy')
+    putPage(copy, BUILDS)
+    const check = join(copy, 'src', 'entrypoints', 'page-check.ts')
+    writeFileSync(check, "process.kill(process.pid, 'SIGKILL')\nawait new Promise(() => {})\n")
+    // Windows has no signals: there it is an exit code.
+    expect(await pageBuildsIn(copy)).toEqual({
+      ok: false,
+      detail: expect.stringMatching(/^(ended by SIGKILL|exit code \d+)$/),
+    })
+    writeFileSync(check, 'process.exit(3)\n')
+    expect(await pageBuildsIn(copy)).toEqual({ ok: false, detail: 'exit code 3' })
+    expect((await installProduction(join(dir, 'gone'), 5000)).detail).toContain('ENOENT')
   })
 
   test("what bun install said loses a URL's password", () => {
@@ -901,7 +931,7 @@ describe('the installer, once for each commit the board starts on (#797)', () =>
     expect(JSON.parse(text(stampFile()))).toMatchObject({ commit: repo.a })
   })
 
-  test('installOnce logs ": not changed:" lines from the installer output without failing', async () => {
+  test('installOnce logs what the installer says it could not do, without failing', async () => {
     const { deps } = steps()
     const back = make({
       ...deps,
@@ -909,13 +939,14 @@ describe('the installer, once for each commit the board starts on (#797)', () =>
       installer: async () => ({
         ok: true,
         detail:
-          'commands: board\nboard MCP (agent-board) for Antigravity CLI: not changed: Antigravity CLI board hooks are missing\n',
+          "commands: board\nboard MCP (agent-board) for Antigravity CLI: not changed: Antigravity CLI board hooks are missing\nherdr's Codex hook: not installed: herdr was not found\n",
       }),
     })
     await back.update.started()
     expect(back.logs).toContain(
       'node: board MCP (agent-board) for Antigravity CLI: not changed: Antigravity CLI board hooks are missing',
     )
+    expect(back.logs).toContain("node: herdr's Codex hook: not installed: herdr was not found")
     expect(JSON.parse(text(stampFile()))).toMatchObject({ commit: repo.b })
   })
 

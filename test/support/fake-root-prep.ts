@@ -8,22 +8,17 @@ import { gunzipSync } from 'node:zlib'
 export const rootSpelling = (dir: string): string =>
   dir.replaceAll('\\', '/').replace(/^([A-Za-z]):\//, (_, d: string) => `/${d.toLowerCase()}/`)
 
-/** A root script rewritten into the root `R` (rootSpelling). */
+/** The server's paths the scripts name that the root has its own of. */
+const IN_ROOT =
+  /\/etc\/|\/var\/lib\/agent-board-(?:backup|relay)|\/var\/lib\/systemd\/|\/var\/tmp\/|\/home\/agent-board|\/run\/(?:sshd|systemd\/|user\/|agent-board-(?:node|relay)\.lock)|\/proc\/(?:meminfo|mounts)/g
+
+/**
+ * A root script rewritten into the root `R` (rootSpelling), in one pass: a temp folder under one of
+ * these paths itself (/home/agent-board, a node's home) puts it in `R`, and is not rewritten again.
+ */
 export function prepScript(R: string, script: string): string {
   return script
-    .replaceAll('/etc/', `${R}/etc/`)
-    .replaceAll('/var/lib/agent-board-backup', `${R}/var/lib/agent-board-backup`)
-    .replaceAll('/var/lib/agent-board-relay', `${R}/var/lib/agent-board-relay`)
-    .replaceAll('/run/sshd', `${R}/run/sshd`)
-    .replaceAll('/home/agent-board', `${R}/home/agent-board`)
-    .replaceAll('/var/lib/systemd/', `${R}/var/lib/systemd/`)
-    .replaceAll('/run/systemd/', `${R}/run/systemd/`)
-    .replaceAll('/run/user/', `${R}/run/user/`)
-    .replaceAll('/proc/meminfo', `${R}/proc/meminfo`)
-    .replaceAll('/proc/mounts', `${R}/proc/mounts`)
-    .replaceAll('/var/tmp/', `${R}/var/tmp/`)
-    .replaceAll('/run/agent-board-node.lock', `${R}/run/agent-board-node.lock`)
-    .replaceAll('/run/agent-board-relay.lock', `${R}/run/agent-board-relay.lock`)
+    .replace(IN_ROOT, path => `${R}${path}`)
     .replace(/^PATH=\/usr\/local\/sbin.*export PATH$/gm, `PATH=${R}/bin:/usr/bin:/bin; export PATH`)
 }
 

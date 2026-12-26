@@ -72,6 +72,18 @@ export function imageSize(b: Uint8Array): ImageSize | null {
   return null
 }
 
+/** The type of an image whose header imageSize reads, by its first bytes; null for anything else. */
+export function imageMime(b: Uint8Array): string | null {
+  if (!imageSize(b)) return null
+  return b[0] === PNG_SIGNATURE[0]
+    ? 'image/png'
+    : b[0] === GIF[0]
+      ? 'image/gif'
+      : b[0] === RIFF[0]
+        ? 'image/webp'
+        : 'image/jpeg'
+}
+
 /**
  * A WebP's size from its first chunk, whose data starts at 20. "VP8 ": a key frame's tag (3 bytes, its
  * lowest bit 0), the start code, then the width and the height in 14 bits each (the 2 above them

@@ -102,6 +102,8 @@ test('the panel’s switches edit config.json; Start and Start again call the st
     200,
   )
   assert.equal((await post({ op: 'telegram', mode: 'auto' })).status, 200)
+  assert.equal((await post({ op: 'resumeLarge', mode: 'full' })).status, 200)
+  assert.equal((await post({ op: 'resumeLarge', mode: 'never' })).status, 409)
   const bad = await post({ op: 'telegram', mode: 'sometimes' })
   assert.deepEqual(
     [bad.status, await bad.json()],
@@ -113,7 +115,24 @@ test('the panel’s switches edit config.json; Start and Start again call the st
     future: 1,
     reaper: { enabled: true, idleMinutes: 30, exclude: ['Billing', 'Проект x 50%'] },
     telegram: 'auto',
+    resumeLarge: 'full',
   })
+
+  // The session told of the stuck ones (#1389), and nobody again.
+  const told = { key: 's1', name: 'Atlas' }
+  const settingsNow = async () => ((await (await fetch(`${url}/api/wake`)).json()) as { settings: object }).settings
+  assert.equal('alertTo' in (await settingsNow()), false)
+  assert.equal((await post({ op: 'alertTo', session: told })).status, 200)
+  assert.deepEqual((configOf(box).wake as { alertTo?: unknown }).alertTo, told)
+  await eventually(
+    async () => JSON.stringify(((await settingsNow()) as { alertTo?: unknown }).alertTo) === JSON.stringify(told),
+  )
+  assert.equal((await post({ op: 'alertTo', session: 'Atlas' })).status, 409)
+  // The day's session (#1447).
+  assert.equal((await post({ op: 'alertTo', session: 'day' })).status, 200)
+  await eventually(async () => ((await settingsNow()) as { alertTo?: unknown }).alertTo === 'day')
+  assert.equal((await post({ op: 'alertTo', session: null })).status, 200)
+  assert.equal('alertTo' in (configOf(box).wake as object), false)
 
   // Start while it answers: nothing to do. Start again: always.
   assert.deepEqual(await (await post({ op: 'start' })).json(), { ok: true })

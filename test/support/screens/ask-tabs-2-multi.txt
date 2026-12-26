@@ -1,0 +1,16 @@
+● Here is what I need to know first.
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask  Size ✔   Toppings   When   Submit
+
+  Which toppings?
+  ❯ 1. [ ] Cheese
+           Melted on top
+    2. [ ] Olives
+           Black, sliced
+    3. [ ] Basil
+           Fresh leaves
+    4. [ ] Type something else
+       Next
+
+  ↑/↓ to navigate · ←/→ to switch · space to toggle · esc to cancel

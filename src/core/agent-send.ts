@@ -16,6 +16,8 @@
 //   computer, which one (`fromDevice`). The receiver is told to answer with `board send`
 //   (core/schedule-rules.ts promptOf), which works on every computer of the board.
 import { type BgTaskSummary, bgTaskActive, isBgTaskStuck } from './bg-task.ts'
+import { CODEX_AGENT } from './codex.ts'
+import { t } from './lang.ts'
 import { parseNodeKey } from './node-key.ts'
 import { cleanName, cleanText, MAX_TEXT } from './schedule-rules.ts'
 import { MAX_UPLOAD } from './upload-name.ts'
@@ -43,6 +45,8 @@ export interface Target {
   bgTasks?: BgTaskSummary
   /** The ids its card had before it followed its session to a new one (#1118, the item's `chain`). */
   earlier?: string[]
+  /** A Codex with no session id yet: which one it is (the item's `codexRun`, #1342). */
+  codexRun?: string
 }
 
 /** Who sends: the session's key (a node's session's carries the device's prefix) and its name on the board. */
@@ -148,6 +152,7 @@ export function targetsOf(items: unknown, own = '', o: { includePaneless?: boole
     const [name] = names
     if (!name) continue
     const earlier = Array.isArray(i.chain) ? i.chain.slice(0, -1).map(l => (isRecord(l) ? str(l.session) : '')) : []
+    const noPane = i.status === 'no-pane' || i.projectMasterOffline === true
     all.push({
       key: str(i.key),
       name,
@@ -157,19 +162,24 @@ export function targetsOf(items: unknown, own = '', o: { includePaneless?: boole
       device: str(i.device) || null,
       pane: str(i.pane) || null,
       cwd: str(i.cwd),
-      sleeping: i.sleeping === true,
-      status: str(i.status),
+      sleeping: !noPane && i.sleeping === true,
+      status: noPane ? 'no-pane' : i.dayAway === true ? 'away' : str(i.status),
       day: i.day === true,
       activity: Math.max(num(i.activity), num(i.lastAt)),
       movedTo: str(i.movedTo) || null,
       movedAt: typeof i.movedAt === 'number' && Number.isFinite(i.movedAt) ? i.movedAt : null,
       ...(bgTaskActive(i.bgTasks as BgTaskSummary | undefined) && { bgTasks: i.bgTasks as BgTaskSummary }),
       ...(earlier.some(Boolean) && { earlier: earlier.filter(Boolean) }),
+      ...(str(i.codexRun) && { codexRun: str(i.codexRun) }),
     })
   }
   const hasBoardNode = all.some(t => t.device === LEGACY_MASTER)
   const kept = all.filter(
-    t => t.sleeping || (o.includePaneless && !t.pane) || ((t.pane || t.day) && !all.some(x => replaced(t, x))),
+    t =>
+      t.status === 'no-pane' ||
+      t.sleeping ||
+      (o.includePaneless && !t.pane) ||
+      ((t.pane || t.day) && !all.some(x => replaced(t, x))),
   )
   // Drop cards superseded by an explicit move mark first so a chain move (A -> B -> C) never lets
   // stale card A beat final card C by clock (#642), then apply #641 clock fallback on the rest.
@@ -232,22 +242,38 @@ export function agentViewsOf(
  */
 export function formatAgentLines(
   targets: readonly Target[],
-  o: { selfKey?: string; offline?: ReadonlySet<string>; own?: string; maxSleeping?: number; now?: number } = {},
+  o: {
+    selfKey?: string
+    offline?: ReadonlySet<string>
+    own?: string
+    maxSleeping?: number
+    now?: number
+    /** A message is not kept for a machine that is not reachable: a node whose master is away (#1578). */
+    unkept?: boolean
+    /** Sessions of a closed profile (#1642), marked so before anything is sent to them. */
+    closed?: ReadonlySet<string>
+  } = {},
 ): string[] {
   const live = targets.filter(t => !t.sleeping)
   const asleep = targets.filter(t => t.sleeping).sort((a, b) => b.activity - a.activity)
   const shownAsleep = o.maxSleeping !== undefined ? asleep.slice(0, o.maxSleeping) : asleep
   const hasRemote = targets.some(t => t.device !== null)
+  const noPaneLabel = t('status.no-pane')
   const row = (t: Target): string => {
     const stuck = t.bgTasks ? (o.now !== undefined ? isBgTaskStuck(t.bgTasks, o.now) : t.bgTasks.stuck === true) : false
     return [
       labelOf(t),
       t.agent ?? '',
-      t.device ? `node ${t.device}` : hasRemote && o.own ? o.own : '',
-      t.sleeping ? 'asleep' : t.status || 'live',
+      t.device ?? (hasRemote && o.own ? o.own : ''),
+      t.status === 'no-pane' ? noPaneLabel : t.sleeping ? 'asleep' : t.status || 'live',
       o.selfKey && t.key === o.selfKey ? '(this session)' : '',
       stuck ? 'background task may be stuck' : '',
-      t.device && o.offline?.has(t.device) ? 'node offline now: goes out once it is back' : '',
+      o.closed?.has(t.key) ? 'closed profile: it reads your text as written' : '',
+      t.device && o.offline?.has(t.device)
+        ? t.status === 'no-pane' || o.unkept
+          ? 'not reachable now'
+          : 'not reachable now: goes out once it is back'
+        : '',
     ]
       .filter(Boolean)
       .join('  ·  ')
@@ -275,8 +301,8 @@ export function parseTo(named: string): { to: string; ref: string } {
  * session to a new one (#1118, `earlier`): the old whole key, or the name with the old ref.
  */
 export function matching<
-  T extends Pick<Target, 'key' | 'names'> & { session?: string | null; earlier?: readonly string[] },
->(targets: readonly T[], named: string): T[] {
+  T extends Pick<Target, 'key' | 'names'> & { session?: string | null; earlier?: readonly string[]; status?: string },
+>(targets: readonly T[], named: string, preferAvailable = true): T[] {
   const { to, ref } = parseTo(named)
   if (!to) return []
   const exact = targets.filter(t => t.key.toLowerCase() === to || t.session?.toLowerCase() === to)
@@ -286,13 +312,29 @@ export function matching<
   const byName = targets.filter(t => t.names.some(n => nameKey(n) === wanted))
   const before = (pool: readonly T[], fits: (id: string) => boolean): T[] =>
     pool.filter(t => t.earlier?.some(id => fits(id.toLowerCase())))
-  if (ref.length < 8) return byName.length ? byName : before(targets, id => id === to)
+  if (ref.length < 8) {
+    if (!byName.length) return before(targets, id => id === to)
+    if (!preferAvailable || ref || parseNodeKey(to) || HEX_PREFIX.test(to)) return byName
+    const available = byName.filter(t => t.status !== 'no-pane')
+    return available.length ? available : byName
+  }
   const byRef = byName.filter(t =>
     idOf(t.key, t.session ?? null)
       .toLowerCase()
       .startsWith(ref),
   )
-  if (byRef.length || byName.length === 1) return byRef.length ? byRef : byName
+  if (byRef.length) return byRef
+  // A stale display name must not redirect an explicit ref for a master without a tab.
+  const explicit = targets.filter(
+    t =>
+      t.status === 'no-pane' &&
+      (idOf(t.key, t.session ?? null)
+        .toLowerCase()
+        .startsWith(ref) ||
+        t.earlier?.some(id => id.toLowerCase().startsWith(ref))),
+  )
+  if (explicit.length) return explicit
+  if (byName.length === 1) return byName
   return before(byName, id => id.startsWith(ref))
 }
 
@@ -308,7 +350,46 @@ export function resolveTarget(
   own = '',
 ): { target: Target } | { error: string; ambiguous: true } | null {
   const trimmed = word.trim()
-  if (!trimmed) return null
+  return resolvedTarget(targetMatches(targets, trimmed, own), trimmed, own)
+}
+
+/** A send address uses names and exact keys or refs. Pane and bare SID-prefix lookup is for board controls. */
+export function resolveSendTarget(targets: readonly Target[], word: string, own = '') {
+  const trimmed = word.trim()
+  return resolvedTarget(sendMatches(targets, trimmed, own), trimmed, own)
+}
+
+function sendMatches(targets: readonly Target[], word: string, own: string): Target[] {
+  const at = parseNodeKey(word)
+  if (at && at.device === own) {
+    return matching(
+      targets.filter(t => t.device === null),
+      at.key,
+      false,
+    )
+  }
+  return matching(targets, word)
+}
+
+function resolvedTarget(
+  fits: readonly Target[],
+  trimmed: string,
+  own: string,
+): { target: Target } | { error: string; ambiguous: true } | null {
+  if (!fits.length) return null
+  const [target] = fits
+  if (!target || fits.length > 1)
+    return {
+      ambiguous: true,
+      error:
+        `"${trimmed}" fits more than one session (${fits.map(t => `${labelOf(t)} ${whereOf(t, own)}`).join(', ')}): ` +
+        'give its name with its ref, or its key',
+    }
+  return { target }
+}
+
+function targetMatches(targets: readonly Target[], trimmed: string, own: string): Target[] {
+  if (!trimmed) return []
   const at = parseNodeKey(trimmed)
   let fits: Target[] = []
   if (at && (!own || at.device !== own)) {
@@ -331,7 +412,7 @@ export function resolveTarget(
     const ownOnly = !!(at && own && at.device === own)
     const pool = ownOnly ? targets.filter(t => t.device === null) : targets
     const ref = ownOnly && at ? at.key : trimmed
-    fits = matching(pool, ref)
+    fits = matching(pool, ref, !ownOnly)
     if (!fits.length) {
       const w = ref.trim().toLowerCase()
       if (w) {
@@ -343,16 +424,7 @@ export function resolveTarget(
       }
     }
   }
-  if (!fits.length) return null
-  const [target] = fits
-  if (!target || fits.length > 1)
-    return {
-      ambiguous: true,
-      error:
-        `"${trimmed}" fits more than one session (${fits.map(t => `${labelOf(t)} ${whereOf(t, own)}`).join(', ')}): ` +
-        'give its name with its ref, or its key',
-    }
-  return { target }
+  return fits
 }
 
 /** The message as the board carries it, or why it does not. */
@@ -376,6 +448,7 @@ export function messageEntry(target: Target, text: string, from: Sender, now: nu
     // This computer's session: its pane and folder find it again after /clear (core/schedule-rules.ts targetOf).
     ...(target.device === null && target.pane && { pane: target.pane }),
     ...(target.device === null && target.cwd && { cwd: target.cwd }),
+    ...(target.codexRun && { codexRun: target.codexRun }),
     text,
     at: now,
     next: now,
@@ -460,13 +533,19 @@ export function checkSendFilesMessage(message: unknown): string | null {
 export const sendTooBig = (bytes: number): string =>
   `files total ${Math.ceil(bytes / 1048576)} MB; ${MAX_UPLOAD >> 20} MB at most per send (use git or a shared place)`
 
+export function sendBlocked(target: Pick<Target, 'status' | 'name' | 'agent' | 'session' | 'codexRun'>): string | null {
+  if (target.status === 'no-pane') return `${target.name}: ${t('projectMaster.offline')}`
+  // Its key is its pane's alone: a message could reach another Codex started there later (#1342).
+  if (target.agent === CODEX_AGENT && !target.session && !target.codexRun)
+    return `${target.name}: ${t('err.codexWhich')}`
+  return null
+}
+
 /** `board send`'s entry and the line it prints, or why it sends nothing. */
 export function planSend(
   a: SendAsk,
 ): { error: string } | { target: Target; entry: ReturnType<typeof messageEntry>; line: string } {
-  const at = parseNodeKey(a.to.trim())
-  const targetRef = at && a.own && at.device === a.own ? at.key : a.to
-  const fits = matching(a.targets, targetRef)
+  const fits = sendMatches(a.targets, a.to.trim(), a.own)
   const others = fits.filter(t => t.key !== a.from.key)
   if (!others.length)
     return {
@@ -479,9 +558,13 @@ export function planSend(
         `"${a.to.trim()}" fits more than one session (${others.map(t => `${labelOf(t)} ${whereOf(t, a.own)}`).join(', ')}): ` +
         'send it to one of them as listed: its name with its ref, or its key',
     }
+  const blocked = sendBlocked(target)
+  if (blocked) return { error: blocked }
   const m = messageText(a.message)
   if ('error' in m) return { error: `not sent: ${m.error}` }
-  const fromDevice = target.device !== a.from.device ? (a.from.device ?? a.own) : ''
+  // A node's session is named with its device wherever the message goes, its own device too (#800); one
+  // of the board's own computer only on another device.
+  const fromDevice = a.from.device ?? (target.device === null ? '' : a.own)
   const entry = messageEntry(target, m.text, { key: a.from.key, name: a.from.name, device: fromDevice }, a.now)
   return {
     target,
@@ -508,6 +591,23 @@ export function ownDeviceOf(payload: unknown): string {
   const devices = isRecord(payload) && Array.isArray(payload.devices) ? payload.devices : []
   const local = devices.find(d => isRecord(d) && d.id === 'local')
   return isRecord(local) && isRecord(local.status) ? str(local.status.id) : ''
+}
+
+/**
+ * The computer with the shared board as a node's payload names it (#1578), '' when it names none, and
+ * when the other machines' sessions in it were last heard; null while it has none of theirs.
+ * `ownNodes`: this computer is a node and has nodes itself, whose sessions the payload has (#1613).
+ */
+export function mainComputerOf(payload: unknown): { name: string; heardAt: number | null; ownNodes: boolean } {
+  const p = isRecord(payload) ? payload : {}
+  const id = isRecord(p.relayedDevices) ? str(p.relayedDevices.master) : ''
+  const devices = Array.isArray(p.devices) ? p.devices : []
+  const row = id ? devices.find(d => isRecord(d) && d.id === id) : null
+  return {
+    name: id || (isRecord(p.nodeMaster) ? str(p.nodeMaster.name) : ''),
+    heardAt: isRecord(row) && isRecord(row.link) ? num(row.link.heardAt) || null : null,
+    ownNodes: !id && devices.some(d => isRecord(d) && d.id !== 'local'),
+  }
 }
 
 /** The devices of a payload whose link is not online now. */

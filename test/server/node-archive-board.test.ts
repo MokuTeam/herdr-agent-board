@@ -2,9 +2,10 @@
 // session on any device (master -> node, node -> master, node -> node), while local sessions keep
 // today's path with zero new master calls.
 import { expect, test } from 'bun:test'
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { Item } from '../../src/core/types.ts'
+import { boardConfig, tool } from '../support/mcp-client.ts'
 import { nodePair, PAIR_ENV, type PairNode } from '../support/node-pair.ts'
 import { root, type Sandbox, until } from '../support/sandbox.ts'
 import { stateFolder } from '../support/tunnel-board.ts'
@@ -62,22 +63,39 @@ function setHerdrPanes(
   panes: ReturnType<typeof paneObj>[],
   activePane: ReturnType<typeof paneObj>,
   agentGet: { sid: string; status: string },
+  teaching = false,
 ): void {
   box.state({
     'api snapshot': {
       result: { snapshot: { panes, tabs: [], workspaces: [{ workspace_id: activePane.workspace_id, label: 'Work' }] } },
     },
     'pane get': {
-      until: ['tab close', 'pane close'],
+      until: [`tab close ${activePane.tab_id}`, `pane close ${activePane.pane_id}`],
       // biome-ignore lint/suspicious/noThenProperty: fake herdr transitions after pane close
       then: { code: 'pane_not_found', error: 'no such pane' },
       result: { pane: activePane },
     },
     'pane list': { result: { panes } },
     'agent get': {
+      ...(teaching &&
+        agentGet.status === 'blocked' && {
+          until: ['agent send-keys'],
+          // biome-ignore lint/suspicious/noThenProperty: fake herdr transitions after Escape
+          then: {
+            result: { agent: { agent: 'claude', agent_status: 'idle', agent_session: { value: agentGet.sid } } },
+          },
+        }),
       result: { agent: { agent: 'claude', agent_status: agentGet.status, agent_session: { value: agentGet.sid } } },
     },
-    'agent read': { text: IDLE_SCREEN },
+    'agent read': teaching
+      ? {
+          text: readFileSync(new URL('../support/screens/teach-auto-mode.txt', import.meta.url), 'utf8'),
+          until: ['agent send-keys'],
+          // biome-ignore lint/suspicious/noThenProperty: fake herdr transitions after Escape
+          then: { text: IDLE_SCREEN },
+        }
+      : { text: IDLE_SCREEN },
+    ...(teaching && { 'agent send-keys': { result: null } }),
     'pane close': { result: null },
     'tab close': { result: null },
   })
@@ -136,6 +154,7 @@ test('board archive, sleep, and unschedule resolve board-wide across master and 
     fetch(req) {
       const p = new URL(req.url).pathname
       if (p === '/sleeping') return Response.json([])
+      if (p === '/sleep') return Response.json({ ok: true })
       return Response.json({})
     },
   })
@@ -261,14 +280,163 @@ test('board archive, sleep, and unschedule resolve board-wide across master and 
       n1Panes.filter(p => p.pane_id !== 'w1:p2'),
       n1Panes[0] as ReturnType<typeof paneObj>,
       { sid: S_NODE1, status: 'idle' },
+      true,
     )
     await until(async () => {
       n1.proc.send('refresh')
       const b = (await (await fetch(`${n1.url}/api/board`)).json()) as { stale?: boolean; items: Item[] }
       return !b.stale && !b.items.some(i => i.key === S_NODE1_LOCAL)
     }, 10_000)
+    const role = (on: boolean) =>
+      fetch(`${master.url}/api/session/${encodeURIComponent(`@server-1:${S_NODE1}`)}/card`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-board': '1' },
+        body: JSON.stringify({ projectMaster: on }),
+      })
+    expect((await role(true)).status).toBe(200)
+    await until(async () => {
+      n1.proc.send('refresh')
+      master.proc.send('refresh')
+      const b = (await (await fetch(`${master.url}/api/board`)).json()) as { items: Item[] }
+      return b.items.some(i => i.key === `@server-1:${S_NODE1}` && i.projectMaster)
+    }, 10_000)
+    setHerdrPanes(n1.box, [], n1Panes[0] as ReturnType<typeof paneObj>, { sid: S_NODE1, status: 'idle' })
+    await until(async () => {
+      n1.proc.send('refresh')
+      master.proc.send('refresh')
+      const b = (await (await fetch(`${master.url}/api/board`)).json()) as { items: Item[] }
+      const matching = b.items.filter(i => i.key === `@server-1:${S_NODE1}`)
+      return (
+        matching.length === 1 &&
+        matching[0]?.name === 'Node1Alpha' &&
+        matching[0]?.status === 'no-pane' &&
+        matching[0]?.sleeping === false
+      )
+    }, 10_000)
+    const sendRefused = await runBoardCli(master.box, ['send', `@server-1:${S_NODE1}`, 'Example message'], {
+      CLAUDE_CODE_SESSION_ID: S_MASTER,
+    })
+    expect(sendRefused.code, sendRefused.out).toBe(1)
+    expect(sendRefused.out).toContain('cannot be woken')
+    const mcpSend = await tool(
+      master.url,
+      'agents',
+      { op: 'send', to: `@server-1:${S_NODE1}`, message: 'Example message' },
+      { 'x-board-session': S_MASTER },
+    )
+    expect(mcpSend.error, mcpSend.text).toBe(true)
+    expect(mcpSend.text).toContain('cannot be woken')
+    expect(schedFiles(master.box)).toEqual([])
+    expect(schedFiles(n1.box)).toEqual([])
+
+    const attachment = join(master.box.dir, 'example.txt')
+    writeFileSync(attachment, 'Example attachment')
+    const urgentFile = await runBoardCli(
+      master.box,
+      ['send', '--now', '--file', attachment, `@server-1:${S_NODE1}`, 'Example message'],
+      { CLAUDE_CODE_SESSION_ID: S_MASTER },
+    )
+    expect(urgentFile.code, urgentFile.out).toBe(1)
+    expect(urgentFile.out).toContain('cannot be woken')
+    const nodeAttachment = join(n2.box.dir, 'example.txt')
+    writeFileSync(nodeAttachment, 'Example attachment on a different node')
+    boardConfig(n2.box, n2.url, {
+      wakeUrl,
+      node: { id: 'server-2', port: n2.doorPort, workRoot: n2.box.dir },
+    })
+    const nodeSend = await tool(
+      n2.url,
+      'agents',
+      { op: 'send', to: `@server-1:${S_NODE1}`, message: 'Example message', now: true, files: [nodeAttachment] },
+      { 'x-board-session': S_NODE2 },
+    )
+    expect(nodeSend.error, nodeSend.text).toBe(true)
+    expect(nodeSend.text).toContain('cannot be woken')
+    for (const { box } of [master, n1, n2]) {
+      expect(schedFiles(box)).toEqual([])
+      expect(existsSync(join(stateFolder(box), 'uploads'))).toBe(false)
+      expect(box.calls().filter(c => c[1] === 'send-keys' || c[1] === 'prompt')).toEqual([])
+    }
+
+    await n1.proxy.cut('drop')
+    try {
+      await pair.waitDevice('server-1', d => d.link?.state === 'offline', 10_000)
+      const board = (await (await fetch(`${master.url}/api/board`)).json()) as { items: Item[] }
+      expect(board.items.filter(i => i.key === S_NODE1 || i.key === `@server-1:${S_NODE1}`)).toEqual([
+        expect.objectContaining({ key: `@server-1:${S_NODE1}`, device: 'server-1', status: 'no-pane' }),
+      ])
+      const disconnectedSend = await tool(
+        master.url,
+        'agents',
+        { op: 'send', to: `@server-1:${S_NODE1}`, message: 'Example message while disconnected' },
+        { 'x-board-session': S_MASTER },
+      )
+      expect(disconnectedSend.error, disconnectedSend.text).toBe(true)
+      expect(disconnectedSend.text).toContain('cannot be woken')
+      expect(schedFiles(master.box)).toEqual([])
+    } finally {
+      n1.proxy.restore()
+    }
+    await pair.waitDevice('server-1', d => d.link?.state === 'online', 10_000)
+    const namesakeCard = join(master.box.cards, `${S_MASTER_BUSY}.json`)
+    const originalNamesake = readFileSync(namesakeCard, 'utf8')
+    writeFileSync(namesakeCard, JSON.stringify({ key: S_MASTER_BUSY, name: 'Node1Alpha' }))
+    try {
+      await until(async () => {
+        master.proc.send('refresh')
+        const board = (await (await fetch(`${master.url}/api/board`)).json()) as { items: Item[] }
+        return board.items.some(i => i.key === S_MASTER_BUSY && i.name === 'Node1Alpha')
+      }, 10_000)
+      const byName = await runBoardCli(master.box, ['send', 'Node1Alpha', 'Example from CLI'], {
+        CLAUDE_CODE_SESSION_ID: S_MASTER,
+      })
+      expect(byName.code, byName.out).toBe(0)
+      const byMcp = await tool(
+        n2.url,
+        'agents',
+        { op: 'send', to: 'Node1Alpha', message: 'Example from MCP' },
+        { 'x-board-session': S_NODE2 },
+      )
+      expect(byMcp.error, byMcp.text).toBe(false)
+      const scheduled = schedFiles(master.box)
+      expect(scheduled).toHaveLength(2)
+      for (const file of scheduled) {
+        const path = join(stateFolder(master.box), 'schedule', file)
+        expect(JSON.parse(readFileSync(path, 'utf8'))).toMatchObject({ key: S_MASTER_BUSY })
+        unlinkSync(path)
+      }
+      const exact = await runBoardCli(master.box, ['send', `@server-1:${S_NODE1}`, 'Example exact ref'], {
+        CLAUDE_CODE_SESSION_ID: S_MASTER,
+      })
+      expect(exact.code, exact.out).toBe(1)
+      expect(exact.out).toContain('cannot be woken')
+      expect(schedFiles(master.box)).toEqual([])
+    } finally {
+      writeFileSync(namesakeCard, originalNamesake)
+    }
+    const refused = await runBoardCli(master.box, ['archive', '--session', S_NODE1.slice(0, 8)])
+    expect(refused.code, refused.out).toBe(1)
+    expect(refused.out).toContain('project master sessions stay on the board')
+    expect(existsSync(join(stateFolder(n1.box), 'archive', `${S_NODE1}.json`))).toBe(false)
+    expect(n1.box.calls().filter(c => c[1] === 'send-keys')).toEqual([])
+    setHerdrPanes(
+      n1.box,
+      n1Panes.slice(0, 1),
+      n1Panes[0] as ReturnType<typeof paneObj>,
+      { sid: S_NODE1, status: 'idle' },
+      true,
+    )
+    await until(async () => {
+      n1.proc.send('refresh')
+      master.proc.send('refresh')
+      const b = (await (await fetch(`${master.url}/api/board`)).json()) as { items: Item[] }
+      return b.items.some(i => i.key === `@server-1:${S_NODE1}` && i.pane)
+    }, 10_000)
+    expect((await role(false)).status).toBe(200)
     const mToN1 = await runBoardCli(master.box, ['archive', '--session', S_NODE1.slice(0, 8)])
     expect(mToN1.code, mToN1.out).toBe(0)
+    expect(n1.box.calls().filter(c => c[1] === 'send-keys')).toEqual([['agent', 'send-keys', 'w1:p1', 'esc']])
+    expect(master.box.calls().filter(c => c[1] === 'send-keys')).toEqual([])
     expect(mToN1.out).toBe(
       "ok · archived Node1Alpha: its pane is closed; the user can bring it back from the board's archive (Archive on the toolbar)",
     )
@@ -395,6 +563,29 @@ test('board archive, sleep, and unschedule resolve board-wide across master and 
     expect(schedFiles(n2.box)).toEqual([])
     expect(schedFiles(master.box)).toEqual([])
     expect(existsSync(join(stateFolder(master.box), 'schedule', 'watches', 'aa0003.json'))).toBe(false)
+
+    // The node receives the explicit intent through the split bulk route.
+    const teachPane = { ...(n2Panes[2] as ReturnType<typeof paneObj>), agent_status: 'blocked' }
+    setHerdrPanes(n2.box, [teachPane], teachPane, { sid: S_NODE2_BUSY, status: 'blocked' }, true)
+    await until(async () => {
+      n2.proc.send('refresh')
+      const b = (await (await fetch(`${n2.url}/api/board`)).json()) as { items: Item[] }
+      return b.items.some(i => i.key === S_NODE2_BUSY && i.status !== 'working')
+    }, 10_000)
+    const sleepOnNode = async (explicit?: true) => {
+      const r = await fetch(`${master.url}/api/sleep`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-board': '1' },
+        body: JSON.stringify({ targets: [`@server-2:${S_NODE2_BUSY}`], explicit }),
+      })
+      expect(r.status, await r.clone().text()).toBe(200)
+      return (await r.json()).results[0]
+    }
+    expect(await sleepOnNode()).toMatchObject({ result: 'kept', why: 'dialog' })
+    expect(n2.box.calls().filter(c => c[1] === 'send-keys')).toEqual([])
+    expect(await sleepOnNode(true)).toMatchObject({ result: 'asleep' })
+    expect(n2.box.calls().filter(c => c[1] === 'send-keys')).toEqual([['agent', 'send-keys', teachPane.pane_id, 'esc']])
+    expect(master.box.calls().filter(c => c[1] === 'send-keys')).toEqual([])
   } finally {
     wakeServer.stop(true)
   }

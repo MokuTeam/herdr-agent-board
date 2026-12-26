@@ -72,6 +72,8 @@ export interface FreePlan {
 
 /** What else freePlan goes by. */
 export interface FreeRules {
+  /** Check at the close boundary, after asynchronous shell and snapshot checks. */
+  keepPane?(): boolean
   /** The label the pane must still have (a pane kept before, taken back: `💤 <name>`). */
   label?: string
   /** Whether a sleeper whose pane was closed comes back to this workspace (by its id or label). */

@@ -5,8 +5,9 @@
 // as its head's is. The columns share what the board shows: a card as wide as it can be, the steps
 // small, the last one's cards ending at the board's right edge. A board too narrow even for that
 // (beside a wide docked panel) gives its room to the four columns but Idle, and Idle starts past its
-// right edge, where it scrolls sideways. The heads are a legend in one row above, Idle's at its
-// right end. Only where the page lays its board out in columns (wider than 960px): a phone and a
+// right edge, where it scrolls sideways. Idle folded to its counts (#1308) takes no step at all: the
+// four share the room, and Idle's counts sit at its right end. The heads are a legend in one row
+// above, Idle's at its right end. Only where the page lays its board out in columns (wider than 960px): a phone and a
 // narrow window keep their stacked column, a board with room its columns. Here: when it applies,
 // where each column's cards go, where a dragged card lands, and the keys.
 import { type Dir, type GridLane, gridStep, listStep } from '../../../src/core/grid-nav.ts'
@@ -72,6 +73,11 @@ export interface StairsLayout {
   steps: Record<string, number>
   /** No room for all the steps: Idle's is past the board's right edge, and the board scrolls sideways to it. */
   aside: boolean
+  /**
+   * The column folded to its counts (Idle, #1308): no step of its own, its counts (and a card of it
+   * that is open) at the right end of the cards (--stair-idle: auto). Absent while it is not folded.
+   */
+  counts?: string
 }
 
 /** To a hundredth of a px, never up: the last step and its card end within the room. */
@@ -83,15 +89,20 @@ const down = (px: number): number => Math.floor(px * 100 + 1e-6) / 100
  * STAIRS.card allows beside steps of STAIRS.indent, the steps wider where the card has all it may.
  * With less room than the least card and those steps take, the columns but Idle share it so, and
  * Idle's step is past the room and the gutter, out of sight until the board scrolls there. `spare`:
- * how much more it takes to fit them all (hooks/useStairs.ts).
+ * how much more it takes to fit them all (hooks/useStairs.ts). `folded`: Idle is folded to its
+ * counts (models/board-view.ts narrowIdle) and takes no step; the board then scrolls sideways only
+ * where even the other four do not fit.
  */
 export function stairsLayout(
   columns: readonly string[],
   room: Pick<BoardRoom, 'room' | 'gutter'>,
   spare = 0,
+  folded = false,
 ): StairsLayout {
-  const aside = room.room < STAIRS.card.min + (columns.length - 1) * STAIRS.indent + spare
-  const shown = aside ? columns.filter(id => id !== STAIRS.aside) : columns
+  const counts = folded && columns.includes(STAIRS.aside)
+  const stepped = counts ? columns.filter(id => id !== STAIRS.aside) : columns
+  const aside = room.room < STAIRS.card.min + (stepped.length - 1) * STAIRS.indent + spare
+  const shown = aside ? stepped.filter(id => id !== STAIRS.aside) : stepped
   const n = shown.length - 1
   const card = Math.min(STAIRS.card.max, Math.max(STAIRS.card.min, room.room - Math.max(0, n) * STAIRS.indent))
   const step = n > 0 ? Math.max(STAIRS.indent, (room.room - card) / n) : 0
@@ -99,9 +110,9 @@ export function stairsLayout(
   shown.forEach((id, k) => {
     steps[id] = down(k * step)
   })
-  if (aside && columns.includes(STAIRS.aside))
+  if (aside && !counts && columns.includes(STAIRS.aside))
     steps[STAIRS.aside] = down(Math.max(room.room, Math.max(0, n) * step + card) + room.gutter)
-  return { card: down(card), steps, aside }
+  return { card: down(card), steps, aside, ...(counts && { counts: STAIRS.aside }) }
 }
 
 /** The column whose head's left edge is nearest `x` (the left one of two as near); none without heads. */
@@ -123,8 +134,15 @@ export interface StairsPointer {
   own: string | null
   /** The dragged card's left edge (its ghost's), in the window. */
   left: number
-  /** The column heads' left edges, in the window. */
+  /** The column heads' left edges, in the window: the steps in sight. */
   heads: readonly HeadEdge[]
+  /** The column under the pointer when it has no step of its own (Idle folded to its counts), if any. */
+  over?: string | null
+  /**
+   * In a lane drawn with sub-lanes (#1251): the sub-lane group under the pointer (data-sub), '' for
+   * the lane itself; absent in any other lane (useCardDrag.ts placeAt).
+   */
+  sub?: string
 }
 
 /**
@@ -132,12 +150,15 @@ export interface StairsPointer {
  * pointer; its column is the one whose step the card's left edge is nearest, as its cards' left
  * edges line up under their heads, so a card goes on in its own column until it is moved toward
  * another step. Over a lane's title, the lane alone (as a lane's head in the columns). Over a
- * column's head at the top, that column, in the card's own lane. Then board-view.ts dropTarget.
+ * column's head at the top, that column, in the card's own lane, its sub-lane as it is. In a lane
+ * with sub-lanes, the group under the pointer as in the columns. Then board-view.ts dropTarget.
  */
 export function stairsPlace(p: StairsPointer): DropPlace {
   if (p.head) return { lane: p.own, column: p.head }
   if (p.lane === null) return { lane: null, column: null }
-  return { lane: p.lane, column: p.inCards ? nearestHead(p.heads, p.left) : null }
+  // A column with no step (Idle folded to its counts) is the one under the pointer, as in the columns.
+  const column = !p.inCards ? null : (p.over ?? nearestHead(p.heads, p.left))
+  return { lane: p.lane, column, ...(p.sub !== undefined && { sub: p.sub }) }
 }
 
 /**

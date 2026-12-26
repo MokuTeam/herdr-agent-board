@@ -12,10 +12,12 @@
 //   `@<device>:` prefix (core/nodes.ts nodeKey), and each item, launch and entry the device. The
 //   node's own `device` field is never read, so a node cannot make an item claim another device.
 // - Without one: the same check, keys as the node has them. That is what the offline copy keeps.
+import type { PublicArchiveRecord } from './archive.ts'
 import { type BgTaskSummary, MAX_BG_TASK_DETAIL } from './bg-task.ts'
 import { checklistActive, MAX_CHECKLIST_ITEMS, MAX_CHECKLIST_TEXT } from './checklist.ts'
 import { decisionAnswerOf } from './decisions.ts'
 import { type MokupilotStatus, mokupilotStatusOf } from './mokupilot.ts'
+import { MAX_DAY_FROM } from './mokupilot-day.ts'
 import { linkDecisionOf } from './node-uplink.ts'
 import { nodeKey, parseNodeKey } from './nodes.ts'
 import { type DeviceLane, type SwitchTargets, switchTargets } from './payload.ts'
@@ -23,6 +25,7 @@ import { SESSION_ID } from './resume.ts'
 import { MAX_REPORT, type ScheduleEntry } from './schedule-rules.ts'
 import { giveUpHow, isMoveKey } from './session-switch.ts'
 import { waitOf } from './start-gate.ts'
+import { SUB_ID } from './sub-lanes.ts'
 import { SWITCH_AGENTS, SWITCH_END_LINES, SWITCH_PHASES } from './switch-block.ts'
 import type { Item, LaunchView } from './types.ts'
 
@@ -79,6 +82,8 @@ const nonEmpty =
   (max: number): Check =>
   v =>
     typeof v === 'string' && v ? (v.length > max ? v.slice(0, max) : v) : undefined
+/** A sub-lane id (#1251, core/sub-lanes.ts SUB_ID): kept whole or not at all. */
+const subLane: Check = v => (typeof v === 'string' && SUB_ID.test(v) ? v : undefined)
 /** A key or a session id of the node: kept whole or not at all, and prefixed. */
 const ref: Check = (v, k) => (typeof v === 'string' && v && v.length <= LEN.key ? k(v) : undefined)
 /** A call parent reference (#700, #730): already device-prefixed parents stay for later validation; bare keys get prefixed. */
@@ -139,7 +144,7 @@ const words =
 /** A lane: its id, title and colour, nothing of its folders. */
 const LANE = shape({ id: nonEmpty(LEN.id), title: str(LEN.id), color: str(LEN.id) }, ['id', 'title', 'color'])
 const COLUMN = oneOf('work', 'me', 'ext', 'done', 'idle')
-const STATUS = oneOf('idle', 'working', 'blocked', 'done', 'unknown', 'sleeping')
+const STATUS = oneOf('idle', 'working', 'blocked', 'done', 'unknown', 'sleeping', 'no-pane')
 const ATTENTION = oneOf('', 'decision', 'ask', 'question', 'later', 'access')
 
 const option = shape({ label: str(500), description: str(LEN.text), preview: str(8000) }, ['label', 'description'])
@@ -305,14 +310,18 @@ const secret = shape(
 const LAUNCH: Record<string, Check> = {
   by: str(LEN.name),
   id: ref,
+  asked: str(LEN.id),
   resume: orNull(ref),
   fork: orNull(ref),
   name: str(LEN.name),
   cwd: str(LEN.path),
   category: str(LEN.lane),
+  subLane,
   workspace: str(LEN.name),
   workspaceId: orNull(str(LEN.id)),
   state: oneOf('starting', 'waiting', 'trust', 'done', 'failed'),
+  trustTarget: shape({ scope: oneOf('folder', 'repository'), folder: nonEmpty(LEN.path) }, ['scope', 'folder']),
+  dialog: str(LEN.name),
   step: oneOf(
     'prepare',
     'queue',
@@ -407,10 +416,13 @@ const switchEnd = shape(
 /** The optional fields of an item (core/types.ts Item). Server-only ones (transcript, pipe, ...) are not among them. */
 const ITEM: Record<string, Check> = {
   by: str(LEN.name),
+  // Its sub-lane (#1251): a node's card keeps it on the master.
+  subLane,
   sleeping: bool,
   queued: v => waitOf(v) ?? undefined,
   movedTo: nonEmpty(LEN.id),
   movedAt: num,
+  movingTo: nonEmpty(LEN.id),
   formerPanes: list(str(LEN.id), 20),
   fromFile: yes,
   agent: str(32),
@@ -437,16 +449,23 @@ const ITEM: Record<string, Check> = {
   effortLive: yes,
   tool: orNull(tool),
   question: str(LEN.text),
+  nodeAsk: str(LEN.text),
+  askEntry: str(LEN.text),
   askSince: orNull(num),
   activity: num,
   pin: oneOf('', 'me', 'ext', 'done', 'idle'),
   auto: COLUMN,
   favorite: bool,
+  projectMaster: yes,
+  projectMasterOffline: yes,
   helpers: orNull(helpers),
   links: orNull(links),
   fork: orNull(shape({ of: ref, at: num }, ['of', 'at'])),
   call: orNull(call),
   day: yes,
+  dayAway: yes,
+  // Oldest first: a list too long loses the oldest.
+  dayFrom: (v, k) => list(ref, MAX_DAY_FROM)(Array.isArray(v) ? v.slice(-MAX_DAY_FROM) : v, k),
   profile: orNull(str(LEN.id)),
   profileFolder: str(LEN.path),
   profileWanted: str(LEN.id),
@@ -460,6 +479,8 @@ const ITEM: Record<string, Check> = {
   lostAccess: shape(
     {
       kind: oneOf('limit', 'logged_out', 'expired'),
+      source: oneOf('agy-quota'),
+      agyPicker: yes,
       resetsAt: orNull(num),
       resetText: str(100),
       at: num,
@@ -467,6 +488,12 @@ const ITEM: Record<string, Check> = {
     ['kind', 'resetsAt', 'at'],
   ),
   tgKey: nonEmpty(LEN.path),
+  codexRun: nonEmpty(LEN.id),
+  terminal: nonEmpty(LEN.id),
+  unnamed: yes,
+  // A session of a closed profile (#1642), as its own computer says: what the main board types into
+  // it names nobody, and its commands are held there too.
+  closed: yes,
   // Its open question's decision (#781): the master shows its own copy while the card carries this.
   decision: v => linkDecisionOf(v) ?? undefined,
   // The owner's answer typed at the node to the question the master held (#784): the master records it.
@@ -475,6 +502,52 @@ const ITEM: Record<string, Check> = {
   switching,
   switchEnd,
   browser,
+}
+
+/**
+ * A record of a node's archive (#1576), as the archive's panel shows one.
+ * shortcut: its held entries are a count here, without the entries themselves, as
+ * `POST /api/archive/held` acts on this computer's archive only; list them once it goes to the node.
+ */
+const archived = shape(
+  {
+    key: (v, k) => (typeof v === 'string' && parseNodeKey(v) ? undefined : ref(v, k)),
+    session: str(LEN.id),
+    name: nonEmpty(LEN.name),
+    autoName: str(LEN.name),
+    category: str(LEN.lane),
+    subLane,
+    cwd: str(LEN.path),
+    workspace: str(LEN.id),
+    workspaceId: str(LEN.id),
+    pane: str(LEN.id),
+    tab: str(LEN.id),
+    note: str(LEN.text),
+    title: str(LEN.text),
+    sleeping: bool,
+    activity: num,
+    archivedAt: num,
+    by: oneOf('user', 'agent'),
+    from: shape({ key: ref, name: str(LEN.name) }, ['key', 'name']),
+    state: oneOf('closing', 'archived', 'restoring'),
+    closeAt: num,
+    closedAt: num,
+    agent: str(32),
+    profile: orNull(str(LEN.id)),
+    profileFolder: str(LEN.path),
+    profileWanted: str(LEN.id),
+    handoffTo: shape({ key: ref, name: str(LEN.name), agent: str(32), at: num }, ['key', 'name', 'agent', 'at']),
+    held: num,
+    returning: bool,
+  },
+  ['key', 'name', 'category', 'cwd', 'archivedAt', 'state', 'held', 'returning'],
+)
+
+/** The records of node `device`'s archive (its GET /api/archive), checked and keyed as the master names them; null when it is no such answer. */
+export function nodeArchive(raw: unknown, device: string): PublicArchiveRecord[] | null {
+  if (!isObject(raw) || !Array.isArray(raw.records)) return null
+  const records = list(archived, MOST.items)(raw.records, key => nodeKey(device, key)) as PublicArchiveRecord[]
+  return records.map(r => ({ ...r, device }))
 }
 
 /** One item of a node, or null when it has no usable key or name, or is not the node's own. */
@@ -524,6 +597,13 @@ function itemOf(
       kept: { why: more.switching.kept.why, ...(device && isMoveKey(key) && { how: giveUpHow({ key: item.key }) }) },
     }
   Object.assign(item, more)
+  if (item.lostAccess?.source && (item.agent !== 'agy' || item.lostAccess.kind !== 'limit'))
+    delete item.lostAccess.source
+  if (item.lostAccess?.agyPicker && !item.lostAccess.source) delete item.lostAccess.agyPicker
+  if (item.projectMasterOffline) {
+    item.status = 'no-pane'
+    item.sleeping = false
+  }
   // How its last move ended, by the node's clock (#1119): never later than this board's now, so a
   // node whose clock runs ahead cannot keep it on a card it no longer updates (its offline copy)
   // past the ten minutes this board counts from the read.
@@ -553,6 +633,12 @@ const ENTRY: Record<string, Check> = {
   replyTo: str(LEN.name),
   noWake: bool,
   idle: bool,
+  // Waiting behind unsent text in the session's input box for long (#1327): the master's card says so.
+  held: bool,
+  // Not taken by its session for long (#1389): since when and why, as the card says it.
+  stuck: bool,
+  stuckSince: num,
+  stuckWhy: str(LEN.text),
   runs: num,
   missed: num,
   lastRun: num,
@@ -658,7 +744,7 @@ export function nodePart(
   const lanes = list(LANE)(raw.ownLanes ?? raw.lanes ?? raw.categories, k) as DeviceLane[] | undefined
   const mokupilotStatus = mokupilotStatusOf(raw.mokupilotStatus)
   const to = isObject(raw.switchTo) ? raw.switchTo : {}
-  const switchTo = switchTargets(to.agy === true, to.claude === true)
+  const switchTo = switchTargets(to.agy === true, to.claude === true, to.back === true)
   return {
     items,
     launches,

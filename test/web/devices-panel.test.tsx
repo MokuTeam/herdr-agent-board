@@ -25,9 +25,11 @@ import {
   type PanelSettings,
   refusedText,
   thresholdTyped,
+  updateHeldText,
   updateLine,
 } from '../../web/src/models/devices.ts'
 import { settingPicked, settingsMenu } from '../../web/src/models/settings-menu.ts'
+import { stopAllSprings } from '../../web/src/models/spring.ts'
 import { type Board, BoardContext } from '../../web/src/state/BoardProvider.tsx'
 import { PanelProvider } from '../../web/src/state/PanelProvider.tsx'
 import { board, payload, renderInBoard } from './support/board.tsx'
@@ -685,6 +687,26 @@ describe('Update, on a node on another version (#590)', () => {
           translator('ru'),
         )?.text,
       ).not.toContain('{')
+    // it waits (#1454): what for, and Update sends it now
+    const waiting = { sameCommit: false, updateWaits: { turns: 2, names: ['docs', 'fix 100%'], starts: 1 } }
+    expect(updateLine(device('s', waiting), en)).toEqual({
+      state: 'waits',
+      text: 'Runs another version of the board than this computer. It updates by itself once nothing is under way there. Now: 2 sessions working (docs, fix 100%), 1 session starting',
+      offer: true,
+    })
+    expect(updateLine(device('s', waiting), translator('ru'))?.text).toEndWith(
+      'Сейчас: работают 2 сессии (docs, fix 100%), запускается 1 сессия',
+    )
+    const waitsFor = (more: object, lang = en) =>
+      updateLine(device('s', { sameCommit: false, updateWaits: { turns: 0, names: [], starts: 0, ...more } }), lang)
+        ?.text
+    expect(waitsFor({ call: true, move: true })).toEndWith('Now: a MokuPilot call, a session moving to or from it')
+    expect(waitsFor({ call: true, move: true }, translator('ru'))).toEndWith(
+      'Сейчас: идёт звонок MokuPilot, переносится сессия',
+    )
+    // a kind of a newer master's is not an empty text
+    expect(waitsFor({ later: 2 })).toEndWith('Now: something else')
+    expect(waitsFor({ later: 2 }, translator('ru'))).toEndWith('Сейчас: что-то ещё')
     // offline: said, with no button; revoked: nothing; a node that knows no commit is behind
     const away = { state: 'offline' as const, since: NOW, heardAt: null }
     expect(updateLine(device('s', { sameCommit: false, link: away }), en)).toMatchObject({
@@ -756,8 +778,39 @@ describe('Update, on a node on another version (#590)', () => {
     )
     await p.world.fire(p.pick('[data-id="server-3"] .devices-update-go'), 'click')
     await settled()
-    expect(posted(calls)).toEqual([{ op: 'update', id: 'server-3' }])
+    expect(posted(calls)).toEqual([{ op: 'update', id: 'server-3', by: 'page' }])
     expect(toasts).toEqual([])
+  })
+
+  test('Update while a call or a move holds it: why, and that it goes by itself after (#1024)', async () => {
+    for (const [error, said] of [
+      [
+        'busy-call',
+        'Not updated: the restart would cut off a MokuPilot call. It updates by itself once the call ends.',
+      ],
+      [
+        'busy-move',
+        'Not updated: a session is moving to or from this device. It updates by itself once the move ends.',
+      ],
+    ] as const) {
+      toasts.length = 0
+      answers([409, { ok: false, error }])
+      const p = live(
+        <DevicesPanel open onClose={() => {}} initial={SETTINGS} />,
+        board({
+          data: payload({ devices: [device('server-3', { sameCommit: false })], categories: CATEGORIES }),
+          now: NOW,
+          toast: (text: string, bad?: boolean) => void toasts.push([text, bad]),
+        }),
+      )
+      await p.world.fire(p.pick('[data-id="server-3"] .devices-update-go'), 'click')
+      await settled()
+      expect(toasts).toEqual([[said, undefined]])
+    }
+    const ru = translator('ru')
+    expect(updateHeldText('busy-call', ru)).toStartWith('Не обновлено: перезапуск оборвёт звонок')
+    expect(updateHeldText('busy-move', ru)).toStartWith('Не обновлено: на это устройство')
+    for (const other of ['busy', 'offline', undefined]) expect(updateHeldText(other, ru)).toBeNull()
   })
 })
 
@@ -805,6 +858,13 @@ describe('held entries for offline devices (#695)', () => {
       ],
     })
     expect(rowsEn[2]?.held).toBeNull()
+
+    // On a node's page (#1574) the entries the master holds come with its id; a device's own are not held for it.
+    const relayed = [
+      { ...schedules[0], id: '@desk:a1', device: 'desk' },
+      { ...schedules[1], id: '@server-2:a2', device: 'server-2' },
+    ] as BoardPayload['schedules']
+    expect(deviceRows(devs, NOW, t, SETTINGS, relayed, items)[1]?.held?.entries.map(e => e.id)).toEqual(['@desk:a1'])
 
     const ru = translator('ru')
     const rowsRu = deviceRows([device('server-2', { held: 1 })], NOW, ru, SETTINGS, schedules.slice(0, 1), items)
@@ -926,6 +986,8 @@ describe('rename a device (#601)', () => {
     })
 
     afterAll(() => {
+      // The springs' loop is shared with the files after this one (#1176).
+      stopAllSprings()
       restoreFetch()
       for (const [k, d] of saved) {
         if (d) Object.defineProperty(g, k, d)

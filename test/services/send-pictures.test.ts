@@ -1,8 +1,8 @@
 // A message with pictures (send's `pictures`, from the message route) to Claude on the board's own
 // server: Claude Code drops the Enter that comes while it reads a pasted picture, so the board gives
 // it once the paste is over, and answers once the message is out of the box (services/paste.ts). A
-// board on a PC, a message without pictures and an agent other than Claude make the calls they made
-// before, and nothing more.
+// board on a PC, a message without pictures and an agent other than Claude make the calls main makes
+// (its own look at the box after a picture's message, #1327), and nothing more.
 import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { sandbox } from '../support/sandbox.ts'
@@ -85,12 +85,14 @@ const PC_MESSAGES = [
 
 for (const text of PC_MESSAGES)
   test(`a board on a PC sends a message with pictures as before (${JSON.stringify(text.slice(0, 24))})`, async () => {
-    for (const pictures of [true, false]) {
-      // The screen after the prompt would show a paste being read: a PC board never looks.
-      const { result, calls } = await sendWith(PC, [EMPTY, PASTING, HELD], { text, pictures })
-      expect(result).toEqual({ ok: true })
-      expect(calls).toEqual([get, read, get, prompt(text)])
-    }
+    // The screen after the prompt would show a paste being read: a PC board takes main's way (#1327's
+    // look at the box), the same with `pictures` as without, and none of the own server's.
+    const [withPictures, without] = [
+      await sendWith(PC, [EMPTY, PASTING, HELD], { text, pictures: true }),
+      await sendWith(PC, [EMPTY, PASTING, HELD], { text, pictures: false }),
+    ]
+    expect(withPictures).toEqual(without)
+    expect(withPictures.calls.slice(0, 4)).toEqual([get, read, get, prompt(text)])
   })
 
 test('on the board’s own server, a message without pictures goes as before', async () => {
@@ -106,11 +108,11 @@ for (const [kind, session] of [
   ['pi', 'C:\\Team Work\\сессия 100%.jsonl'],
   ['codex', 'session-2'],
 ] as const)
-  test(`on the board’s own server, pictures to ${kind} go as before: no screen read, no Enter`, async () => {
-    const { result, calls } = await sendWith(SERVER, [PASTING, HELD], {
-      it: { ...item, agent: kind, session },
-      kind,
-    })
+  test(`on the board’s own server, pictures to ${kind} go as on a PC: no Enter of the board’s`, async () => {
+    const o = { it: { ...item, agent: kind, session }, kind }
+    const { result, calls } = await sendWith(SERVER, [PASTING, HELD], o)
     expect(result).toEqual({ ok: true })
-    expect(calls).toEqual([get, prompt(MESSAGE)])
+    // What a PC's board does for it, call for call: no Enter of the own server's.
+    expect(calls).toEqual((await sendWith(PC, [PASTING, HELD], o)).calls)
+    expect(calls.filter(c => c[1] === 'send-keys')).toEqual([])
   })

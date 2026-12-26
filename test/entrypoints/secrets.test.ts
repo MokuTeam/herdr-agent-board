@@ -7,7 +7,7 @@ import { expect, setDefaultTimeout, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import { fakeClaudeOn } from '../support/fake-claude.ts'
-import { root, type Sandbox, sandbox } from '../support/sandbox.ts'
+import { inTerminal, root, type Sandbox, sandbox } from '../support/sandbox.ts'
 
 setDefaultTimeout(20_000)
 
@@ -61,7 +61,8 @@ async function run(
   env: Record<string, string> = {},
   stdin?: string,
 ): Promise<Ran> {
-  const proc = Bun.spawn([process.execPath, file, ...args], {
+  // `board resume` starts nothing without a terminal (#1496): it gets one, as in a pane.
+  const proc = Bun.spawn([process.execPath, ...(args[0] === 'resume' ? inTerminal : []), file, ...args], {
     cwd: box.dir,
     env: { ...box.env, ...env },
     stdin: stdin === undefined ? 'ignore' : new TextEncoder().encode(stdin),

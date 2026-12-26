@@ -62,6 +62,8 @@ describe('the tools', () => {
     })
     expect(toolRun('card', { op: 'done' }).argv).toEqual(['done'])
     expect(toolRun('card', { op: 'done', text: 'shipped' }).argv).toEqual(['done', '--', 'shipped'])
+    // lane/sub (#1251) goes as typed: the board command reads it by its switch.
+    expect(toolRun('card', { op: 'cat', lane: 'atlas/ui' }).argv).toEqual(['cat', 'atlas/ui'])
     expect(toolRun('card', { op: 'cat', lane: 'atlas', text: 'Atlas work' }).argv).toEqual([
       'cat',
       'atlas',
@@ -226,7 +228,7 @@ describe('the tools', () => {
         profile: 'work',
         device: 'server-1',
         lane: 'agent-board',
-        agent: 'codex',
+        agent: 'agy',
         trust: true,
       }),
     ).toEqual({
@@ -245,15 +247,27 @@ describe('the tools', () => {
         '--lane',
         'agent-board',
         '--agent',
-        'codex',
+        'agy',
         '--trust',
       ],
     })
+    const codex = { name: 'cleo', cwd: '/work/c d', agent: 'codex' }
+    expect(bad('spawn', { ...codex, trust: true })).toBe('Codex folder trust is unavailable over MCP')
+    expect(toolRun('spawn', codex).argv).toEqual(['--name', 'cleo', '--cwd', '/work/c d', '--agent', 'codex'])
     expect(toolRun('spawn', { name: 'atlas', cwd: 'C:\\Work\\a b' }).argv).toEqual([
       '--name',
       'atlas',
       '--cwd',
       'C:\\Work\\a b',
+    ])
+    // lane/sub (#1251) goes to spawn-agent as typed: it reads it by the board's switch.
+    expect(toolRun('spawn', { name: 'a', cwd: '/w', lane: 'agent-board/ui' }).argv).toEqual([
+      '--name',
+      'a',
+      '--cwd',
+      '/w',
+      '--lane',
+      'agent-board/ui',
     ])
     expect(bad('spawn', { cwd: '/w' })).toBe('spawn needs name')
     expect(bad('spawn', { name: 'a', cwd: '/w', agent: 'gpt' })).toMatch(/agent is claude, pi, agy, codex/)
@@ -349,6 +363,31 @@ describe('the caller in the env', () => {
       HERDR_WORKSPACE_ID: 'w12',
     })
   })
+
+  test('a pane-less Codex day caller gets CODEX_THREAD_ID, while non-day/pane Codex keeps main env', () => {
+    expect(callerEnv(board, { session: 'codex-day-1', agent: 'codex', day: true })).toEqual({
+      PATH: '/bin',
+      HERDR_ENV: '1',
+      APPDATA: '/cfg',
+      CODEX_THREAD_ID: 'codex-day-1',
+      BOARD_MCP_CALLER: '1',
+    })
+    expect(callerEnv(board, { session: 'codex-sleep-1', agent: 'codex' })).toEqual({
+      PATH: '/bin',
+      HERDR_ENV: '1',
+      APPDATA: '/cfg',
+      CLAUDE_CODE_SESSION_ID: 'codex-sleep-1',
+      BOARD_MCP_CALLER: '1',
+    })
+    expect(callerEnv(board, { pane: 'p1', session: 'codex-pane-1', agent: 'codex', day: true })).toEqual({
+      PATH: '/bin',
+      HERDR_ENV: '1',
+      APPDATA: '/cfg',
+      HERDR_PANE_ID: 'p1',
+      CLAUDE_CODE_SESSION_ID: 'codex-pane-1',
+      BOARD_MCP_CALLER: '1',
+    })
+  })
 })
 
 describe('the child', () => {
@@ -359,7 +398,7 @@ describe('the child', () => {
       const dir = join(root, 'src', 'entrypoints')
       mkdirSync(dir, { recursive: true })
       const print =
-        "console.log([process.env.HERDR_PANE_ID, process.env.HERDR_WORKSPACE_ID, process.env.CLAUDE_CONFIG_DIR, process.argv.slice(2).join(' ')].join('|'))"
+        "console.log([process.env.HERDR_PANE_ID, process.env.HERDR_WORKSPACE_ID, process.env.CLAUDE_CONFIG_DIR, process.argv.slice(2).join(' ')].join('|'), ...(process.env.BOARD_MCP_CALLER > '1' ? [process.env.BOARD_MCP_CALLER] : []))"
       writeFileSync(join(dir, 'cli.ts'), print)
       writeFileSync(join(dir, 'spawn-agent.ts'), print)
       const asked: string[] = []
@@ -368,16 +407,17 @@ describe('the child', () => {
         env: () => ({ PATH: process.env.PATH, HERDR_WORKSPACE_ID: 'board-own', CLAUDE_CONFIG_DIR: '/board' }),
         cwd: root,
         exists: () => false,
-        workspaceOf: async pane => {
+        paneOf: async pane => {
           asked.push(pane)
-          return pane === 'p1' ? 'wA' : undefined
+          if (pane === 'p3') return { workspace: 'wA', session: 'anna-1' }
+          return pane === 'p1' ? { workspace: 'wA' } : {}
         },
         fallbackWorkspace: async c => (c.session === 'day-1' ? 'w12' : undefined),
       })
       const spawn = { program: 'spawn-agent' as const, argv: ['--name', 'cleo'] }
       const caller = { pane: 'p1', configDir: '/home/anna/.claude-work' }
       expect((await run(spawn, caller)).out).toEqual(['p1|wA|/home/anna/.claude-work|--name cleo'])
-      // Pane caller prefers live workspaceOf(pane) over a stale header workspace, falling back only when undefined.
+      // Pane caller prefers the live workspace of its pane over a stale header workspace, falling back only when undefined.
       expect((await run(spawn, { pane: 'p1', workspace: 'w0' })).out).toEqual(['p1|wA||--name cleo'])
       expect((await run(spawn, { pane: 'p2', workspace: 'w0' })).out).toEqual(['p2|w0||--name cleo'])
       expect((await run({ program: 'board', argv: ['agents'] }, caller)).out).toEqual([
@@ -389,6 +429,32 @@ describe('the child', () => {
       expect((await run(spawn, { session: 'ben-1' })).out).toEqual(['|||--name cleo'])
       expect((await run(spawn, null)).out).toEqual(['|||--name cleo'])
       expect(asked).toEqual(['p1', 'p1', 'p2'])
+      // The session herdr shows in the pane goes along for spawn-agent's limits (#829), for no other command.
+      expect((await run(spawn, { pane: 'p3' })).out).toEqual(['p3|wA||--name cleo anna-1'])
+      expect((await run({ program: 'board', argv: ['agents'] }, { pane: 'p3' })).out).toEqual(['p3|||agents'])
+      expect(asked).toHaveLength(4)
+
+      // The caller is read again for spawn only (#1552); one nobody knows goes on only with a profile named.
+      const reads: unknown[] = []
+      const early = childRunner({
+        root,
+        env: () => ({ PATH: process.env.PATH }),
+        cwd: root,
+        exists: () => false,
+        readCaller: async c => {
+          reads.push(c)
+          return c.pane === 'p1' ? { ...c, configDir: '/home/anna/.claude-work' } : null
+        },
+      })
+      expect((await early(spawn, { pane: 'p1' })).out).toEqual(['p1||/home/anna/.claude-work|--name cleo'])
+      const refused = await early(spawn, { pane: 'p2' })
+      expect([refused.code, refused.out]).toEqual([1, []])
+      expect(refused.err[0]).toContain('nothing was started')
+      const named = { ...spawn, argv: [...spawn.argv, '--profile', 'work'] }
+      expect((await early(named, { pane: 'p2' })).out).toEqual(['p2|||--name cleo --profile work'])
+      expect((await early({ program: 'board', argv: ['agents'] }, { pane: 'p2' })).out).toEqual(['p2|||agents'])
+      expect((await early(spawn, null)).out).toEqual(['|||--name cleo'])
+      expect(reads).toEqual([{ pane: 'p1' }, { pane: 'p2' }, { pane: 'p2' }])
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
@@ -432,6 +498,15 @@ describe('JSON-RPC', () => {
       (await mcp.handle(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }), null)) ?? '',
     )
     expect(list.result.tools.map((t: { name: string }) => t.name)).toEqual(HTTP_TOOLS.map(t => t.name))
+  })
+
+  test('a regular MCP caller cannot persist Codex project trust through spawn (#1309)', async () => {
+    const { mcp, runs } = server()
+    const args = { name: 'Helper', cwd: '/work/repo', agent: 'codex', trust: true }
+    const refused = JSON.parse((await mcp.handle(call(1, 'spawn', args), { pane: 'p1', agent: 'codex' })) ?? '')
+    expect(refused.result.isError).toBe(true)
+    expect(refused.result.content[0].text).toBe('Codex folder trust is unavailable over MCP')
+    expect(runs).toEqual([])
   })
 
   test('two callers at once each get their own, in their own answer', async () => {

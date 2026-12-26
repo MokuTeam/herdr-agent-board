@@ -22,9 +22,10 @@ import { digest, statusText } from '../core/statusline.ts'
 
 const safe = (key: string): string => String(key).replace(/[^A-Za-z0-9_-]/g, '_')
 
+/** A cache written after every reply: whole, but not waited on to the disk (a crash loses a reading the next reply writes again). */
 function save(file: string, data: unknown): void {
   mkdirSync(dirname(file), { recursive: true })
-  replaceFile(file, JSON.stringify(data))
+  replaceFile(file, JSON.stringify(data), undefined, undefined, false)
 }
 
 /** Context files of sessions gone a week: dropped now and then. */

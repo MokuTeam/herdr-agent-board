@@ -2,9 +2,11 @@
 // folder as the board keeps it (adapters/access-store.ts), a board whose tunnel is on, with a port
 // of its own, and requests shaped as Caddy forwards them from the domain. Also the board's route
 // table (runner.ts with TEST_ROUTE_TABLE=1) and a raw path for each of its RegExp routes.
+
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { LOGIN_MS, type LoginMethod, type Passkey } from '../../src/core/access.ts'
+import { THREAD_FILE_PATH } from '../../src/core/upload-name.ts'
 import { hashToken } from '../../src/services/remote.ts'
 import { serveBoard, unusedPort } from './board-server.ts'
 import type { Child, Sandbox } from './sandbox.ts'
@@ -148,13 +150,16 @@ export function routeTable(proc: Child): TableRoute[] {
 export const NODE_ONLY_ROUTES: TableRoute[] = [
   { method: 'ANY', path: '^\\/api\\/ns-sessions(?:\\/|$)' },
   { method: 'ANY', path: '^\\/api\\/master\\/team\\/confirm\\/' },
-  { method: 'ANY', path: '^\\/api\\/' },
+  { method: 'ANY', path: '^\\/(?:api|uploads)\\/' },
 ]
 
 /**
  * One raw path for each RegExp route, by its source: a session `s1`, a launch `l1`, a day's upload.
  * Desktop-only spellings are avoided, so that a route reached with a login is the route itself.
  */
+export const THREAD_ATTACHMENT_SAMPLE =
+  '/api/threads/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/files/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+
 export const SAMPLES: Record<string, string> = Object.fromEntries(
   (
     [
@@ -169,6 +174,7 @@ export const SAMPLES: Record<string, string> = Object.fromEntries(
       [/^\/api\/team\/threads\/team\/([^/]+)\/leave$/, '/api/team/threads/team/general/leave'],
       [/^\/api\/team\/threads\/team\/([^/]+)\/restore$/, '/api/team/threads/team/general/restore'],
       [/^\/api\/threads\/([^/]+)$/, '/api/threads/atlas-1'],
+      [THREAD_FILE_PATH, THREAD_ATTACHMENT_SAMPLE],
       [/^\/api\/team\/confirm\/([^/]+)$/, '/api/team/confirm/AAAAAAAAAAAAAAAAAAAAAA'],
       [/^\/api\/launch\/([\w-]+)\/dismiss$/, '/api/launch/l1/dismiss'],
       [/^\/api\/launch\/([\w-]+)\/(focus|trust|close)$/, '/api/launch/l1/trust'],

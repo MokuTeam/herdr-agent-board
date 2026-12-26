@@ -116,6 +116,46 @@ describe('createLostAccessMonitor', () => {
     }
   })
 
+  test('AGY quota tells the project master or parent once without a desktop alert, day broadcast or retry', async () => {
+    const tmp = setupTemp()
+    try {
+      const calls: string[] = []
+      const monitor = createLostAccessMonitor({
+        file: tmp.file,
+        log: () => {},
+        cards: () => new Map([['child-1', { key: 'child-1', parent: 'parent-1' }]]),
+        sendNotice: async () => {
+          calls.push('desktop')
+        },
+        deliverToSession: (target, _text, _now, _from, opts) => {
+          calls.push(`${target.key}:${opts?.noWake}`)
+        },
+        onFailedTurn: () => {
+          calls.push('failed turn')
+          return true
+        },
+      })
+      const quota = makeItem({ agent: 'agy', lostAccess: { ...LIMIT, source: 'agy-quota', agyPicker: true } })
+      const day = makeItem({ key: 'day', day: true })
+      const parent = makeItem({ key: 'parent-1' })
+      const master = makeItem({ key: 'master', projectMaster: true })
+      const items = [quota, day, parent, master]
+      expect(await monitor.observe(items, NOW)).toBe(true)
+      expect(await monitor.observe(items, NOW + 1)).toBe(false)
+      expect(calls).toEqual(['master:true'])
+      await monitor.observe([parent], NOW + 2)
+      expect(await monitor.observe([quota, day, parent], NOW + 3)).toBe(true)
+      expect(calls).toEqual(['master:true', 'parent-1:true'])
+      await monitor.observe([parent], NOW + 4)
+      const banner = makeItem({ agent: 'agy', lostAccess: { ...LIMIT, source: 'agy-quota' } })
+      expect(await monitor.observe([banner, parent], NOW + 5)).toBe(false)
+      expect(calls).toEqual(['master:true', 'parent-1:true'])
+      expect(existsSync(tmp.file)).toBe(true)
+    } finally {
+      tmp.cleanup()
+    }
+  })
+
   test('resolves parent via pane-<id> card ref and links.from, dedupes when day is parent', async () => {
     const tmp = setupTemp()
     try {

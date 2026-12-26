@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { GridLane } from '../../src/core/grid-nav.ts'
+import type { BoardPayload } from '../../src/core/payload.ts'
 import type { ColumnId, Item } from '../../src/core/types.ts'
 import { Board } from '../../web/src/components/Board.tsx'
 import { ColumnsHead } from '../../web/src/components/ColumnsHead.tsx'
@@ -30,6 +31,7 @@ import {
   stairsWanted,
 } from '../../web/src/models/stairs.ts'
 import { COLUMN_COLORS, type ColumnHead } from '../../web/src/models/toolbar.ts'
+import type { BoardUi } from '../../web/src/state/board-ui.ts'
 import { board, item, payload, renderInBoard } from './support/board.tsx'
 import { CATEGORIES } from './support/board-scene.tsx'
 import { box, type FakeElement, FakeWorld, type RectBox } from './support/fake-dom.ts'
@@ -246,6 +248,36 @@ describe('the sizes: wide cards, small steps in the columns’ order, Idle’s t
     }
   })
 
+  test('Idle folded to its counts takes no step: the four fill the board, past its edge only where they do not fit', () => {
+    expect(stairsLayout(COLUMNS, { room: 1066, gutter: 20 }, 0, true)).toEqual({
+      card: 420,
+      steps: { work: 0, me: 215.33, ext: 430.66, done: 646 },
+      aside: false,
+      counts: 'idle',
+    })
+    const owner = stairsLayout(COLUMNS, OWNER, 0, true)
+    expect(owner).toEqual({ card: 378, steps: { work: 0, me: 52, ext: 104, done: 156 }, aside: false, counts: 'idle' })
+    expect((owner.steps.done ?? 0) + owner.card).toBe(OWNER.room)
+    // Where Idle unfolded would go past the edge, folded the four fit: nothing scrolls sideways.
+    expect(stairsLayout(COLUMNS, { room: 527, gutter: GUTTER }).aside).toBe(true)
+    expect(stairsLayout(COLUMNS, { room: 527, gutter: GUTTER }, 0, true)).toEqual({
+      card: 371,
+      steps: { work: 0, me: 52, ext: 104, done: 156 },
+      aside: false,
+      counts: 'idle',
+    })
+    expect(stairsLayout(COLUMNS, { room: 476, gutter: GUTTER }, 0, true).aside).toBe(false)
+    // Less than the four's least: they go past the edge, and Idle has no step there either.
+    expect(stairsLayout(COLUMNS, { room: 475, gutter: GUTTER }, 0, true)).toEqual({
+      card: 320,
+      steps: { work: 0, me: 52, ext: 104, done: 156 },
+      aside: true,
+      counts: 'idle',
+    })
+    // No Idle among the columns: nothing folded.
+    expect(stairsLayout(COLUMNS.slice(0, 4), OWNER, 0, true)).toEqual(stairsLayout(COLUMNS.slice(0, 4), OWNER))
+  })
+
   test('a wider board: the card at its widest, the steps wider; a narrower one: the card at its least', () => {
     const wide = stairsLayout(COLUMNS, { room: 905, gutter: GUTTER })
     expect(wide.card).toBe(420)
@@ -340,6 +372,20 @@ describe('turning it on and off', () => {
     }
   })
 
+  test('Idle folded to its counts and unfolded again: the sizes for each', () => {
+    const p = fakePage()
+    const s = stairs(p.page)
+    // Folded, Idle is as narrow as an empty column (Toolbar.tsx): vacant.
+    s.fit(heads(4), true)
+    s.room(at(1180, 590))
+    expect(p.log).toEqual([
+      ['turn', true],
+      ['sizes', stairsLayout(COLUMNS, OWNER, 0, true)],
+    ])
+    s.fit(heads(5))
+    expect(p.log.at(-1)).toEqual(['sizes', stairsLayout(COLUMNS, OWNER)])
+  })
+
   test('off again when the panel closes, the columns empty, or the board goes', () => {
     for (const away of [
       (s: ReturnType<typeof stairs>) => s.room(at(1180)),
@@ -377,9 +423,13 @@ let world: FakeWorld
 const html = () => world.document.documentElement
 /** <html>'s inline style, as the page's code writes it. */
 const htmlStyle = () => html().style as unknown as CSSStyleDeclaration
-function mountPage(): void {
-  const context = board({ data: payload({ items: ITEMS, categories: CATEGORIES }) })
-  for (const nodes of [renderInBoard(<ColumnsHead heads={HEADS} />, context), renderInBoard(<Board />, context)])
+function mountPage(data: BoardPayload = payload({ items: ITEMS, categories: CATEGORIES }), ui: Partial<BoardUi> = {}) {
+  const context = board({ data, ui })
+  const idle = { collapsed: ui.idleCollapsed === true, onToggle: () => {} }
+  for (const nodes of [
+    renderInBoard(<ColumnsHead heads={HEADS} {...idle} />, context),
+    renderInBoard(<Board />, context),
+  ])
     for (const node of nodes) if (node.kind === 'element') world.mount(node)
 }
 const el = (selector: string): FakeElement => {
@@ -429,6 +479,11 @@ describe('where each column’s cards start, and what ties them to their head', 
     expect(written('--stair-idle')).toBe('512px')
     page.sizes(stairsLayout(COLUMNS, OWNER))
     expect(html().getAttribute('data-stairs')).toBe('')
+    // Idle folded to its counts: no step, at the right end (stairs.css: its margin, auto).
+    page.sizes(stairsLayout(COLUMNS, OWNER, 0, true))
+    expect(COLUMNS.map(id => written(`--stair-${id}`))).toEqual(['0px', '52px', '104px', '156px', 'auto'])
+    page.sizes(stairsLayout(COLUMNS, OWNER))
+    expect(written('--stair-idle')).toBe('208px')
     page.turn(false)
     expect(html().hasAttribute('data-stairs')).toBe(false)
     for (const name of ['--stair-card', ...COLUMNS.map(id => `--stair-${id}`)]) expect(written(name)).toBe('')
@@ -455,7 +510,8 @@ describe('where each column’s cards start, and what ties them to their head', 
     // card's dot (a glyph in var(--c)); the heads' words are in the same colours.
     const terminal = read('look-terminal.css')
     expect(terminal).toContain(':root[data-look="terminal"] .col-head .dot { display: none; }')
-    const headDot = `${GATE} .columns-head > .col-head > .dot`
+    // Idle's dot is in its fold's button (ColumnsHead.tsx IdleToggle): any dot of a head.
+    const headDot = `${GATE} .columns-head > .col-head .dot`
     expect(of(headDot).display).toBe('block')
     expect(outranks(headDot, ':root[data-look="terminal"] .col-head .dot')).toBe(true)
     expect(terminal).toMatch(/\.card-top > \.dot \{[^}]*color: var\(--c, var\(--gray\)\);/)
@@ -476,7 +532,7 @@ describe('where each column’s cards start, and what ties them to their head', 
     expect(terminal).toContain('--label-2: var(--t-dim);')
     // Idle's dot, a ring as its cards' are.
     expect(app).toContain('.dot.idle { background: none; box-shadow: inset 0 0 0 1.5px var(--gray); }')
-    expect(of(`${GATE} .columns-head > [data-col="idle"] > .dot`)).toEqual({
+    expect(of(`${GATE} .columns-head > [data-col="idle"] .dot`)).toEqual({
       background: 'none',
       'box-shadow': 'inset 0 0 0 1.5px var(--c, var(--gray))',
     })
@@ -521,6 +577,7 @@ describe('the cards’ order: lane by lane, by column, then each column’s own'
     const nodes: Node[] = renderInBoard(
       <Lane
         lane={lane}
+        idle={{ collapsed: false, onToggle: () => {} }}
         lit={null}
         canMutate
         onNewSession={() => {}}
@@ -631,16 +688,42 @@ describe('the stylesheet', () => {
     expect(of(`${ASIDE} .board`)).toEqual({
       flex: '1 0 auto',
       'margin-bottom': 'var(--room-bottom, 0px)',
-      'padding-bottom': 'max(28px, calc(140px - var(--room-bottom, 0px)))',
+      'padding-bottom':
+        'max(28px, calc(140px - var(--room-bottom, 0px)), calc(var(--tree-room, 0px) - var(--room-bottom, 0px)))',
       'overflow-x': 'auto',
       'overscroll-behavior-x': 'contain',
     })
     // The room under the last card is as it was: the board's own and the panel's are app.css's one.
-    expect(app).toContain('max(140px, calc(var(--room-bottom, 0px) + 28px))')
+    expect(app).toContain('max(140px, calc(var(--room-bottom, 0px) + 28px), var(--tree-room, 0px))')
     // A finger on a card scrolls it sideways too.
     const touch = rules.find(r => r.selectors.includes(`${ASIDE} .card`))
     expect(touch?.at).toEqual([CONTAINER, '@media (pointer: coarse)'])
     expect(touch?.decls).toEqual({ 'touch-action': 'pan-x pan-y' })
+  })
+
+  test('Idle folded to its counts: its column at the right end by its step, auto, its count there too', () => {
+    expect(of(`${GATE} .lane-grid > [data-col="idle"]`)['margin-left']).toBe('var(--stair-idle, 0px)')
+    expect(of(`${GATE} .lane-grid > [data-col="idle"] > .idle-count`)).toEqual({ 'align-self': 'flex-end' })
+    // categories.css puts the count at the column's left.
+    expect(read('categories.css')).toContain('.idle-count { align-self: flex-start;')
+    expect(outranks(`${GATE} .lane-grid > [data-col="idle"] > .idle-count`, '.idle-count')).toBe(true)
+  })
+
+  test('sub-lanes: a lane’s own grid drawn only while it has cards or a card is dragged, in steps; a band’s head at the left', () => {
+    const cats = read('categories.css')
+    expect(cats).toContain('.lane-grid.sub-empty { display: none; }')
+    expect(cats).toContain('body.dragging .lane-grid.sub-empty { display: grid; }')
+    expect(of(`${GATE} .lane-grid.sub-empty`)).toEqual({ display: 'none' })
+    expect(outranks(`${GATE} .lane-grid.sub-empty`, `${GATE} .lane-grid`)).toBe(true)
+    const dragging = `${GATE} body.dragging .lane-grid.sub-empty`
+    expect(of(dragging)).toEqual({ display: 'flex' })
+    expect(outranks(dragging, 'body.dragging .lane-grid.sub-empty')).toBe(true)
+    expect(of(`${GATE} .sub-group > .sub-head`)).toEqual({
+      position: 'sticky',
+      left: 'var(--gutter)',
+      'align-self': 'flex-start',
+      'max-width': 'var(--stair-card)',
+    })
   })
 
   test('the lane titles stay at the left as it scrolls, in the Terminal style too', () => {
@@ -695,6 +778,24 @@ describe('dragging a card in the staircase', () => {
     expect(over({ lane: null, inCards: false, head: 'ext' })).toEqual({ cat: null, column: 'ext' })
     // Off the lanes: nothing.
     expect(over({ lane: null, inCards: false })).toBe(null)
+    // Idle folded to its counts has no step: over its counts, Idle; elsewhere the steps there are.
+    const four = H.filter(h => h.id !== 'idle')
+    expect(over({ heads: four, left: 700 })).toEqual({ cat: null, column: 'done' })
+    expect(over({ heads: four, left: 700, over: 'idle' })).toEqual({ cat: null, column: 'idle' })
+    expect(over({ heads: four, lane: 'other', inCards: false, over: 'idle' })).toEqual({ cat: 'other', column: null })
+  })
+
+  test('in a lane with sub-lanes, the group under the pointer as in the columns; over a head, the card’s own', () => {
+    const place = (fields: Partial<Parameters<typeof stairsPlace>[0]>) =>
+      stairsPlace({ lane: 'acme', inCards: true, head: null, own: 'acme', left: 128, heads: H, ...fields })
+    expect(place({ sub: 'web' })).toEqual({ lane: 'acme', column: 'me', sub: 'web' })
+    expect(place({ sub: '' })).toEqual({ lane: 'acme', column: 'me', sub: '' })
+    expect(place({ sub: 'web', inCards: false })).toEqual({ lane: 'acme', column: null, sub: 'web' })
+    expect(place({ head: 'done', sub: 'web' })).toEqual({ lane: 'acme', column: 'done' })
+    expect(place({})).toEqual({ lane: 'acme', column: 'me' })
+    const w1 = item({ key: 'w1', category: 'acme', subLane: 'web', column: 'me' })
+    expect(dropTarget(w1, NO_MOVES, place({ sub: 'api' }))).toEqual({ cat: null, column: null, sub: 'api' })
+    expect(dropTarget(w1, NO_MOVES, place({ sub: 'web', left: 350 }))).toEqual({ cat: null, column: 'done' })
   })
 
   test('in the page: the staircase by the steps in sight, the columns as before', () => {
@@ -734,6 +835,51 @@ describe('dragging a card in the staircase', () => {
     Object.defineProperty(el('#board'), 'scrollLeft', { value: 400, configurable: true })
     expect(dropPlaceAt(card('b3'), grabbed, 28 + 512 - 400)).toEqual({ lane: 'other', column: 'idle' })
     expect(dropPlaceAt(card('b3'), grabbed, 28 + 156 - 400)).toEqual({ lane: 'other', column: 'done' })
+  })
+
+  test('in the page with Idle folded to its counts: Idle over its counts or its head, never by a step', () => {
+    mountPage(payload({ items: ITEMS, categories: CATEGORIES }), { idleCollapsed: true })
+    const grabbed = card('a2')
+    // Folded: b3 is not drawn, its lane's Idle shows its count.
+    expect(html().querySelector('.card[data-key="b3"]')).toBe(null)
+    documentStairs().sizes(stairsLayout(COLUMNS, OWNER, 0, true))
+    expect(dropPlaceAt(under('[data-cat="other"] .idle-count'), grabbed, 128)).toEqual({
+      lane: 'other',
+      column: 'idle',
+    })
+    expect(dropPlaceAt(card('a4'), grabbed, 28 + 300)).toEqual({ lane: 'proj', column: 'done' })
+    expect(dropPlaceAt(card('b2'), grabbed, 28 + 52)).toEqual({ lane: 'other', column: 'me' })
+    expect(dropPlaceAt(under('#columns-head [data-col="idle"] .t'), grabbed, 128)).toEqual({
+      lane: 'proj',
+      column: 'idle',
+    })
+  })
+
+  test('in the page with sub-lanes: the group under the pointer, the lane itself outside them', () => {
+    const sub = (id: string, title: string) => ({
+      id,
+      title,
+      color: '#AF52DE',
+      colorName: '',
+      paths: [],
+      configured: true,
+    })
+    const categories = CATEGORIES.map(c =>
+      c.id === 'proj' ? { ...c, subLanes: [sub('web', 'Web'), sub('api', 'API')] } : c,
+    )
+    const items = [...ITEMS, item({ key: 'w1', category: 'proj', subLane: 'web', column: 'done' })]
+    mountPage(payload({ subLanes: true, categories, items }))
+    const grabbed = card('a2')
+    documentStairs().sizes(stairsLayout(COLUMNS, OWNER))
+    expect(dropPlaceAt(card('w1'), grabbed, 28 + 104)).toEqual({ lane: 'proj', column: 'ext', sub: 'web' })
+    expect(dropPlaceAt(card('a4'), grabbed, 28 + 156)).toEqual({ lane: 'proj', column: 'done', sub: '' })
+    expect(dropPlaceAt(under('[data-sub="web"] .sub-head'), grabbed, 28)).toEqual({
+      lane: 'proj',
+      column: null,
+      sub: 'web',
+    })
+    // A lane with none: as before.
+    expect(dropPlaceAt(card('b2'), grabbed, 28 + 104)).toEqual({ lane: 'other', column: 'ext' })
   })
 
   test('near the board’s left or right edge it scrolls the board sideways, 14px a move, while it can go', () => {

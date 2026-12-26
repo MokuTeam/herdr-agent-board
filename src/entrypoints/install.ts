@@ -20,14 +20,18 @@
 //                                               (the "notifications" action: Windows' PowerShell
 //                                               script, macOS' toast.ts)
 //   bun src/entrypoints/install.ts --no-toast   and without them
-//   bun src/entrypoints/install.ts --codex      Codex's hooks and the commands, leaving Claude alone
+//   bun src/entrypoints/install.ts --codex      Codex's hooks and the commands, leaving Claude alone; no
+//                                               rule for Codex's sandbox, only how to add one (#893)
 //   bun src/entrypoints/install.ts --agy        Antigravity CLI's hooks, MCP, status line, skills and commands, leaving Claude alone
 //   bun src/entrypoints/install.ts --codex --codex-home [dir] [--codex-master]
 //                                               the same in a CODEX_HOME of its own for the sessions
 //                                               herdr runs (default ~/.config/herdr/codex), linked to
 //                                               ~/.codex for auth and config; ~/.codex is not written
-//                                               but for the board's MCP table in config.toml, which
+//                                               but for the board's MCP table and hook trust, which
 //                                               goes in through that link (#814)
+//   bun src/entrypoints/install.ts --update     the first one as an update runs it (adapters/self-update.ts
+//                                               runInstaller, #711): what is installed is refreshed, and
+//                                               no agent is added that the board was not installed for
 //   bun src/entrypoints/install.ts --no-mcp     takes the board's MCP server out of every harness and
 //                                               keeps it out (config.json "boardMcp": false)
 //   bun src/entrypoints/install.ts --mcp        puts it back in (the default; #814)
@@ -53,9 +57,16 @@ import {
   installAgySettings,
   repairAgyStatusLine,
 } from '../adapters/agy-hooks.ts'
-import { defaultCodexHome, prepareCodexHome } from '../adapters/codex-dedicated.ts'
+import { BOARD_RULES, defaultCodexHome, prepareCodexHome } from '../adapters/codex-dedicated.ts'
 import { dedicatedCodexHome } from '../adapters/codex-home.ts'
-import { codexHooksPlan, installCodexHooks, labelHerdrHookIn } from '../adapters/codex-hooks.ts'
+import {
+  codexHookFiles,
+  codexHooksPlan,
+  herdrCodexCommands,
+  installCodexHooks,
+  labelHerdrHookIn,
+  withCodexTrust,
+} from '../adapters/codex-hooks.ts'
 import {
   configFile,
   configUnreadableError,
@@ -66,21 +77,22 @@ import {
 } from '../adapters/config-file.ts'
 import { putBrowserParts } from '../adapters/desktop-files.ts'
 import { agyIntegrationInstall, claudeIntegrationInstall, codexIntegrationInstall } from '../adapters/herdr.ts'
-import { installInto, readSettings } from '../adapters/hook-settings.ts'
+import { hasBoardHooks, installInto, readSettings } from '../adapters/hook-settings.ts'
 import { installLaunchers } from '../adapters/launchers.ts'
-import { editCodexToml, registerBoardMcp, registeredLine } from '../adapters/mcp-register.ts'
+import { threadsOnHere } from '../adapters/master-flags-store.ts'
+import { boardMcpRegistered, editCodexConfig, registerBoardMcp, registeredLine } from '../adapters/mcp-register.ts'
 import { ROOT } from '../adapters/paths.ts'
 import { inheritedProfileDir, loadProfiles } from '../adapters/profiles.ts'
 import { gatherFacts, herdrConfigFile, readText } from '../adapters/setup-facts.ts'
+import { codexHookHashes, type OwnCodexHooks, untrustedCodexHooks } from '../core/codex-hooks.ts'
 import { type InstallPaths, planSettings, planShims } from '../core/install-plan.ts'
 import { t } from '../core/lang.ts'
-import { boardMcpOff, boardMcpUrl } from '../core/mcp-register.ts'
+import { BOARD_MCP, boardMcpOff, boardMcpUrl, codexSetting, planCodexToml } from '../core/mcp-register.ts'
 import { onServer } from '../core/on-server.ts'
 import { DEFAULT_PROFILE, shownProfiles } from '../core/profiles.ts'
 import { boardFiles, checkSetup, report, SKILL, TEAM_SKILL, THREADS_SKILL, tomlValue } from '../core/setup.ts'
 import type { LaunchSpec } from '../core/types.ts'
 import { wakeSwitch } from '../core/wake/config.ts'
-import { threadsConfig } from '../core/work-threads.ts'
 import { ensureToastApp, toastAppState } from '../integrations/toast-mac.ts'
 
 const argv = process.argv.slice(2)
@@ -90,11 +102,12 @@ const homeValue = homeAt >= 0 && argv[homeAt + 1] && !argv[homeAt + 1]?.startsWi
 const args = argv.filter((_, i) => i !== homeAt && !(homeValue !== undefined && i === homeAt + 1))
 const master = args.includes('--codex-master')
 for (const a of args.filter(
-  a => !['--toast', '--no-toast', '--codex', '--codex-master', '--agy', '--mcp', '--no-mcp'].includes(a),
+  a => !['--toast', '--no-toast', '--codex', '--codex-master', '--agy', '--update', '--mcp', '--no-mcp'].includes(a),
 ))
   console.log(
-    `ignored ${a}: the options are --toast, --no-toast, --codex, --codex --codex-home [dir] [--codex-master], --agy, --mcp and --no-mcp`,
+    `ignored ${a}: the options are --toast, --no-toast, --codex, --codex --codex-home [dir] [--codex-master], --agy, --update, --mcp and --no-mcp`,
   )
+const update = args.includes('--update')
 let toast = args.includes('--toast') ? true : args.includes('--no-toast') ? false : undefined
 const toasts = process.platform === 'win32' || process.platform === 'darwin'
 if (toast && !toasts) {
@@ -203,7 +216,7 @@ if (args.includes('--agy')) {
     const agySkills = [
       { name: SKILL, from: files.skill },
       { name: TEAM_SKILL, from: files.teamSkill },
-      ...(threadsConfig(loadConfig().threads) ? [{ name: THREADS_SKILL, from: files.threadsSkill }] : []),
+      ...(threadsOnHere(loadConfig()) ? [{ name: THREADS_SKILL, from: files.threadsSkill }] : []),
     ].map(s => ({ ...s, text: readText(s.from) }))
     writeAgySkills(dir, agySkills)
     console.log(`Antigravity CLI hooks: SessionStart, PreInvocation, Stop -> ${script} in ${plan.file}`)
@@ -248,10 +261,14 @@ if (args.includes('--codex')) {
       : undefined
     const plan = codexHooksPlan(dir, script, labels)
     if (dedicated) {
-      const { linked, failed } = prepareCodexHome(dedicated, join(homedir(), '.codex'), { master })
+      const { linked, failed, unlinked } = prepareCodexHome(dedicated, join(homedir(), '.codex'), { master })
       console.log(`Codex home: ${dedicated}${linked.length ? `, linked from ~/.codex: ${linked.join(', ')}` : ''}`)
       if (failed.length)
         console.log(`Codex home: could not link ${failed.join(', ')}; link or copy them into ${dedicated} yourself.`)
+      if (unlinked.length)
+        console.log(
+          `Codex home: no longer a link: ${unlinked.join(', ')}. What it led to stays as it is, but an earlier install may have written the board's files there: check it.`,
+        )
       // The board finds the rollouts of these sessions there (adapters/codex-home.ts).
       loadConfig() // writes the defaults when there is no config.json yet
       withConfigFile((_, save) => {
@@ -271,25 +288,68 @@ if (args.includes('--codex')) {
     installCodexHooks(plan)
     installShims()
     console.log(`Codex hooks: SessionStart, UserPromptSubmit, Stop -> ${script} in ${plan.file}`)
-    if (mcpOn()) {
-      const mcp = editCodexToml(join(dir, 'config.toml'), boardMcpUrl(loadConfig().port))
-      if (mcp.action !== 'same') console.log(registeredLine(mcp))
-    }
     if (Bun.which('bun') === null)
       console.log('Codex hooks: warning: bun is not on PATH; add Bun to PATH before starting Codex.')
-    console.log(
-      'Codex: enable hooks if disabled (codex features enable hooks), then review and trust these hooks in /hooks.',
-    )
+    console.log('Codex: enable hooks if disabled (codex features enable hooks).')
     if (dedicated)
       console.log(`Codex: the board's New session window and spawn-agent start Codex with CODEX_HOME=${dedicated}.`)
+    // Said, not done: Codex Desktop reads this folder too, and a rule would let the commands out there as well (#893).
+    else
+      console.log(
+        [
+          "Codex's sandbox: board and spawn-agent fail inside it, and this install adds no rule that lets them out.",
+          'For the sessions the board and spawn-agent start, run the install with --codex --codex-home (a Codex home of its own that has the rules).',
+          `A codex you start yourself still reads ${dir}. For that one add these lines to ${join(dir, 'rules', 'default.rules')} and restart Codex (Codex Desktop, if it uses this folder, gets them too):`,
+          BOARD_RULES,
+          'Either way run each board command as a call of its own that starts with board: no cd, ; or script around it.',
+        ].join('\n'),
+      )
+    let herdrCommands: string[] = []
     try {
       await codexIntegrationInstall(dir)
-      if (dedicated) labelHerdrHookIn(dir, t('setup.codexHook.herdr'))
+      herdrCommands = herdrCodexCommands(dir, agyPlatform === 'win32')
+      if (dedicated) for (const command of herdrCommands) labelHerdrHookIn(dir, t('setup.codexHook.herdr'), command)
       console.log(`herdr's hook: codex integration in ${dir}`)
     } catch (err) {
       console.log(
         `herdr's Codex hook: not installed: ${messageOf(err).split(/\r?\n/)[0]}. Run herdr integration install codex.`,
       )
+    }
+    // Whatever the version (#1565): a Codex that counts the hash another way asks once, and what it writes
+    // then stays while the hook does (untrustedCodexHooks).
+    let own: OwnCodexHooks | null = null
+    let earlier = new Map<string, string>()
+    try {
+      // herdr can reorder the groups. Trust the final indices and labels, after both installers.
+      const hashesOf = (text: string | null): OwnCodexHooks =>
+        codexHookHashes(
+          JSON.parse(text?.replace(/^\uFEFF/, '').trim() || '{}'),
+          codexHookFiles(dir),
+          script,
+          herdrCommands,
+        )
+      own = hashesOf(readFileSync(plan.file, 'utf8'))
+      earlier = hashesOf(plan.before).hashes
+      if (herdrCommands.length && !own.herdrTrusted) console.log('Codex: herdr hook not trusted, review in /hooks')
+    } catch (err) {
+      console.log(`Codex: hook trust not recorded: ${messageOf(err).split(/\r?\n/)[0]}. Review hooks in /hooks.`)
+    }
+    try {
+      const url = mcpOn() ? boardMcpUrl(loadConfig().port) : null
+      if (url || own?.hashes.size) {
+        const tools = url ? (await import('./mcp-http.ts')).HTTP_TOOLS : []
+        const config = join(dir, 'config.toml')
+        const changed = editCodexConfig(config, before => {
+          let text = url ? (planCodexToml(before, url) ?? before) : before
+          for (const { name } of tools)
+            text = codexSetting(text, ['mcp_servers', BOARD_MCP, 'tools', name], 'approval_mode', 'approve')
+          return own ? withCodexTrust(text, untrustedCodexHooks(own, text, earlier)) : text
+        })
+        if (changed) console.log(`Codex: updated ${config}`)
+      }
+    } catch (err) {
+      const failed = own?.hashes.size ? 'hook trust not recorded' : 'board MCP tools not registered'
+      console.log(`Codex: ${failed}: ${messageOf(err).split(/\r?\n/)[0]}. Review hooks in /hooks.`)
     }
   } catch (err) {
     console.error(`agent-board install: ${messageOf(err)}`)
@@ -354,13 +414,17 @@ try {
   const skills = [
     { name: SKILL, from: files.skill },
     { name: TEAM_SKILL, from: files.teamSkill },
-    // threads' (#379), only while config.json turns them on
-    ...(threadsConfig(loadConfig().threads) ? [{ name: THREADS_SKILL, from: files.threadsSkill }] : []),
+    // threads' (#379), only while they are on here (config.json, or a node's master)
+    ...(threadsOnHere(loadConfig()) ? [{ name: THREADS_SKILL, from: files.threadsSkill }] : []),
   ].map(s => ({ ...s, text: readText(s.from) }))
   for (const s of skills) if (s.text === null) console.log(`skill: ${s.from} is missing from this copy of the board`)
   // --- per profile: the skill, then hooks, status line, notifications; the default folder is made when it is not there
   let toastOn = false
-  for (const profile of profiles) {
+  // An update leaves Claude alone where the board was only installed for another agent (#711).
+  const claude = update && !profiles.some(p => hasBoardHooks(p.dir)) ? [] : profiles
+  if (claude.length < profiles.length)
+    console.log('Claude hooks: not changed: not installed here (run bun src/entrypoints/install.ts)')
+  for (const profile of claude) {
     const create = profile.id === DEFAULT_PROFILE
     if (!create && !isFolder(profile.dir)) {
       console.log(`skipped ${profile.dir}: the folder is not there`)
@@ -414,13 +478,15 @@ try {
       bun: paths.bun,
       say: line => console.log(line),
     })
-  // Antigravity CLI hooks, status line, skills and herdr integration: automatically when agy is found.
+  // Antigravity CLI hooks, status line, skills and herdr integration: automatically when agy is found;
+  // by an update (#711) only where the board's hooks are in already.
   // When ~/.gemini/config (or ANTIGRAVITY_CONFIG_DIR) exists without agy on PATH/user dirs, report
   // why hooks were not installed instead of skipping silently; without either, leave ~/.gemini untouched.
   const agyOpts = { launch: rawLaunch(), env: process.env, home: homedir(), platform: agyPlatform }
   const hasAgyBinary = detectAgyBinary(agyOpts)
   const hasAgyDir = hasAgyConfigDir(agyOpts)
-  if (hasAgyBinary) {
+  const hasAgyHooks = agyHasBoardHooks(agyConfigDir())
+  if (update ? hasAgyHooks : hasAgyBinary) {
     const dir = agyConfigDir()
     const settingsDir = agySettingsDir()
     const script = join(ROOT, 'src', 'entrypoints', 'agy-hook.ts')
@@ -462,7 +528,9 @@ try {
     }
   } else {
     repairAgyStatusLine({ root: ROOT, log: msg => console.log(msg) })
-    if (hasAgyDir && !agyHasBoardHooks(agyConfigDir())) {
+    if (update && hasAgyBinary) {
+      console.log('Antigravity CLI hooks: not changed: not installed here (run bun src/entrypoints/install.ts --agy)')
+    } else if (hasAgyDir && !hasAgyHooks) {
       console.log(
         `Antigravity CLI hooks: not changed: ${agyConfigDir()} exists, but agy was not found on PATH (run bun src/entrypoints/install.ts --agy)`,
       )
@@ -477,9 +545,10 @@ try {
         localKey: onServer(loadConfig()),
         bun: paths.bun,
         cli: paths.cli,
-        profiles,
+        profiles: claude,
         codexHome: dedicatedCodexHome(),
         agyInstalled: hasAgyBinary || hasAgyDir,
+        ...(update && !boardMcpRegistered('pi') && { only: ['claude', 'codex', 'agy'] }),
       }),
     )
   if (toasts) {

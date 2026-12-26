@@ -12,6 +12,7 @@ import { mkdirSync, readFileSync, unlinkSync, watch, writeFileSync } from 'node:
 import { join } from 'node:path'
 import { writeCard } from '../adapters/cards.ts'
 import { liveConfig } from '../adapters/config-file.ts'
+import { folderTouched } from '../adapters/folder-records.ts'
 import { boardFile, cardsDir, stateDir } from '../adapters/paths.ts'
 import { isolateProcessScope } from '../adapters/process-scope.ts'
 import { listEntries } from '../adapters/schedule-store.ts'
@@ -94,7 +95,7 @@ async function refresh(): Promise<void> {
   }
   refreshing = true
   try {
-    state.items = await collect(deps)
+    state.items = await collect(deps, { startupDialogs: true })
     state.profiles = deps.profiles().list
     const entries = listEntries()
     state.alarms = new Map()
@@ -176,7 +177,7 @@ function clearCard(it: Item): void {
 
 async function sleepIt(it: Item): Promise<void> {
   setBusy(it.key, t('tui.sleeping'))
-  const r = await actions.sleepSession(deps, it)
+  const r = await actions.explicitSleepSession(deps, it)
   setBusy(it.key, null)
   say(r.ok ? t('asleep', { name: it.name }) : r.error, !r.ok)
   deps.wake.forget()
@@ -441,6 +442,7 @@ process.stdin.on('data', onData)
 let watchTimer: ReturnType<typeof setTimeout> | undefined
 try {
   watch(cardsDir(), () => {
+    folderTouched(cardsDir())
     clearTimeout(watchTimer)
     watchTimer = setTimeout(() => void refresh(), 150)
   })

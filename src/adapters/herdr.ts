@@ -5,7 +5,7 @@ import { execFile } from 'node:child_process'
 import { statSync } from 'node:fs'
 import { isAgentStatus } from '../core/board.ts'
 import type { PaneProcesses } from '../core/board-pane.ts'
-import { CODEX_AGENT, resumedCodexSession } from '../core/codex.ts'
+import { CODEX_AGENT, codexRunOf, resumedCodexSession } from '../core/codex.ts'
 import type { AgentStatus } from '../core/types.ts'
 import { stableWorkdeskSid, workdeskAgent } from '../core/workdesk-topology.ts'
 import { isRecord } from './json-store.ts'
@@ -55,6 +55,8 @@ export interface HerdrPane {
   terminal_title_stripped?: string
   /** The terminal the pane holds: herdr gives a pane's id out again after it starts over, never a terminal's. */
   terminal_id?: string
+  /** A Codex pane with no session: which Codex it is (core/codex.ts codexRunOf, #1342). */
+  codex_run?: string
   tokens?: Record<string, unknown>
   [key: string]: unknown
 }
@@ -106,6 +108,66 @@ export function paneWritten(args: readonly string[]): string | null {
   return pane && WRITES.get(args[0] ?? '')?.has(args[1] ?? '') ? pane : null
 }
 
+const INPUT_SOCKET_TTL_MS = 2000
+let inputSocketLookup: { key: string; expires: number; endpoint: Promise<string | null> } | undefined
+
+async function inputSocket(env = process.env): Promise<string | null> {
+  const { formatSocketEndpoint, locateHerdrSocket } = await import('./herdr-socket.ts')
+  const explicit = env.HERDR_SOCKET_PATH?.trim()
+  if (explicit) return formatSocketEndpoint(explicit)
+  if (env.FAKE_HERDR_STATE) return env.FAKE_HERDR_STATE
+  // The executable, named session and configuration can all depend on the spawned process's environment.
+  const { createHash } = await import('node:crypto')
+  const key = createHash('sha256')
+    .update(JSON.stringify([process.cwd(), Object.entries(env).sort(([a], [b]) => a.localeCompare(b))]))
+    .digest('hex')
+  if (inputSocketLookup?.key === key && inputSocketLookup.expires > performance.now()) return inputSocketLookup.endpoint
+
+  const lookup = {
+    key,
+    expires: Infinity,
+    endpoint: locateHerdrSocket({
+      env,
+      statusJson: () => exec(['status', '--json'], 3000, env).catch(() => null),
+    }),
+  }
+  inputSocketLookup = lookup
+  try {
+    const endpoint = await lookup.endpoint
+    if (endpoint) lookup.expires = performance.now() + INPUT_SOCKET_TTL_MS
+    return endpoint
+  } finally {
+    if (inputSocketLookup === lookup && lookup.expires === Infinity) inputSocketLookup = undefined
+  }
+}
+
+/** Send one quiet command only after the pane has had no recent Board input. */
+export async function quietPaneInput(pane: string, choose: () => Promise<string[] | null>): Promise<boolean> {
+  const guard = await import('./pane-guard.ts')
+  if ((await guard.paneHeld(pane)) !== null) return false
+  let claim: ReturnType<typeof guard.beginPaneInput>
+  try {
+    const socket = await inputSocket()
+    if (!socket) return false
+    claim = guard.beginPaneInput(pane, 60_000, true, socket)
+  } catch {
+    return false
+  }
+  if (!claim) return false
+  try {
+    const args = await choose()
+    if (!args || !claim.held()) return false
+    await exec(args, 10_000)
+    return true
+  } finally {
+    claim.finish()
+  }
+}
+
+/** Send one Escape only after the pane has had no recent Board input. */
+export const quietEscape = (pane: string, stillSafe: () => Promise<boolean>): Promise<boolean> =>
+  quietPaneInput(pane, async () => ((await stillSafe()) ? ['agent', 'send-keys', pane, 'esc'] : null))
+
 /** `env`: herdr's environment instead of this process's. */
 function run(args: string[], timeoutMs: number | undefined, env?: NodeJS.ProcessEnv): Promise<string> {
   const pane = paneWritten(args)
@@ -115,7 +177,13 @@ function run(args: string[], timeoutMs: number | undefined, env?: NodeJS.Process
   return import('./pane-guard.ts').then(async guard => {
     const refused = await guard.paneHeld(pane)
     if (refused !== null) throw new HerdrError(args, 'moving', refused)
-    return exec(args, timeoutMs, env)
+    if (args[1] !== 'send-keys' && args[1] !== 'send-text' && args[1] !== 'prompt' && args[1] !== 'run')
+      return exec(args, timeoutMs, env)
+    const socket = await inputSocket(env).catch(() => null)
+    if (!socket) return exec(args, timeoutMs, env)
+    const claim = guard.beginPaneInput(pane, timeoutMs ?? 30_000, false, socket)
+    if (!claim) throw new HerdrError(args, 'busy', 'a dialog cancellation is in progress')
+    return exec(args, timeoutMs, env).finally(claim.finish)
   })
 }
 
@@ -247,33 +315,64 @@ export function asSnapshot(result: unknown): HerdrSnapshot {
 
 /** How long what a pane's process said stands before it is asked again. */
 const RESUMED_MS = 10_000
-const resumed = new Map<string, { terminal: string; at: number; session: Promise<string | null> }>()
+type CodexProcess = { session: string | null; run?: string | undefined }
+const resumed = new Map<string, { terminal: string; at: number; codex: Promise<CodexProcess> }>()
 
 /**
  * The session id a Codex pane was resumed with (`codex resume <id>`), read from its foreground
  * process's argv: after a resume herdr reports no session for the pane, though the rollout is the
- * same one. Asked only for a Codex pane herdr gives no session, at most once per RESUMED_MS.
+ * same one. And which Codex it is (`run`, codexRunOf). Asked only for a Codex pane herdr gives no
+ * session, at most once per RESUMED_MS.
  */
-function resumedSession(pane: string, terminal: string, fresh = false): Promise<string | null> {
+function codexProcess(pane: string, terminal: string, fresh = false): Promise<CodexProcess> {
   const hit = resumed.get(pane)
-  if (!fresh && hit && hit.terminal === terminal && Date.now() - hit.at < RESUMED_MS) return hit.session
-  const session = paneProcesses(pane, 5000)
-    .then(procs => procs?.foreground.map(p => resumedCodexSession(p.args)).find(id => id) ?? null)
-    .catch(() => null)
-  resumed.set(pane, { terminal, at: Date.now(), session })
-  return session
+  if (!fresh && hit && hit.terminal === terminal && Date.now() - hit.at < RESUMED_MS) return hit.codex
+  const codex = paneProcesses(pane, 5000)
+    .then(procs => ({
+      session: procs?.foreground.map(p => resumedCodexSession(p.args)).find(id => id) ?? null,
+      run: codexRunOf(terminal, procs?.foreground ?? []),
+    }))
+    .catch(() => ({ session: null }))
+  resumed.set(pane, { terminal, at: Date.now(), codex })
+  return codex
 }
 
-/** A Codex pane herdr knows no session of, given the one it was resumed with; every other pane as it is. */
+const RESUMED_SOURCE = 'board:codex-resume'
+
+/** The session a Codex pane has from its command line only (withResumedSession): herdr names none there. */
+export const commandLineSession = (pane: Pick<HerdrPane, 'agent_session'>): string | null =>
+  pane.agent_session?.source === RESUMED_SOURCE ? (pane.agent_session.value ?? null) : null
+
+/** A Codex pane herdr knows no session of, given the one it was resumed with, else its `codex_run`; every other pane as it is. */
 export async function withResumedSession(pane: HerdrPane, fresh = false): Promise<HerdrPane> {
   if (pane.agent !== CODEX_AGENT || pane.agent_session?.value) return pane
-  const value = await resumedSession(pane.pane_id, pane.terminal_id ?? '', fresh)
-  return value ? { ...pane, agent_session: { value, source: 'board:codex-resume' } } : pane
+  const { session, run } = await codexProcess(pane.pane_id, pane.terminal_id ?? '', fresh)
+  if (session) return { ...pane, agent_session: { value: session, source: RESUMED_SOURCE } }
+  return run ? { ...pane, codex_run: run } : pane
 }
 
-/** Workspaces, tabs, panes and agents in one call. */
-export async function snapshot(): Promise<HerdrSnapshot> {
-  const snap = asSnapshot(await herdr(['api', 'snapshot']))
+/**
+ * Which Codex is in a pane now (codexRunOf), and its session, null before its first prompt; null when none is, or
+ * herdr does not say which.
+ */
+export async function codexIn(pane: string): Promise<{ run: string; session: string | null } | null> {
+  try {
+    const answer = await herdr(['pane', 'get', pane])
+    const now = isRecord(answer) ? asPane(answer.pane) : null
+    if (now?.agent !== CODEX_AGENT) return null
+    // The processes last: another Codex started there since the session was read is another run.
+    const run = codexRunOf(now.terminal_id, (await paneProcesses(pane, 5000))?.foreground ?? [])
+    return run ? { run, session: now.agent_session?.value ?? null } : null
+  } catch {
+    return null
+  }
+}
+
+export const codexRunIn = async (pane: string): Promise<string | null> => (await codexIn(pane))?.run ?? null
+
+/** Workspaces, tabs, panes and agents in one call; of herdr's `answer` when somebody asked it already. */
+export async function snapshot(answer?: unknown): Promise<HerdrSnapshot> {
+  const snap = asSnapshot(answer === undefined ? await herdr(['api', 'snapshot']) : answer)
   if (snap.panes.some(p => p.agent === CODEX_AGENT && !p.agent_session?.value))
     snap.panes = await Promise.all(snap.panes.map(pane => withResumedSession(pane)))
   return snap
@@ -324,7 +423,7 @@ export async function agentGet(
   if (!includeTerminal && (agent.kind !== CODEX_AGENT || agent.session)) return agent
   const terminal = isRecord(answer) && isRecord(answer.agent) ? stringAt(answer.agent, 'terminal_id') : null
   const session =
-    agent.kind === CODEX_AGENT && !agent.session ? await resumedSession(pane, terminal ?? '') : agent.session
+    agent.kind === CODEX_AGENT && !agent.session ? (await codexProcess(pane, terminal ?? '')).session : agent.session
   return { ...agent, session, ...(includeTerminal && { terminal }) }
 }
 
@@ -518,11 +617,14 @@ export async function paneTab(pane: string): Promise<string | null> {
   return (await paneTabTerminal(pane)).tab
 }
 
-/** The tab a pane is in and the terminal it holds, each null when herdr does not say. */
-export async function paneTabTerminal(pane: string): Promise<{ tab: string | null; terminal: string | null }> {
+/** The tab a pane is in, the terminal it holds and the agent it runs, each null when herdr does not say. */
+export async function paneTabTerminal(
+  pane: string,
+): Promise<{ tab: string | null; terminal: string | null; agent: string | null }> {
   const answer = await herdr(['pane', 'get', pane])
-  if (!isRecord(answer)) return { tab: null, terminal: null }
-  return { tab: stringAt(answer.pane, 'tab_id'), terminal: stringAt(answer.pane, 'terminal_id') }
+  if (!isRecord(answer)) return { tab: null, terminal: null, agent: null }
+  const at = (field: string): string | null => stringAt(answer.pane, field)
+  return { tab: at('tab_id'), terminal: at('terminal_id'), agent: at('agent') }
 }
 
 /** A workspace's panes: the tab each is in and the agent it runs (null for a shell). */

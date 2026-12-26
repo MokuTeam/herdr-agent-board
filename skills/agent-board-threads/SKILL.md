@@ -27,6 +27,7 @@ Your brief names a key ("work in thread atlas-13"). Report there, not to whoever
 - `thread` (`op: "post"`, `key: "atlas-13"`, `status: "waiting"`, `summary` / `text`) when you are blocked on something outside the board (CLI fallback adds `--waiting "<on what>"`).
 - `thread` (`op: "ask"`, `key: "atlas-13"`, `text: "<question for the owner>"`) when you need the owner's answer or decision (CLI fallback `board thread ask` also takes `--option` flags when decisions are on). The thread waits on the owner and your card moves to "needs the user", as `card` `op: "ask"` does. When the owner answers in your terminal, record the answer with `thread` `op: "post"`. Closing the thread (`done` or `dropped`) or running `board thread post <key> --settle` also settles an open ask when it is moot.
 - A note in the feed without changing status: `thread` (`op: "post"`, `key: "atlas-13"`, `text: "the 2019 sheet has two header rows"`). Links use the CLI (`--link <url>`, http, https, a thread key or a local path; text starting with `--` goes after a lone `--`). A flag or field a call does not take is refused: read the error and fix it.
+- You hear in one line that a thread was handed to you (`atlas-13 (handed to you) doing: <title>`), and later what its creator or the owner writes there: a new status with its summary, or `atlas-13 +1` for a note or a file. Read it with `threads` (`op: "show"`, `key: "atlas-13"`) before you go on.
 - Do not send the full report to your master as a message as well. It hears your summary in one line and reads the rest only if it needs to.
 - `done` on a thread that waits on the owner is only proposed: the owner confirms it on the board.
 
@@ -34,6 +35,8 @@ Your brief names a key ("work in thread atlas-13"). Report there, not to whoever
 
 - `thread` (`op: "new"`, `title: "<title>"`, optional `to: "<session>"`, `parent: "<key>"`) makes a thread in your lane; `to` gives it to a session by name and marks it `doing` (`board thread new --lane <id>` for another lane).
 - Put the key in the worker's brief and say how to report: "Work in thread atlas-13: post your status and result there with the `thread` MCP tool (`op: "post"`, `files` for a report; or `board thread post` as fallback), send me nothing else."
+- A session you have just started has no name on the board yet: give the thread to its pane as `spawn-agent` printed it (`board thread set atlas-13 --assignee pane-<id>`). It goes to the session that starts in that terminal and to no other; when none does, you hear it once and hand the thread to another one. On a paired device a pane is known a few seconds after `spawn-agent` printed it: refused with "no session", try again.
+- The session you give it to hears that, and what you post there later: new instructions go into the thread, not into a message as well. It hears them when it is awake; `notify` (`--notify`) wakes it.
 - You watch every thread you create: each status change arrives as one line, `[board reminder from threads] atlas-13 done: 217 rows mapped, 3 flagged in the report. More: board thread changes`. Several changes arrive as one line, three threads spelled out and "and N more"; you never hear of your own changes.
 - `threads` (`op: "changes"`; fallback `board thread changes [--peek] [--all]`) prints what changed since you last asked, one line per thread. Past 20 threads the CLI shows the newest and marks nothing read (`--all` lists them all).
 - `threads` (`op: "list"`, optional `mine: true`, `lane: "<id>"`; CLI adds `--all`, `--done`) lists open threads. `threads` (`op: "show"`, `key`, optional `last`, `since`) prints the head and recent entries, cut short.
@@ -84,14 +87,30 @@ starts a fresh verifier that checks the work against the acceptance lines (`acce
 the checklist, knowing nothing of your conversation. Write the done so a stranger can check it: what
 you changed, where (paths, record ids, the pull request), how you tested it, and what you could not
 do. A fail comes back to you as one line ("verification failed: ..."): read the reasons with
-`board thread show <key>`, fix, and say done again. The second fail in a row goes to the owner. If the owner keeps your held
-done open, you hear that in one line too: the work is back with you.
+`board thread show <key>`, fix, and say done again. The second fail in a row, and what the verifier
+could not check (`unsure`), go to the session that made the thread (to the owner when there is none).
+Your line then says whom it waits on ("verification failed, waits on lead: ..."): stop there, do not fix
+and say done again. That session accepts the work or sends it back to you ("sent back by lead: <what to
+fix>"), or gives it to another session; until then your `done`, any other status and an `ask` are
+refused, a note without `--status` is not. A line that ends in "In full: board thread show <key> --full"
+was cut: read the rest before you start. If the owner keeps your held done open, you hear that in one line too: the work is back with you.
 While your done is held, another done is refused: `post --status doing` takes it back first.
 You cannot turn verification off on a thread you hold or whose done is held.
 
 Handing work out: `board thread new --verify --accept "<what must be true>" ... "<title>"`, one
 `--accept` per check, each one checkable by someone who only sees the result. You hear "done
-(verified)" when it passes, nothing while it is held.
+(verified)" when it passes, nothing while it is held. After a second fail in a row or an `unsure` you
+are asked, not the owner: "atlas-13 waits on <you>: ...". Read the reasons (`board thread show <key>`),
+then settle it yourself:
+
+- accept the work: `board thread done <key> "<summary>"` (it is not verified again);
+- send it back: `board thread post <key> --status doing "<what to fix>"`; whoever said it was
+  done and the assignee hear those words;
+- give it to another session: `board thread set <key> --assignee <session>`; that one hears what the
+  verifier found and goes on, the worker before it hears nothing from you.
+
+Settle it soon: nobody else can move the thread on meanwhile. Only when you cannot decide, ask the
+owner: `board thread ask <key> "<question>"`; the answer comes back to you.
 
 If you are the verifier (your first message starts with `[board verify]`): change nothing, look at
 everything yourself, and end with exactly one `board thread verdict <key> pass --file <report> |

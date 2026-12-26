@@ -9,7 +9,9 @@ import type { HerdrPane } from '../adapters/herdr.ts'
 import { ownerServices } from '../adapters/owner-services.ts'
 import { AGY_AGENT } from '../core/agy.ts'
 import { CODEX_AGENT } from '../core/codex.ts'
+import { keyName } from '../core/node-key.ts'
 import { isOwnerServiceKey } from '../core/owner-services.ts'
+import { paneTerminal } from '../core/work-threads.ts'
 
 type Env = Readonly<Record<string, string | undefined>>
 
@@ -57,14 +59,22 @@ export function agySessionOf(
   throw new Error('cannot tell which Antigravity session this is: use its herdr pane, or pass --session')
 }
 
-/** The session running this command, { key, name }, or null outside one. */
+export interface CodexDayMatch {
+  key: string
+  name: string
+  cwd: string
+}
+
+/** The session running this command, { key, name } and its terminal when it goes by its pane, or null outside one. */
 export async function ownSessionOf(deps: {
   env: Env
   paneOf: (pane: string) => Promise<HerdrPane | undefined>
   readCard: typeof readCardFn
   /** A Claude session's name as the board knows it. */
   nameOf: (key: string) => string | undefined
-}): Promise<{ key: string; name: string } | null> {
+  /** Confirm a pane-less root Codex session (MokuPilot day), or null. */
+  codexDayOf?: (id: string) => CodexDayMatch | null
+}): Promise<{ key: string; name: string; terminal?: string } | null> {
   const { env } = deps
   const own = env.CLAUDE_CODE_SESSION_ID
   if (isOwnerServiceKey(own)) {
@@ -81,6 +91,10 @@ export async function ownSessionOf(deps: {
     try {
       const codex = codexSessionOf(p, env)
       if (codex) return { key: codex.key, name: codex.name }
+      if (!pane) {
+        const day = env.CODEX_THREAD_ID ? deps.codexDayOf?.(env.CODEX_THREAD_ID) : null
+        if (day) return { key: day.key, name: day.name }
+      }
       if (!p) return null
     } catch {
       return null
@@ -97,6 +111,6 @@ export async function ownSessionOf(deps: {
   }
   const key = own || (p?.agent ? (p.agent_session?.value ?? `pane-${pane}`) : null)
   if (!key) return null
-  const name = (own && deps.nameOf(own)) || p?.terminal_title_stripped || key.slice(0, 8)
-  return { key, name }
+  const name = (own && deps.nameOf(own)) || p?.terminal_title_stripped || keyName(key)
+  return { key, name, ...paneTerminal(key, p?.terminal_id) }
 }

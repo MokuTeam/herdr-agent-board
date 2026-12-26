@@ -5,7 +5,7 @@ import { useMemo } from 'react'
 import type { Item, Translator } from '../../../src/core/types.ts'
 import { ApiError, answerLost, api, errorText, type Reply } from '../api/client.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
-import { categoryInfo, type DropTarget } from '../models/board-view.ts'
+import { categoryInfo, catOf, type DropTarget } from '../models/board-view.ts'
 import { inTurn } from '../models/card.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
 import { useLatest } from './useLatest.ts'
@@ -22,7 +22,8 @@ export interface SessionActions {
   /**
    * Move a card to another lane and/or column: on screen at once, then on the server. A column is
    * a pin that holds until the session works again; dragged while it works, the card stays under
-   * "Working" and moves when that turn is over. Its own column (`auto`) takes the pin off.
+   * "Working" and moves when that turn is over. Its own column (`auto`) takes the pin off. While
+   * sub-lanes are on (#1251) a lane goes with its sub-lane, '' for the lane itself.
    */
   moveCard(key: string, to: DropTarget): Promise<void>
   focusSession(key: string): Promise<void>
@@ -140,19 +141,40 @@ export function useSessionActions(): SessionActions {
       }
     }
 
-    async function moveCard(key: string, { cat, column }: DropTarget): Promise<void> {
+    async function moveCard(key: string, { cat, column, sub }: DropTarget): Promise<void> {
       const it = itemOf(key)
-      if (!it || (!cat && !column)) return
+      if (!it) return
+      // Sub-lanes on (#1251): a lane named goes to its lane itself unless a sub-lane is named, and a
+      // sub-lane goes with its lane (the card's own when that stays), as the card keeps both. Off, a
+      // sub-lane named is no move.
+      const before = latest.current.board
+      const subLane = before.data?.subLanes === true && (cat || sub !== undefined) ? (sub ?? '') : undefined
+      if (!cat && !column && subLane === undefined) return
       const turn = inTurn(it)
-      dispatch({ type: 'move', key, cat, column: column && !turn ? column : null, at: Date.now() })
-      const r = await act(key, 'card', { ...(cat ? { category: cat } : {}), ...(column ? { column } : {}) })
+      const category = cat ?? (subLane === undefined ? null : catOf(before.ui.moves, it))
+      dispatch({
+        type: 'move',
+        key,
+        cat,
+        column: column && !turn ? column : null,
+        ...(subLane !== undefined && { sub: subLane }),
+        at: Date.now(),
+      })
+      const r = await act(key, 'card', {
+        ...(category ? { category } : {}),
+        ...(subLane !== undefined ? { subLane } : {}),
+        ...(column ? { column } : {}),
+      })
       if (!r.ok) {
         dispatch({ type: 'unmove', key })
         return toast(r.error, true)
       }
       const { board, t } = latest.current
       const q = (s: string) => t('q', { s })
-      const parts = cat ? [categoryInfo(board.data?.categories ?? [], cat).title] : []
+      const lane = category ? board.data?.categories.find(c => c.id === category) : undefined
+      const subTitle = subLane ? (lane?.subLanes?.find(s => s.id === subLane)?.title ?? subLane) : ''
+      const laneTitle = category ? categoryInfo(board.data?.categories ?? [], category).title : ''
+      const parts = cat || subLane !== undefined ? [subTitle ? `${laneTitle} / ${subTitle}` : laneTitle] : []
       if (column) {
         const title = t(`col.${column}`)
         parts.push(t(column === it.auto ? 'move.auto' : turn ? 'move.afterTurn' : 'q', { col: q(title), s: title }))

@@ -44,7 +44,7 @@ export function wakeRoutes(wake: WakeControl): Route[] {
       },
     },
     {
-      // { op: 'on' | 'off' | 'reaper' | 'telegram' | 'start' | 'again' | 'log' | 'launcher' | 'switch' | 'seen', … }:
+      // { op: 'on' | 'off' | 'reaper' | 'telegram' | 'resumeLarge' | 'alertTo' | 'start' | 'again' | 'log' | 'launcher' | 'switch' | 'seen', … }:
       // they change config.json, start programs, write claude-tg and (Switch over…) uninstall the
       // separate herdr-wake plugin and move its hooks, so a page of another origin is refused, as
       // for Install.
@@ -65,6 +65,12 @@ export function wakeRoutes(wake: WakeControl): Route[] {
             break
           case 'telegram':
             r = editWake({ telegram: body.mode ?? null })
+            break
+          case 'resumeLarge':
+            r = editWake({ resumeLarge: body.mode ?? null })
+            break
+          case 'alertTo':
+            r = editWake({ alertTo: body.session ?? null })
             break
           case 'start':
             r = await wake.start()

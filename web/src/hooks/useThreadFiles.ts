@@ -8,6 +8,7 @@ import { ApiError, api, errorText } from '../api/client.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
 import { type Attachment, previewsAsImage, screenshotName } from '../models/composer.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
+import { useHoldReload } from './useHoldReload.ts'
 import { useLatest } from './useLatest.ts'
 
 /** Files on one message at most: each goes as a message of its own, the first with the text. */
@@ -34,6 +35,7 @@ export function useThreadFiles(): ThreadFiles {
   const [all, setAll] = useState<Record<string, readonly Attachment[]>>({})
   const current = useRef(all)
   const seq = useRef(0)
+  useHoldReload(Object.values(all).some(files => files.length > 0))
 
   const [controls] = useState(() => {
     const commit = (next: Record<string, readonly Attachment[]>) => {

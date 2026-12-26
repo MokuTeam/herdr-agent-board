@@ -718,12 +718,13 @@ function read_caddy(    i, n, l, root, p, j, h, sha, F, v, k) {
   CADDY = 1; CA_where = TG_where; CA_container = TG_container; CA_config = TG_config; CA_hostpath = TG_hostpath
   CA_mount = TG_mount; CA_adapter = TG_adapter; CA_resume = TG_resume
   parts(2, "caddy")
-  CA_hostn = 0; CA_adminoff = 0; CA_autohttpsoff = 0
+  CA_hostn = 0; CA_adminoff = 0; CA_autohttpsoff = 0; CA_adaptfails = 0
   n = PARTN[2, "caddy", "adapt"]
   for (i = 1; i <= n; i++) {
     l = PART[2, "caddy", "adapt", i]
     if (l == "\"admin\":{\"disabled\":true") CA_adminoff = 1
     if (l == "\"automatic_https\":{\"disable\":true") CA_autohttpsoff = 1
+    if (startswith(l, "@@adapt-exit ") && l != "@@adapt-exit 0") CA_adaptfails = 1
     if (!startswith(l, "\"host\":[")) continue
     root = jsonof("{" l "}")
     if (root == "") continue
@@ -1027,6 +1028,7 @@ function caddyproblems(    why, mine) {
   if (CA_resume) why = why " caddyResume"
   if (CA_adminoff) why = why " adminOff"
   if (CA_autohttpsoff) why = why " autoHttpsOff"
+  if (CA_adaptfails) why = why " adaptFails"
   if (CA_version ~ /^1\./) why = why " caddy1"
   if (HK[443] == "container" && (CA_mount == "" || CA_hostpath == NUL)) why = why " caddyBaked"
   return substr(why, 2)

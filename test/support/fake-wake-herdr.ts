@@ -40,7 +40,7 @@ export interface FakeWakeHerdr extends WakeHerdr {
   shells: Record<string, string>
   /** Panes whose foreground runs another program than their shell. */
   busy: Set<string>
-  /** Pane → its visible screen (`pane read`); none: ''. */
+  /** Pane → its visible screen (`pane read`); falls back to `inputBoxes[pane]` when unset, else ''. */
   screens: Record<string, string>
   /** Pane → its ANSI capture (`agent read --ansi`); none: '' (no input box to read). */
   inputBoxes: Record<string, string>
@@ -156,7 +156,7 @@ export function fakeWakeHerdr(
       const argv = ['pane', 'read', pane, '--source', 'visible']
       call(...argv)
       need(pane, argv)
-      return fake.screens[pane] ?? ''
+      return fake.screens[pane] ?? fake.inputBoxes[pane] ?? ''
     },
     async inputBox(pane) {
       const argv = ['agent', 'read', pane, '--source', 'recent', '--lines', '40', '--ansi']

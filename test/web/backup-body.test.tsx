@@ -1,14 +1,12 @@
-// Settings → Backup… (#233, components/backup/BackupPanel.tsx BackupBody) and the toolbar's backup
-// note (components/BackupNote.tsx), rendered from their props and the board: loading, a view that
-// could not be read, nothing to back up yet, the passphrase unset and set, a folder with its state,
-// a server that takes snapshots (its fields locked, a new key offered), each Test busy on its own;
-// the note there only while the payload carries a problem, in words with no error text in them.
+// Settings → Backup… (#233, components/backup/BackupPanel.tsx BackupBody), rendered from its props:
+// loading, a view that could not be read, nothing to back up yet, the passphrase unset and set, a
+// folder with its state, a server that takes snapshots (its fields locked, a new key offered), each
+// Test busy on its own. The Status popover's backup warning is in status-popover.test.tsx.
 import { expect, test } from 'bun:test'
 import { freshTarget } from '../../src/core/backup.ts'
-import { BackupNote } from '../../web/src/components/BackupNote.tsx'
 import { type BackupActions, BackupBody, type BackupBodyProps } from '../../web/src/components/backup/BackupPanel.tsx'
 import type { BackupPanelView } from '../../web/src/models/backup.ts'
-import { board, payload, renderInBoard } from './support/board.tsx'
+import { board, renderInBoard } from './support/board.tsx'
 import { type Element, findAll, type Node } from './support/markup.ts'
 
 const text = (nodes: Node[]): string => nodes.map(n => (n.kind === 'text' ? n.text : text(n.children))).join('')
@@ -115,23 +113,4 @@ test('a passphrase set, a folder with its state, and each Test busy on its own',
   expect(r.button('Remove')?.attrs.has('disabled')).toBe(true)
   expect(r.all).toContain('A lost or stolen laptop')
   expect(r.button('New key')).toBeDefined()
-})
-
-test('the toolbar note: none without a problem; with one, its words and no error text', () => {
-  expect(renderInBoard(<BackupNote />, board({ data: payload() }))).toEqual([])
-  const nodes = renderInBoard(
-    <BackupNote onOpen={noop} />,
-    board({ data: payload({ backup: { last: null, problem: { kind: 'failing', target: 'server' } } }) }),
-  )
-  const note = findAll(nodes, el => el.tag === 'button')[0]
-  expect(note?.attrs.get('title')).toBe('Backup: the last one to the server failed')
-  expect(text(nodes)).toBe('Backup')
-  const ru = renderInBoard(
-    <BackupNote />,
-    board({ data: payload({ backup: { last: null, problem: { kind: 'reset' } } }) }),
-    'ru',
-  )
-  expect(findAll(ru, el => el.tag === 'button')[0]?.attrs.get('title')).toBe(
-    'Бэкап: в базе меньше, чем в последнем бэкапе',
-  )
 })

@@ -6,12 +6,16 @@ import {
   isSpendReport,
   type SessionSpend,
   type SpendCounts,
+  type SpendDeviceRow,
+  spanLength,
+  spendMonth,
 } from '../../../src/core/spend.ts'
 import type { Lang, Translator } from '../../../src/core/types.ts'
 
 export { isSpendReport }
-export type SpendView = 'week' | 'day'
-export const SPEND_VIEWS: readonly SpendView[] = ['week', 'day']
+export type SpendView = 'day' | 'week' | 'month' | 'custom'
+export const SPEND_VIEWS: readonly SpendView[] = ['day', 'week', 'month', 'custom']
+export type SpendRange = { from: string; to: string }
 
 export function spendSheetLine(spend: SessionSpend, today: string, t: Translator): string {
   const c = spend.total
@@ -51,10 +55,28 @@ export function spendSheetTooltip(spend: CardSpend, today: string, t: Translator
   return parts.join(' · ')
 }
 
-export function weekRange(anchorDay: string): { from: string; to: string; days: string[] } {
-  const from = addDays(anchorDay, -6)
-  const days = Array.from({ length: 7 }, (_, i) => addDays(from, i))
-  return { from, to: anchorDay, days }
+export function spendRange(view: SpendView, date: string, today: string, custom: SpendRange | null): SpendRange {
+  if (view === 'custom' && custom) return custom
+  if (view === 'month') return spendMonth(date.slice(0, 7), today) ?? { from: date, to: date }
+  return { from: view === 'day' ? date : addDays(date, -6), to: date }
+}
+
+export function deviceNote(d: SpendDeviceRow, t: Translator): string {
+  if (d.status === 'offline') return t('spend.device.offline')
+  if (d.status === 'old') return t(d.detail === 'range' ? 'spend.device.range' : 'spend.device.old')
+  if (d.detail === 'timeout') return t('spend.device.counting')
+  return d.detail ? `${t('spend.device.error')}: ${d.detail}` : t('spend.device.error')
+}
+
+/** Match SpendSeries.byWeek: count back from the end, clipping the first week to the range. */
+export function spendPeriods({ from, to }: SpendRange): SpendRange[] {
+  const days = spanLength(from, to)
+  const stride = days > 31 ? 7 : 1
+  const periods: SpendRange[] = []
+  for (let i = 0; i < days; i += stride) {
+    periods.push({ from: addDays(from, Math.max(0, days - i - stride)), to: addDays(to, -i) })
+  }
+  return periods.reverse()
 }
 
 export function shortDayHead(date: string, lang: Lang): string {
@@ -73,4 +95,17 @@ export function cellTooltip(c: SpendCounts, t: Translator): string {
     `${t('spend.cache')}: ${(c.cacheRead + c.cacheWrite).toLocaleString()}`,
     t('spend.responses', { n: c.responses }),
   ].join(' · ')
+}
+
+export function spendModelName(model: string): string {
+  if (!/^(claude|gemini|gpt)-/.test(model)) return model
+  return model
+    .replace(/^claude-/, '')
+    .replace(/-\d{8}$/, '')
+    .replace(/(\d)-(\d)/, '$1.$2')
+    .replace(/-tiered-/, '-')
+    .split('-')
+    .map(word => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(' ')
+    .replace(/^Gpt /, 'GPT-')
 }

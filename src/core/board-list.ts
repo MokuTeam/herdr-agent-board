@@ -1,8 +1,9 @@
 // Shared formatting for `board list` across local CLI and node uplink (#698).
 import { bgTaskActive, bgTaskLabel, isBgTaskStuck } from './bg-task.ts'
 import { COLUMNS, noteOf, statusText } from './board.ts'
-import { laneRank } from './categories.ts'
+import { categoryInfo, laneRank, subLanesIn } from './categories.ts'
 import { t } from './lang.ts'
+import { laneLabel } from './sub-lanes.ts'
 import type { Config, Item } from './types.ts'
 import { shortWhen, span } from './when-format.ts'
 
@@ -41,6 +42,21 @@ export function formatListLines(items: readonly Item[], cfg: Config, opts: ListL
         : ''
       bgNote = ` [${bgTaskLabel(i.bgTasks, ageText, stuck, t)}]`
     }
-    return `${i.name} [${i.category}] ${col}${i.sleeping ? ` (${statusText('sleeping')})` : ''}${alarm}${bgNote}${note ? `: ${note.slice(0, 80)}` : ''}`
+    // Its sub-lane beside its lane (#1251): an item has one only while sub-lanes are on.
+    return `${i.name} [${laneLabel(i.category, i.subLane)}] ${col}${i.sleeping ? ` (${statusText('sleeping')})` : ''}${alarm}${bgNote}${note ? `: ${note.slice(0, 80)}` : ''}`
   })
+}
+
+/**
+ * The configured lanes as `board cats` lists them, `id (Title)`; while sub-lanes are on (#1251), each
+ * lane's sub-lanes after its title as lane/sub.
+ */
+export function laneList(cfg: Config, subLanes: boolean): string {
+  return cfg.categories
+    .map(c => {
+      const subs = subLanes ? subLanesIn(c) : []
+      const named = subs.length ? `; ${subs.map(s => laneLabel(c.id, s.id)).join(', ')}` : ''
+      return `${c.id} (${categoryInfo(cfg, c.id).title}${named})`
+    })
+    .join(', ')
 }

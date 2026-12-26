@@ -7,7 +7,7 @@ import { useMemo } from 'react'
 import type { BoardCategory } from '../../../src/core/payload.ts'
 import type { Item, LaunchView } from '../../../src/core/types.ts'
 import type { BoardPayload } from '../api/client.ts'
-import { catOf, colOf, deviceLanes, visibleItems } from '../models/board-view.ts'
+import { catOf, colOf, deviceLanes, subOf, visibleItems } from '../models/board-view.ts'
 import { deviceShown, pickedDevice } from '../models/devices.ts'
 import { pendingLaunches, placeholderOf } from '../models/launch.ts'
 import { pickedProfile, profileShown } from '../models/profiles.ts'
@@ -16,6 +16,8 @@ import { useBoardContext } from '../state/BoardProvider.tsx'
 export interface BoardView {
   visible: Item[]
   categoryOf: (item: Item) => string
+  /** A card's sub-lane (#1251) with the user's drop, '' for the lane itself (and while sub-lanes are off). */
+  subOf: (item: Item) => string
   /** The items on show whatever the profile switch picks: what it counts. */
   anyProfile: Item[]
   /** The items on show whatever the device switch picks: what it counts (#502). */
@@ -38,8 +40,9 @@ export function useBoardView(): BoardView {
   const device = pickedDevice(ui.device ?? 'all', data?.devices)
   return useMemo(() => {
     const categoryOf = (item: Item): string => catOf(moves, item)
-    if (!data) return { visible: [], categoryOf, anyProfile: [], anyDevice: [], lanes: [] }
-    const options = { query, sleepers, categories: data.categories, categoryOf, archiving }
+    const subOfItem = (item: Item): string => subOf(moves, item)
+    if (!data) return { visible: [], categoryOf, subOf: subOfItem, anyProfile: [], anyDevice: [], lanes: [] }
+    const options = { query, sleepers, categories: data.categories, categoryOf, archiving, subOf: subOfItem }
     const onTheirWay = launchesOnTheirWay(data, launched, now).map(placeholderOf)
     const anyProfileHere = visibleItems(data.items, options).concat(onTheirWay)
     const anyDevice =
@@ -53,6 +56,6 @@ export function useBoardView(): BoardView {
     const all = onDevice(anyDevice)
     const visible = column ? all.filter(it => colOf(moves, it) === column) : all
     const lanes = deviceLanes(data.categories, data.devices, device, all, categoryOf)
-    return { visible, categoryOf, anyProfile, anyDevice, lanes }
+    return { visible, categoryOf, subOf: subOfItem, anyProfile, anyDevice, lanes }
   }, [data, query, sleepers, profile, device, moves, launched, now, archiving, column])
 }

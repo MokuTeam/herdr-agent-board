@@ -104,7 +104,7 @@ test(`text longer than ${LONG_TEXT} characters is one paste, even all of it keye
   d.typing.text('a'.repeat(LONG_TEXT))
   expect(d.got).toEqual(keys('a'.repeat(LONG_TEXT)))
   d.got.length = 0
-  const long = 'b'.repeat(LONG_TEXT) + '\nc'
+  const long = `${'b'.repeat(LONG_TEXT)}\nc`
   d.typing.text(long)
   expect(d.got).toEqual(['announce true', ...ctrlV])
   d.typing.wanted()

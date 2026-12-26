@@ -6,6 +6,7 @@
 // (offersTeamSwitches), the passkeys on this computer's board only: they are confirmed on
 // localhost (#224). A new member's welcome (#355) lives here too; the list draws it on top while
 // it waits.
+
 import { useState } from 'react'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import { remotePage } from '../../models/remote-page.ts'
@@ -25,9 +26,11 @@ import {
 } from '../../models/team.ts'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
 import { classNames } from '../class-names.ts'
+import { PeerConditions } from '../LocalConditions.tsx'
 import { Switch } from './Switch.tsx'
 import { TeamExposed } from './TeamExposed.tsx'
 import { TeamPasskeys } from './TeamPasskeys.tsx'
+import { TeamPlaceEditor } from './TeamPlaceEditor.tsx'
 
 export interface TeamPeopleProps {
   view: TeamView
@@ -110,6 +113,8 @@ export function TeamPeople({
                 </button>
               </div>
               <span className="todo-meta team-fp">{t('team.fingerprint', { fingerprint: p.fingerprint })}</span>
+              <PeerConditions peer={p.peer} />
+              <TeamPlaceEditor peer={p.peer} name={p.name} />
               {p.pin === 'changed' && (
                 <div className="team-changed">
                   <p>{t('team.changed', { name: p.name })}</p>

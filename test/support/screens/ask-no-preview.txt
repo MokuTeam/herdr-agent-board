@@ -1,0 +1,13 @@
+● Here is what I need to know first.
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask  Layout   Color   Submit
+
+  Which layout for the settings page?
+  ❯ 1. Sidebar
+       Nav on the left, content on the right
+    2. Tabs
+       Tabs on top, content below
+    3. Type something else
+
+  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel

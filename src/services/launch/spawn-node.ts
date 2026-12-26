@@ -10,8 +10,7 @@
 // unless the device is this node itself. A start the master took and that did not finish is never
 // started here as well.
 import { existsSync, readFileSync, statSync } from 'node:fs'
-import { relative, sep } from 'node:path'
-import { checkoutFacts, checkoutIdentity, gitInfo } from '../../adapters/git.ts'
+import { checkoutFacts, checkoutIdentity, checkoutSubdir, gitInfo } from '../../adapters/git.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { type Env, inheritedProfileDir } from '../../adapters/profiles.ts'
 import type { SpawnOptions } from '../../core/launch/spawn-args.ts'
@@ -27,6 +26,7 @@ import { UPLINK_REFUSED } from '../../core/node-uplink.ts'
 import type { NodeConfig } from '../../core/nodes.ts'
 import { everyMachineHas, pathsIn } from '../../core/portable.ts'
 import { type Profile, spawnEnv } from '../../core/profiles.ts'
+import type { SpawnTrail } from '../../core/spawn-limits.ts'
 import type { Config, Item } from '../../core/types.ts'
 import type { NodeCall, NodeCallAnswer } from '../../entrypoints/node-call.ts'
 import { absoluteDir, profileRefusal } from './spawn-agent.ts'
@@ -51,6 +51,8 @@ export interface AskMasterDeps {
    * `launch.agent`), which may run spawn-agent itself, unmarked: such a node's starts stay its own.
    */
   ownLauncher?: boolean
+  /** What the caller's limits say of the start (#829), for the board that runs it. */
+  trail?: SpawnTrail
   /** Tests: the folder's facts; read with git by default. */
   facts?: (cwd: string, brief: string) => Promise<NodeFolderFacts>
 }
@@ -67,18 +69,15 @@ const isFolder = (path: string): boolean => {
 export async function folderFacts(cwd: string, brief: string): Promise<NodeFolderFacts> {
   const [facts, info, identity] = await Promise.all([checkoutFacts(cwd), gitInfo(cwd), checkoutIdentity(cwd)])
   let checkout: NodeFolderFacts['checkout'] = null
-  if (facts) {
-    const below = relative(facts.root, cwd)
-    const subdir = !below ? '' : below === '..' || below.startsWith(`..${sep}`) ? null : below.split(sep).join('/')
+  if (facts)
     checkout = {
       // A remote no other machine can clone (a folder of this computer) is none.
       url: facts.remote?.address ? facts.remote.url : null,
       clean: facts.clean,
       headPushed: facts.headPushed,
       branch: info && info.branch !== 'HEAD' ? info.branch : '',
-      subdir,
+      subdir: checkoutSubdir(facts.root, cwd),
     }
-  }
   const localPath = pathsIn(brief).find(p => !everyMachineHas(p) && existsSync(p)) ?? null
   return { checkout, identity, localPath }
 }
@@ -156,8 +155,10 @@ export async function askMaster(o: SpawnOptions, node: NodeConfig, d: AskMasterD
     ...(target.profile && { profile: target.profile.id }),
     ...(o.device !== undefined && { device: o.device }),
     ...(o.lane !== undefined && { lane: o.lane }),
+    ...(o.lane !== undefined && o.subLane !== undefined && { subLane: o.subLane }),
     ...(o.newFolder && { newFolder: true as const }),
     ...(o.trust && { trust: true as const }),
+    ...(d.trail && { spawned: d.trail }),
   }
   const argv = spawnCallArgv(req)
   if ((argv[0] ?? '').length > CALL_CHARS) return here("the brief is too long to send to the board's computer")

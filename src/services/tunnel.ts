@@ -149,6 +149,8 @@ const NETWORK_POLL_MS = 10_000
 /** The probe through the domain: this long after connecting, then this often while connected. */
 export const PROBE_FIRST_MS = 3000
 const PROBE_EVERY_MS = 5 * 60_000
+/** A probe that failed is tried once more after this, before the status warns of it. */
+const PROBE_AGAIN_MS = 10_000
 /** How long Test waits for the server to take its forward (the probe-only listener outlives it and the probe). */
 const FORWARD_WAIT_MS = 25_000
 /** ssh's last lines kept for the error text, and how long that text may be. */
@@ -358,12 +360,12 @@ export function createSupervisor(d: SupervisorDeps): Supervisor {
   }
 
   /** The probe through the domain in `ms`, while `h` holds the forward. */
-  function probeIn(h: Held, ms: number): void {
+  function probeIn(h: Held, ms: number, again = false): void {
     if (!d.probe || !d.probes) return
     probeOff()
     probeTimer = clock.setTimeout(() => {
       probeTimer = null
-      void probeNow(h)
+      void probeNow(h, again)
     }, ms)
   }
 
@@ -371,11 +373,13 @@ export function createSupervisor(d: SupervisorDeps): Supervisor {
    * A forward on the same path replaces this one (StreamLocalBindUnlink), so the domain may no
    * longer reach this board while ssh runs: a failure is a warning in the status, and ssh is never
    * restarted over it (a failure on the PC's own side would drop the tablet's streams each time).
+   * One failure may be a moment's: the warning, which stays until the next probe, waits for a second.
    */
-  async function probeNow(h: Held): Promise<void> {
+  async function probeNow(h: Held, again: boolean): Promise<void> {
     if (!d.probe || !d.probes) return
     const r = await probeDomain(d.probes.issue())
     if (held !== h || h.asked || status.state !== 'connected') return
+    if (!r.ok && !again) return probeIn(h, PROBE_AGAIN_MS, true)
     if (!r.ok) d.log(`${label}: the probe through the domain did not reach this board: ${r.detail}`)
     set({ ...status, probe: { ok: r.ok, at: clock.now(), detail: r.ok ? '' : r.detail } })
     probeIn(h, PROBE_EVERY_MS)

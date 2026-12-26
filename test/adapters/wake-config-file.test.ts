@@ -44,6 +44,40 @@ test("editWake turns wake on and off, keeps the section's other fields and the f
   expect(wakeConfig(saved().wake)).toMatchObject({ enabled: true, telegram: 'auto', port: 12421 })
 })
 
+test('resumeLarge: summary, full or ask are written; anything else is refused (#1226)', () => {
+  isolatedHome()
+  seed({ wake: true })
+  expect(editWake({ resumeLarge: 'ask' })).toEqual({ ok: true })
+  expect(saved().wake).toEqual({ enabled: true, resumeLarge: 'ask' })
+  for (const bad of ['never', null, 2])
+    expect(editWake({ resumeLarge: bad })).toEqual({
+      ok: false,
+      error: 'Resuming a large session: summary, full or ask',
+    })
+  expect(saved().wake).toEqual({ enabled: true, resumeLarge: 'ask' })
+})
+
+test('alertTo: the picked session is written, null takes it out, anything else is refused (#1389)', () => {
+  isolatedHome()
+  seed({ wake: { enabled: true, port: 23456 } })
+  const picked = { key: '@server-1:s1', name: 'Проект x 50%' }
+  expect(editWake({ alertTo: { ...picked, more: 1 } })).toEqual({ ok: true })
+  expect(saved().wake).toEqual({ enabled: true, port: 23456, alertTo: picked })
+  for (const bad of ['s1', {}, { key: '', name: 'x' }, { key: 's1' }])
+    expect(editWake({ alertTo: bad })).toEqual({
+      ok: false,
+      error: "Tell of a stuck session: a session, the day's session, or nobody",
+    })
+  // Another switch leaves it.
+  expect(editWake({ telegram: 'off' })).toEqual({ ok: true })
+  expect(saved().wake).toEqual({ enabled: true, port: 23456, alertTo: picked, telegram: 'off' })
+  // The day's (#1447), whichever session runs it.
+  expect(editWake({ alertTo: 'day' })).toEqual({ ok: true })
+  expect(saved().wake).toEqual({ enabled: true, port: 23456, alertTo: 'day', telegram: 'off' })
+  expect(editWake({ alertTo: null })).toEqual({ ok: true })
+  expect(saved().wake).toEqual({ enabled: true, port: 23456, telegram: 'off' })
+})
+
 test('"wake": false is replaced by an object, and so is true', () => {
   isolatedHome()
   seed({ wake: false })

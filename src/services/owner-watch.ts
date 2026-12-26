@@ -13,13 +13,14 @@
 import { rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { allCards } from '../adapters/cards.ts'
-import type { BoardDb } from '../adapters/db.ts'
+import { type BoardDb, sinceWritten } from '../adapters/db.ts'
 import { isRecord, readJson, replaceFile } from '../adapters/json-store.ts'
 import { stateDir } from '../adapters/paths.ts'
-import { entriesOf, listThreads, watchesOf } from '../adapters/work-thread-store.ts'
+import { entriesOf, listThreads, watchesOf, watchesOn } from '../adapters/work-thread-store.ts'
 import {
   ASKS_FROM,
   cardsWaiting,
+  keepNodeAsks,
   OWNER,
   ownerLine,
   sameTold,
@@ -31,6 +32,7 @@ import {
 import type { Card, Item } from '../core/types.ts'
 import type { Party, ThreadEntry, ThreadHead, ThreadsConfig } from '../core/work-threads.ts'
 import { cardMoving } from './card-moving.ts'
+import type { RemotePart } from './nodes/aggregate.ts'
 import { type EventSchedule, fileSchedule, openAsk } from './work-threads.ts'
 
 /**
@@ -83,6 +85,11 @@ export interface OwnerWatchCtx {
   cfg: Pick<ThreadsConfig, 'gapSec'>
   /** The board's items as the last refresh collected them; null when it failed (nothing is compared). */
   items: readonly Item[] | null
+  /** Checked node items (including offline copies) and the freshness of each link's live payload. */
+  nodes?: {
+    part(): Pick<RemotePart, 'items' | 'devices'> | null
+    payload(id: string): { stale: boolean } | null | undefined
+  }
   now: number
   /** The cards by key: read from their folder when not given. */
   cards?: () => ReadonlyMap<string, Card>
@@ -109,8 +116,7 @@ function putBy(head: ThreadHead, entries: readonly ThreadEntry[]): { ask: string
 /** Tells every `owner` watcher what changed since it was last told; the sessions given a line. */
 export function tellOwnerWatchers(ctx: OwnerWatchCtx): string[] {
   const file = ctx.file ?? ownerWatchFile()
-  const all = watchesOf(ctx.db)
-  const owners = all.filter(w => w.target === OWNER)
+  const owners = sinceWritten(ctx.db, 'watches on the owner', () => watchesOn(ctx.db, OWNER))
   if (!owners.length && memory?.file === file && !Object.keys(memory.state).length) return []
   const before = load(file)
   const schedule = ctx.schedule ?? fileSchedule
@@ -135,20 +141,33 @@ export function tellOwnerWatchers(ctx: OwnerWatchCtx): string[] {
     }
   }
   if (owners.length && ctx.items) {
-    const heads = listThreads(ctx.db, { status: 'owner' })
-    const waiting = [
-      ...cardsWaiting(ctx.items, (ctx.cards ?? allCards)()),
-      ...threadsWaiting(heads.map(head => ({ head, ...putBy(head, entriesOf(ctx.db, head.id)) }))),
-    ]
+    const threads = sinceWritten(ctx.db, 'threads on the owner', () =>
+      threadsWaiting(
+        listThreads(ctx.db, { status: 'owner' }).map(head => ({ head, ...putBy(head, entriesOf(ctx.db, head.id)) })),
+      ),
+    )
+    const part = ctx.nodes?.part()
+    const fresh = new Map<string, boolean>()
+    for (const d of part?.devices ?? []) {
+      fresh.set(d.id, d.link?.state === 'online' && ctx.nodes?.payload(d.id)?.stale === false)
+    }
+    const remote = part?.items.filter(i => i.device && fresh.get(i.device)) ?? []
+    // shortcut: until the node sends nodeAsk, only working is covered. A decision or question can hide an ask too.
+    const hidden = new Set(remote.filter(i => i.status === 'working' && i.nodeAsk === undefined).map(i => i.key))
+    const waiting = [...cardsWaiting(ctx.items, (ctx.cards ?? allCards)()), ...cardsWaiting(remote, 'node'), ...threads]
     for (const w of owners) {
       if (cardMoving(w.session)) continue
       const had = before[w.session]
       try {
-        const now = toldOf(waitingFor(waiting, w.session, all))
+        const watches = sinceWritten(ctx.db, `watches of ${w.session}`, () => watchesOf(ctx.db, w.session))
+        const now = toldOf(waitingFor(waiting, w.session, watches))
         if (!had) {
           state[w.session] = { told: now, at: 0 }
           continue
         }
+        keepNodeAsks(now, had.told, fresh, hidden)
+        // A thread it was told of that still waits is not settled, though it is its own by now (#1358).
+        for (const { id } of waiting) if (had.told[id]) now[id] ??= had.told[id]
         if (sameTold(had.told, now)) {
           state[w.session] = had
           continue

@@ -21,6 +21,7 @@ import type { ThreadMode, VerifySettingsPatch } from '../../../src/core/work-thr
 import { ApiError, api, errorText, isReply, postJson, replyOf } from '../api/client.ts'
 import type { MenuEngine, MenuSource } from '../components/menu/menu-engine.ts'
 import { useLanguage } from '../i18n/I18nProvider.tsx'
+import { hasLanguage } from '../i18n/texts.ts'
 import { CARD_TEXT_KEY, cardTextNow, setCardText } from '../models/card-text.ts'
 import { LOOK_KEY, lookNow, setLook } from '../models/look.ts'
 import { type Dock, isDock } from '../models/panel-layout.ts'
@@ -151,6 +152,8 @@ export interface SettingsDeps {
   /** A decision's default may answer it; none: no choice. */
   decisionsDefaults?(): boolean | undefined
   journal?(): boolean | undefined
+  /** Sub-lanes on (#1251); none: no item. */
+  subLanes?(): boolean | undefined
   chooseFeature?(body: FeatureSetting): void
   /** Under Threads: case files and verified done on (#596); none: no item. */
   threadsCases?(): boolean | undefined
@@ -224,6 +227,7 @@ export function settingsMenuFrom(deps: SettingsDeps): (button: HTMLElement, keyb
       decisions: deps.decisions?.(),
       decisionsDefaults: deps.decisionsDefaults?.(),
       journal: deps.journal?.(),
+      subLanes: deps.subLanes?.(),
       threadsCases: deps.threadsCases?.(),
       threadsVerify: deps.threadsVerify?.(),
       ...deps.featureExtras?.(),
@@ -302,7 +306,9 @@ export async function endLogin({ t, toast }: Pick<LanguageDeps, 't' | 'toast'>):
 export interface LanguageDeps {
   t: Translator
   canEdit: boolean
-  /** The page shows it at once (I18nProvider's choose). */
+  /** The language picked last (I18nProvider): it may still be on its way here, another one on show. */
+  picked: string
+  /** The page shows it once it has its texts (I18nProvider's choose). */
   choose(lang: string): void
   /** POST /api/settings. */
   save(body: { language: string }): Promise<unknown>
@@ -433,14 +439,17 @@ export async function choosePresence(
 }
 
 /** The board's language, for every board (the server keeps it in config.json). */
-export async function chooseLanguage(next: string, { t, canEdit, choose, save, toast }: LanguageDeps): Promise<void> {
+export async function chooseLanguage(
+  next: string,
+  { t, canEdit, picked, choose, save, toast }: LanguageDeps,
+): Promise<void> {
   if (!canEdit) return toast(t('live.off'), true)
-  if (next === t.lang) return
+  if (next === picked) return
   choose(next)
   try {
     await save({ language: next })
   } catch (err) {
-    toast(errorText(err, translator(next)), true)
+    toast(errorText(err, hasLanguage(next) ? translator(next) : t), true)
   }
 }
 
@@ -513,11 +522,12 @@ export function useSettingsMenu(
   openHousekeeping: () => void = () => {},
   openServer: () => void = () => {},
 ): SettingsMenu {
-  const { t, choose } = useLanguage()
+  const { t, picked, choose } = useLanguage()
   const board = useBoardContext()
   const place = usePanelPlace()
   const latest = useLatest({
     t,
+    picked,
     choose,
     board,
     openProfiles,
@@ -576,10 +586,11 @@ export function useSettingsMenu(
           transition: crossFade(),
         }),
       chooseLanguage: lang => {
-        const { t, choose, board } = latest.current
+        const { t, picked, choose, board } = latest.current
         void chooseLanguage(lang, {
           t,
           canEdit: board.canEdit,
+          picked,
           choose,
           save: body => api.post('/api/settings', body),
           toast: board.toast,
@@ -706,6 +717,7 @@ export function useSettingsMenu(
       decisions: () => localFeatures()?.decisions,
       decisionsDefaults: () => localFeatures()?.decisionsDefaults,
       journal: () => localFeatures()?.journal,
+      subLanes: () => (localFeatures() ? latest.current.board.data?.subLanes === true : undefined),
       threadsCases: () => localFeatures()?.threadsCases,
       threadsVerify: () => localFeatures()?.threadsVerify,
       featureExtras: () => {

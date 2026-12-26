@@ -99,7 +99,7 @@ export function deviceStart(
   const ctxDevice = ctx.item
     ? (ctx.item.device ?? LOCAL)
     : ctx.retry
-      ? (ctx.retry.device ?? ctx.retry.place?.device ?? retryRefusedDevice(ctx.retry) ?? LOCAL)
+      ? (ctx.retry.place?.device ?? retryRefusedDevice(ctx.retry) ?? ctx.retry.device ?? LOCAL)
       : undefined
   if (isOnline(ctxDevice)) return ctxDevice
 

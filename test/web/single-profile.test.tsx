@@ -3,16 +3,16 @@
 // sessions), and the two markups held equal. The phase-1 render is pinned to upstream's page by
 // those parity tests, so this pins the one-profile page to it. Later surfaces join here. The one
 // difference allowed: with more than one profile folder found, Settings has Profiles… and its panel.
-import { expect, test } from 'bun:test'
+import { beforeAll, expect, test } from 'bun:test'
 import { createRef } from 'react'
 import { translator } from '../../src/core/i18n/translator.ts'
 import type { BoardCategory, BoardLimits, BoardPayload, BoardProfile } from '../../src/core/payload.ts'
 import type { Item } from '../../src/core/types.ts'
 import { Board } from '../../web/src/components/Board.tsx'
 import { CategoriesPanel } from '../../web/src/components/categories/CategoriesPanel.tsx'
-import { Limits } from '../../web/src/components/Limits.tsx'
 import { LimitsPop } from '../../web/src/components/LimitsPop.tsx'
 import { SidePanels } from '../../web/src/components/SidePanels.tsx'
+import { StatusControl } from '../../web/src/components/StatusControl.tsx'
 import { Toolbar } from '../../web/src/components/Toolbar.tsx'
 import type { Schedule } from '../../web/src/hooks/useSchedule.ts'
 import { settingsMenuFrom } from '../../web/src/hooks/useSettingsMenu.ts'
@@ -26,6 +26,9 @@ import { PanelProvider } from '../../web/src/state/PanelProvider.tsx'
 import { board as boardContext, item, payload, renderInBoard } from './support/board.tsx'
 import { type LaunchScene, type LaunchSide, reactLaunchSide } from './support/launch-sides.tsx'
 import { canonical, findAll, type Node } from './support/markup.ts'
+import { partsHere } from './support/parts.ts'
+
+beforeAll(partsHere)
 
 const MIN = 60_000
 const NOW = Date.now()
@@ -124,19 +127,22 @@ const toolbar = (data: BoardPayload, more: Partial<BoardUi> = {}): string =>
     ),
   )
 
-/** The usage popover, open, as limits-pop.test.tsx draws it. */
-const usagePop = (data: BoardPayload, connected = true): string =>
+/** The usage popover, open, as limits-pop.test.tsx draws it; `unified`: as the page has it (App.tsx). */
+const usagePop = (data: BoardPayload, connected = true, unified = false): string =>
   canonical(
     renderInBoard(
-      <LimitsPop anchor={createRef<HTMLButtonElement>()} />,
+      <LimitsPop anchor={createRef<HTMLButtonElement>()} unified={unified} />,
       boardContext({ data, now: NOW, connected, ui: ui({ limitsOpen: true }) }),
     ),
   )
 
-/** The usage pill, as the toolbar holds it (toolbar.test.tsx). */
-const usagePill = (data: BoardPayload, connected = true): string =>
+/** The Status button with its usage, as the toolbar holds it (toolbar.test.tsx). */
+const statusButton = (data: BoardPayload, connected = true): string =>
   canonical(
-    renderInBoard(<Limits anchor={createRef<HTMLButtonElement>()} />, boardContext({ data, now: NOW, connected })),
+    renderInBoard(
+      <StatusControl anchor={createRef<HTMLButtonElement>()} />,
+      boardContext({ data, now: NOW, connected }),
+    ),
   )
 
 /** The categories panel, as categories-panel.test.tsx draws it. */
@@ -268,8 +274,8 @@ test('one profile shown, a profile picked before: the board and toolbar are stil
   expect(toolbar(unreported, { profile: 'default' })).toBe(toolbar(PHASE1))
 })
 
-test('one profile shown: the usage pill and popover are phase 1’s, whatever its or a hidden profile’s reading', () => {
-  expect(usagePill(PHASE1)).toContain('92%')
+test('one profile shown: the Status button’s usage and the popover are phase 1’s, whatever its or a hidden profile’s reading', () => {
+  expect(statusButton(PHASE1)).toContain('92%')
   const work = FOLDERS.profiles?.[1]
   if (!work) throw new Error('FOLDERS has Work')
   // Work hidden with a fresh reading of its own; the shown one's own reading missing, or another.
@@ -290,20 +296,23 @@ test('one profile shown: the usage pill and popover are phase 1’s, whatever it
     { ...ONE, profiles: [{ ...DEFAULT, limits: other }] },
   ]
   for (const data of boards) {
-    expect(usagePill(data)).toBe(usagePill(PHASE1))
+    expect(statusButton(data)).toBe(statusButton(PHASE1))
     expect(usagePop(data)).toBe(usagePop(PHASE1))
     // Not connected: phase 1's old reading.
-    expect(usagePill(data, false)).toBe(usagePill(PHASE1, false))
+    expect(statusButton(data, false)).toBe(statusButton(PHASE1, false))
     expect(usagePop(data, false)).toBe(usagePop(PHASE1, false))
   }
+  // The Status popover has the shown profile's own reading, the board's here; a hidden one's never.
+  for (const data of [ONE, FOLDERS, { ...FOLDERS, profiles: [DEFAULT, { ...work, limits: other }] }])
+    expect(usagePop(data, true, true)).toBe(usagePop(PHASE1, true, true))
   // No reading on the board: phase 1's "Usage —" and its note, whatever a hidden profile used.
   const none = { ...PHASE1, limits: null }
-  expect(usagePill(none)).toContain('Usage —')
+  expect(statusButton(none)).toContain('Usage —')
   for (const data of [
     { ...ONE, limits: null },
     { ...FOLDERS, limits: null, profiles: [DEFAULT, { ...work, limits: READING }] },
   ]) {
-    expect(usagePill(data)).toBe(usagePill(none))
+    expect(statusButton(data)).toBe(statusButton(none))
     expect(usagePop(data)).toBe(usagePop(none))
   }
 })

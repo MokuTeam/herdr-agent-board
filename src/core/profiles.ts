@@ -30,6 +30,8 @@ export interface Profile {
   hidden: boolean
   /** Extra Claude arguments for this profile's launches. */
   args?: string[]
+  /** Its sessions get from the board only their own lane, profile and threads (core/closed-view.ts). */
+  closed?: boolean
   /** typed instead of launch.claude (profileCommand reads it) */
   command?: unknown
   [extra: string]: unknown

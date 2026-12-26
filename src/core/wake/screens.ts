@@ -7,12 +7,25 @@ export function isExitTasksDialog(plain: string): boolean {
   return /will stop when you exit/.test(plain)
 }
 
-/** Claude asks whether to trust a folder that has no trust recorded (or an explicit "no"). */
+/** Claude asks whether to trust the folder or its repository. */
 export function isTrustDialog(plain: string): boolean {
-  return /Yes, I trust this folder/.test(plain)
+  return /Yes, I trust this (?:folder|repository)\b/.test(plain)
 }
 
 /** A launcher that starts Claude with development channels gets a confirmation dialog first. */
 export function isChannelsWarning(plain: string): boolean {
   return /Loading development channels/.test(plain) && /❯\s*1\.\s*I am using this for local development/.test(plain)
+}
+
+/**
+ * The shell answered the session's wake line with "command not found" (#1209): `board` itself, or
+ * what an escape sequence left glued before it. Only what follows the line's last echo counts, so an
+ * earlier attempt's answer does not; spaces and line breaks are ignored, as the pane wraps them.
+ */
+export function isLineNotFound(plain: string, session: string): boolean {
+  const flat = plain.replace(/\s+/g, '')
+  const at = flat.lastIndexOf(`boardresume${session}`)
+  return (
+    at >= 0 && /board:(command)?notfound|(commandnotfound|Unknowncommand):?[0-9;~u[]{0,12}board/.test(flat.slice(at))
+  )
 }

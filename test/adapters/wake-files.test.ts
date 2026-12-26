@@ -4,10 +4,17 @@ import { afterEach, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { withLock } from '../../src/adapters/json-store.ts'
 import {
+  askWakeToForget,
+  changeWakeStatus,
   peekWakeSessions,
+  readAgySleepers,
+  readPiSleepers,
   readWakeSessions,
   readWakeStatus,
+  saveAgySleepers,
+  savePiSleepers,
   saveWakeSessions,
   takeWakeStartLock,
   wakeLog,
@@ -69,8 +76,95 @@ test('the session file is written atomically and read back with unknown fields',
   const again: WakeSessions = { ...SESSIONS, 'w2:p3': { session: SID, name: '', seen_at: 5 } }
   saveWakeSessions(again, file)
   expect(readWakeSessions(file)).toEqual(again)
-  expect(readdirSync(join(dir, 'state'))).toEqual(['wake-sessions.json'])
-  expect(readdirSync(join(dir, 'state')).filter(f => f.includes('.tmp'))).toEqual([])
+  // The file replaced is its good copy (#1234); no temporary file is left.
+  expect(readdirSync(join(dir, 'state')).sort()).toEqual(['wake-sessions.json', 'wake-sessions.json.good'])
+  expect(readWakeSessions(`${file}.good`)).toEqual(SESSIONS)
+})
+
+test("the board's read leaves out a session wake has still to forget (#681), but for one asleep again since; wake's own read has them all", () => {
+  const file = join(folder(), 'wake-sessions.json')
+  const at = 1_000
+  const other = '6a7b8c9d-0e1f-4a2b-9c3d-4e5f6a7b8c9d'
+  const freed = { pane: 'w1:p7', workspace: 'w1', topic: '', at }
+  const kept: WakeSessions = {
+    'w1:p1': { session: SID, name: 'Billing', seen_at: at, slept_at: at },
+    'w1:p2': { session: SID, name: 'Billing', seen_at: at },
+    [SID]: { session: SID, name: 'Billing', seen_at: at, slept_at: at, freed },
+    'w1:p3': { session: other, name: 'Ledger', seen_at: at, slept_at: at },
+  }
+  saveWakeSessions(kept, file)
+  const forget = join(file, '..', 'wake-forget.json')
+  askWakeToForget(SID.toUpperCase(), at, forget)
+  expect(Object.keys(peekWakeSessions(file))).toEqual(['w1:p3'])
+  expect(readWakeSessions(file)).toEqual(kept)
+  askWakeToForget(SID, at - 1, forget)
+  expect(peekWakeSessions(file)).toEqual(kept)
+})
+
+test('a session file of zeros: wake starts from the copy, the file set aside, one line, the status naming it', () => {
+  const dir = folder()
+  const file = join(dir, 'wake-sessions.json')
+  const status = join(dir, 'wake-status.json')
+  writeWakeStatus({ state: 'starting', at: 1 }, status)
+  saveWakeSessions(SESSIONS, file)
+  saveWakeSessions({ ...SESSIONS, 'w2:p3': { session: SID, name: '', seen_at: 5 } }, file)
+  const zeros = '\0'.repeat(readFileSync(file).length)
+  writeFileSync(file, zeros)
+  const said: string[] = []
+  expect(readWakeSessions(file, line => said.push(line))).toEqual(SESSIONS)
+  const [aside = ''] = brokenCopies(dir)
+  expect(brokenCopies(dir)).toHaveLength(1)
+  expect(readFileSync(join(dir, aside), 'utf8')).toBe(zeros)
+  // The copy is back in the file's place, so the next read, the board's too, has the sleepers.
+  expect(peekWakeSessions(file)).toEqual(SESSIONS)
+  expect(said).toEqual([
+    `${file} did not read as sessions: set aside as ${join(dir, aside)}, wake starts from its last good copy`,
+  ])
+  // The supervisor's next write keeps what the wake process noted.
+  writeWakeStatus({ state: 'running', at: 2 }, status)
+  expect(readWakeStatus(status)?.setAside).toEqual([{ file: join(dir, aside), copy: true }])
+})
+
+test('neither the file nor its copy reads: none, as before, the status naming the file set aside', () => {
+  const dir = folder()
+  const file = join(dir, 'wake-sessions.json')
+  const status = join(dir, 'wake-status.json')
+  writeWakeStatus({ state: 'starting', at: 1 }, status)
+  writeFileSync(file, '{"w1:p1":')
+  writeFileSync(`${file}.good`, '\0\0\0')
+  expect(readWakeSessions(file)).toEqual({})
+  expect(existsSync(file)).toBe(false)
+  const [aside = ''] = brokenCopies(dir)
+  expect(readWakeStatus(status)?.setAside).toEqual([{ file: join(dir, aside), copy: false }])
+})
+
+test('a file that does not read is never kept over the good copy', () => {
+  const file = join(folder(), 'wake-sessions.json')
+  saveWakeSessions(SESSIONS, file)
+  saveWakeSessions(SESSIONS, file)
+  writeFileSync(file, '\0\0\0')
+  saveWakeSessions({}, file)
+  expect(readWakeSessions(`${file}.good`)).toEqual(SESSIONS)
+})
+
+test('pi’s and agy’s sleepers start from their good copy too', () => {
+  const dir = folder()
+  const pi = join(dir, 'wake-pi.json')
+  const agy = join(dir, 'wake-agy.json')
+  const session = `/home/me/.pi/agent/sessions/w/2026-10-21T10-00-00-000Z_${SID}.jsonl`
+  const pis = { [session]: { session, name: 'pi', pane: 'w1:p1', cwd: '/w', argv: ['pi'], slept_at: 1 } }
+  const agys = { [SID]: { session: SID, name: 'agy', pane: 'w1:p2', cwd: '/w', argv: ['agy'], slept_at: 1 } }
+  for (let i = 0; i < 2; i++) {
+    savePiSleepers(pis, pi)
+    saveAgySleepers(agys, agy)
+  }
+  const keptPi = readPiSleepers(pi)
+  const keptAgy = readAgySleepers(agy)
+  expect(Object.keys(keptPi)).toHaveLength(1)
+  expect(Object.keys(keptAgy)).toHaveLength(1)
+  for (const file of [pi, agy]) writeFileSync(file, '')
+  expect(readPiSleepers(pi)).toEqual(keptPi)
+  expect(readAgySleepers(agy)).toEqual(keptAgy)
 })
 
 test('no session file is no sessions, with nothing said and nothing written', () => {
@@ -308,6 +402,31 @@ test('the status file: none or one that does not read is null; written atomicall
   expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ newer: { x: 1 }, state: 'stopped', at: 7 })
   expect(readdirSync(join(dir, 'state'))).toEqual(['wake-status.json'])
   expect(wakeStatusFile()).toMatch(/[\\/]wake-status\.json$/)
+})
+
+test('a change of the status is made under the file’s lock: what another process writes meanwhile is not lost', () => {
+  const file = join(folder(), 'wake-status.json')
+  changeWakeStatus(now => ({ ...now, error: 'x' }), file)
+  expect(existsSync(file)).toBe(false) // none there: nothing to change
+  writeWakeStatus({ state: 'starting', at: 5 }, file)
+  changeWakeStatus(now => {
+    // The supervisor's write waits for this one, so none can come between the read and the write.
+    expect(() => withLock(file, () => {}, 50)).toThrow()
+    return { ...now, port: 40000 }
+  }, file)
+  changeWakeStatus(() => null, file)
+  expect(readWakeStatus(file)).toEqual({ state: 'starting', at: 5, port: 40000 })
+  // Its lock left held (its holder killed): the write goes on without it, after its wait.
+  mkdirSync(`${file}.lock`)
+  const before = process.env.BOARD_LOCK_TIMEOUT_MS
+  process.env.BOARD_LOCK_TIMEOUT_MS = '30'
+  try {
+    writeWakeStatus({ state: 'running', at: 6 }, file)
+  } finally {
+    if (before === undefined) delete process.env.BOARD_LOCK_TIMEOUT_MS
+    else process.env.BOARD_LOCK_TIMEOUT_MS = before
+  }
+  expect(readWakeStatus(file)).toEqual({ state: 'running', at: 6 })
 })
 
 test('wake’s start lock: one holder at a time; taken over when its process is gone or past the deadline; given back once, only while it is its own', () => {

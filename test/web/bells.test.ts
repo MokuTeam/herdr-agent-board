@@ -57,8 +57,10 @@ describe('sleigh bells model (#1091)', () => {
         expect(j.strikes.length).toBeGreaterThan(10)
         expect(j.length).toBeGreaterThan(9)
         expect(j.length).toBeLessThan(16.5)
-        for (let i = 1; i < j.notes.length; i++) expect(j.notes[i]!.at).toBeGreaterThan(j.notes[i - 1]!.at)
-        for (let i = 1; i < j.strikes.length; i++) expect(j.strikes[i]!.at).toBeGreaterThanOrEqual(j.strikes[i - 1]!.at)
+        for (const [i, note] of j.notes.slice(1).entries())
+          expect(note.at).toBeGreaterThan(j.notes[i]?.at ?? Number.NaN)
+        for (const [i, strike] of j.strikes.slice(1).entries())
+          expect(strike.at).toBeGreaterThanOrEqual(j.strikes[i]?.at ?? Number.NaN)
         const out = renderJingle(j, 8000)
         let peak = 0
         for (const v of out) peak = Math.max(peak, Math.abs(v))

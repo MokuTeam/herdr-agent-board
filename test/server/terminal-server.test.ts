@@ -276,7 +276,9 @@ test('x-term-order keeps pipelined HTTP input in order and ?timing=1 logs withou
 
 test('terminal: false in config.json turns the terminal off', async () => {
   const box = await sandbox()
-  const { url, post, payload } = await board(box, { terminal: false })
+  // `ask`: the board reads no idle pane's screen on its own, for Claude's question about a large session
+  // (services/resume-dialog.ts, terminal or not), so what herdr is asked below is the terminal's doing.
+  const { url, post, payload } = await board(box, { terminal: false, wake: { resumeLarge: 'ask' } })
   const data = await payload()
   assert.equal(data.terminal, false)
   assert.deepEqual(data.shells, [])
@@ -296,4 +298,47 @@ test('terminal is on only when the setting is missing or true', async () => {
     assert.equal((await post('/api/term/s1/shell/open')).status, 404)
     assert.equal((await fetch(`${url}/api/term/s1/agent/stream?t=${data.fsToken}`)).status, 404)
   }
+}, 60_000)
+
+test('a request the link from the master held up (#1500) is not done once it is late or its page is gone', async () => {
+  const box = await sandbox()
+  const { url, post, typed } = await board(box)
+  const did = (what: string) => box.calls().filter(c => c.join(' ').startsWith(what)).length
+  const sent = (ago: number) => ({ 'x-board': '1', 'x-term-sent': String(Date.now() - ago) })
+  const keys = { session: 's1', steps: [{ text: 'yes' }, { key: 'enter' }] }
+
+  // Over 4 seconds on the way: its page may have given up, so nothing of it is done.
+  for (const [path, body] of [
+    ['agent/input', keys],
+    ['shell/open', {}],
+  ] as const) {
+    const late = await post(`/api/term/s1/${path}`, body, sent(5000))
+    assert.equal(late.status, 409)
+    assert.match(late.body.error ?? '', /nothing was done/)
+  }
+  // Held up for less, and its page is gone right behind it.
+  for (const path of ['agent/input', 'shell/open'])
+    await assert.rejects(
+      fetch(`${url}/api/term/s1/${path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...sent(1000) },
+        body: JSON.stringify(path === 'agent/input' ? keys : {}),
+        signal: AbortSignal.timeout(100),
+      }),
+    )
+  await new Promise(resolve => setTimeout(resolve, 600))
+  assert.deepEqual(typed(), [])
+  assert.equal(did('tab create'), 0)
+
+  // Its page still waits: done, as is one with a time that says nothing (ahead of this clock, or no time).
+  assert.equal((await post('/api/term/s1/shell/open', {}, sent(1000))).status, 200)
+  assert.equal((await post('/api/term/s1/agent/input', keys, sent(1000))).status, 200)
+  assert.equal((await post('/api/term/s1/agent/input', keys, sent(-60_000))).status, 200)
+  assert.equal((await post('/api/term/s1/agent/input', keys, { 'x-board': '1', 'x-term-sent': 'soon' })).status, 200)
+  assert.equal(typed().length, 6)
+  // A late close leaves the shell.
+  assert.equal((await post('/api/term/s1/shell/close', {}, sent(5000))).status, 409)
+  assert.equal(did('pane close'), 0)
+  assert.equal((await post('/api/term/s1/shell/close')).status, 200)
+  assert.equal(did('pane close'), 1)
 }, 60_000)

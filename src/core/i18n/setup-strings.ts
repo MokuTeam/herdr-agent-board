@@ -18,8 +18,8 @@ export const SETUP_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'setup.cards.preview':
       'LOCALAPPDATA changes this process’s cards and schedules. Writers outside this preview may still use the ordinary cards. Set HERDR_BOARD_CARDS_DIR to the intended authoritative cards folder to share cards only; keep preview schedules separate. No files are copied or merged.',
     'setup.title': 'Setup',
+    'setup.titleOf': 'Setup check: {machine}',
     'setup.incomplete': 'Setup incomplete',
-    'setup.incompleteHint': 'Some of the board is not set up on this computer',
     'setup.allSet': 'Everything the board needs is set up.',
     'setup.port.title': 'Board port {port}',
     'setup.port.own': 'this install’s board answers (pid {pid})',
@@ -35,6 +35,7 @@ export const SETUP_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'setup.copy': 'Copy',
     'setup.copied': 'Copied',
     'setup.cli': 'The same in a terminal: board doctor',
+    'setup.cliOf': 'The same in a terminal on {machine}: board doctor',
     'setup.runInstall': 'Run the install:',
     'setup.run': 'Run:',
     'setup.level.ok': 'Set up',
@@ -49,6 +50,16 @@ export const SETUP_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'setup.config.unreadableDetail':
       '{file}: {why}. The board keeps its last good settings and writes nothing to config.json until it is fixed.',
     'setup.config.unreadableFix': 'Fix the JSON in config.json by hand.',
+    'setup.masters.damaged': "The node's masters.json does not read",
+    'setup.masters.damagedDetail':
+      '{file} does not read as a list of masters. Its good copy does: the board puts it back the next time a master calls.',
+    'setup.masters.lostDetail':
+      '{file} does not read as a list of masters, and the board has no copy it may put back: every master is refused.',
+    'setup.masters.lostFix':
+      'After a hand edit, fix the slip in it (a bracket, a quote) and the masters it names get in again. Otherwise move it aside, run board node token --name <master> here and give that token to the master: board nodes token <this node id> there.',
+    'setup.masters.restored': "The node's masters.json was found damaged and put back from its good copy",
+    'setup.masters.restoredDetail': 'The damaged file is kept as {files}.',
+    'setup.masters.restoredFix': 'Look at it, then delete it.',
 
     'setup.cmd.ok': '{name} command',
     'setup.cmd.foreign': '{name} command is not the board’s',
@@ -102,6 +113,13 @@ export const SETUP_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'setup.skill.foreign': "Skill {name} is not the board's",
     'setup.skill.foreignDetail': "{file} is someone else's skill of that name, so the install leaves it alone.",
     'setup.skill.foreignFix': 'Rename or move that folder, then run the install again.',
+    'setup.skills.title': 'Board skills for {agent}',
+    'setup.skills.current': 'current: {names}',
+    'setup.skills.old': 'an older copy: {names}',
+    'setup.skills.missing': 'missing: {names}',
+    'setup.skills.foreign': "not the board's: {names}",
+    'setup.skills.none': 'none: only a Codex home of its own (--codex-home) gets them',
+    'setup.skills.fix': 'In the plugin’s folder, run:',
 
     'setup.herdr.ok': 'herdr’s Claude hook',
     'setup.herdr.okDetail': 'herdr learns from it which conversation each session has',
@@ -131,6 +149,7 @@ export const SETUP_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'setup.mokupilot.offDetail':
       'With MokuPilot, a session’s sheet starts a call whose agent is a fork of that session.',
     'setup.mokupilot.offFix': 'Install MokuPilot, or point the board’s config.json at its folder:',
+    'setup.mokupilot.away': 'MokuPilot is needed on the computer you call from',
     'setup.mokupilot.disabled': 'MokuPilot calls are turned off',
     'setup.mokupilot.disabledDetail': '"mokupilot": false in the board’s config.json.',
     'setup.mokupilot.missing': 'MokuPilot not found: {file}',
@@ -198,8 +217,8 @@ export const SETUP_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'setup.cards.preview':
       'LOCALAPPDATA меняет карточки и расписания этого процесса. Команды и хуки вне preview могут писать в обычную папку. Для общих карточек задай HERDR_BOARD_CARDS_DIR, оставив расписания preview отдельно. Файлы не копируются и не объединяются.',
     'setup.title': 'Настройка',
+    'setup.titleOf': 'Проверка: {machine}',
     'setup.incomplete': 'Настроено не всё',
-    'setup.incompleteHint': 'Часть доски на этом компьютере не настроена',
     'setup.allSet': 'Всё, что нужно доске, настроено.',
     'setup.port.title': 'Порт доски {port}',
     'setup.port.own': 'отвечает доска этой установки (pid {pid})',
@@ -215,6 +234,7 @@ export const SETUP_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'setup.copy': 'Копировать',
     'setup.copied': 'Скопировано',
     'setup.cli': 'То же в терминале: board doctor',
+    'setup.cliOf': 'То же в терминале на {machine}: board doctor',
     'setup.runInstall': 'Запусти установку:',
     'setup.run': 'Выполни:',
     'setup.level.ok': 'Настроено',
@@ -229,6 +249,16 @@ export const SETUP_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'setup.config.unreadableDetail':
       '{file}: {why}. Доска работает на последних рабочих настройках и ничего не пишет в config.json, пока его не поправят.',
     'setup.config.unreadableFix': 'Исправьте JSON в config.json вручную.',
+    'setup.masters.damaged': 'masters.json узла не читается',
+    'setup.masters.damagedDetail':
+      '{file} не читается как список мастеров. Его хорошая копия читается: доска вернёт её на место при следующем обращении мастера.',
+    'setup.masters.lostDetail':
+      '{file} не читается как список мастеров, и копии, которую доска может вернуть, нет: все мастера получают отказ.',
+    'setup.masters.lostFix':
+      'После правки руками исправьте в нём ошибку (скобку, кавычку), и названные в нём мастера снова войдут. Иначе отложите его в сторону, выполните здесь board node token --name <мастер> и передайте токен мастеру: там board nodes token <id этого узла>.',
+    'setup.masters.restored': 'masters.json узла был повреждён и восстановлен из хорошей копии',
+    'setup.masters.restoredDetail': 'Повреждённый файл сохранён как {files}.',
+    'setup.masters.restoredFix': 'Посмотрите его, потом удалите.',
 
     'setup.cmd.ok': 'Команда {name}',
     'setup.cmd.foreign': 'Команда {name} не от доски',
@@ -280,6 +310,13 @@ export const SETUP_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'setup.skill.foreign': 'Скилл {name} не от доски',
     'setup.skill.foreignDetail': '{file}: чужой скилл с таким именем, установка его не трогает.',
     'setup.skill.foreignFix': 'Переименуй или перенеси эту папку, потом снова запусти установку.',
+    'setup.skills.title': 'Скиллы доски для {agent}',
+    'setup.skills.current': 'свежие: {names}',
+    'setup.skills.old': 'старая копия: {names}',
+    'setup.skills.missing': 'нет: {names}',
+    'setup.skills.foreign': 'не от доски: {names}',
+    'setup.skills.none': 'нет: их получает только отдельная папка Codex (--codex-home)',
+    'setup.skills.fix': 'В папке плагина запусти:',
 
     'setup.herdr.ok': 'Хук Claude для herdr',
     'setup.herdr.okDetail': 'из него herdr узнаёт, какой разговор у каждой сессии',
@@ -308,6 +345,7 @@ export const SETUP_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'setup.mokupilot.off': 'MokuPilot на этом компьютере нет',
     'setup.mokupilot.offDetail': 'С MokuPilot панель сессии начинает звонок, где агент: форк этой сессии.',
     'setup.mokupilot.offFix': 'Установи MokuPilot или укажи его папку в config.json доски:',
+    'setup.mokupilot.away': 'MokuPilot нужен на компьютере, с которого ты звонишь',
     'setup.mokupilot.disabled': 'Звонки в MokuPilot выключены',
     'setup.mokupilot.disabledDetail': '"mokupilot": false в config.json доски.',
     'setup.mokupilot.missing': 'MokuPilot не найден: {file}',

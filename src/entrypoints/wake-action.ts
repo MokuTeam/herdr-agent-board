@@ -5,12 +5,15 @@
 // does not parse): it says so and sends nothing.
 import { existsSync } from 'node:fs'
 import { configFile, readConfigFile } from '../adapters/config-file.ts'
+import { agentGet } from '../adapters/herdr.ts'
 import { isRecord } from '../adapters/json-store.ts'
 import { localFetch } from '../adapters/local-key.ts'
 import { wakeConfig, wakeSwitch } from '../core/wake/config.ts'
+import { markPutToSleep, threadTurnsEnabled } from './thread-turn-hook.ts'
 
-/** A wake may take wakeTimeoutSec and more: how long the answer is waited for. */
+/** How long the answer is waited for: this, or a wake's own wait (wakeTimeoutSec) and GRACE_MS when that is longer. */
 const ANSWER_MS = 180_000
+const GRACE_MS = 30_000
 const USAGE = 'usage: bun src/entrypoints/wake-action.ts sleep|wake [pane id]'
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
@@ -39,15 +42,20 @@ if (!wakeSwitch({ exists: existsSync(configFile()), raw: readConfigFile() })) {
   process.exit(1)
 }
 
-const raw = readConfigFile()
-const { port } = wakeConfig(raw?.wake)
+const cfg = readConfigFile()
+const { port, wakeTimeoutSec } = wakeConfig(cfg?.wake)
+// Whose sleep this is, asked while herdr still names it: what a thread's --continue has ready does not wake it (#1397).
+const session =
+  cfg && mode === 'sleep' && threadTurnsEnabled(cfg)
+    ? (await agentGet(pane, 2000).catch(() => null))?.session
+    : undefined
 let out: unknown
 try {
-  const res = await localFetch(raw)(`http://127.0.0.1:${port}/${mode}`, {
+  const res = await localFetch(cfg)(`http://127.0.0.1:${port}/${mode}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ target: pane }),
-    signal: AbortSignal.timeout(ANSWER_MS),
+    signal: AbortSignal.timeout(Math.max(ANSWER_MS, wakeTimeoutSec * 1000 + GRACE_MS)),
   })
   out = await res.json()
 } catch (err) {
@@ -56,6 +64,7 @@ try {
 }
 const answer = isRecord(out) ? out : {}
 if (answer.ok === true) {
+  if (cfg && session) markPutToSleep(cfg, session)
   console.log(`${mode === 'sleep' ? 'asleep' : 'awake'}: ${answer.name} (${answer.pane})`)
   process.exit(0)
 }

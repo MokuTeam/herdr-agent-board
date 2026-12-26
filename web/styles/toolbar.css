@@ -670,3 +670,58 @@
     transition: none;
   }
 }
+
+/* Exhausted Gemini windows in Status & Usage. */
+.limits-exhausted { margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: var(--fill); line-height: 1.5; overflow-wrap: anywhere; }
+.limits-exhausted-title { color: var(--red); }
+.limits-countdown { font-variant-numeric: tabular-nums; }
+
+.quota-status-line { justify-content: flex-start; align-items: baseline; flex-wrap: wrap; }
+.quota-status-line .status-pop-val { display: inline-flex; gap: 6px; align-items: center; }
+.quota-connection-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.quota-mode { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 2px; margin: 8px 0 2px; min-inline-size: 0; border: 1px solid var(--separator); border-radius: 8px; background: var(--fill); }
+.quota-mode button, .quota-disclosure { color: inherit; background: transparent; border: 0; font: inherit; cursor: pointer; }
+.quota-mode button { padding: 5px 2px; border-radius: 6px; }
+.quota-mode button[aria-pressed="true"] { background: var(--fill-2); font-weight: 650; }
+.quota-provider { border-top: 1px solid var(--separator); padding: 8px 0; margin-top: 6px; }
+.quota-disclosure { display: flex; width: 100%; align-items: center; gap: 7px; text-align: left; padding: 0 0 4px; min-height: 28px; }
+.quota-disclosure b { font-size: 14px; overflow-wrap: anywhere; }
+.quota-disclosure .provider-mark { display: inline-flex; width: 16px; }
+.quota-provider[data-provider="claude"] .provider-mark { color: #d97757; }
+.quota-provider[data-provider="agy"] .provider-mark { color: #4285f4; }
+.quota-chevron { margin-left: auto; margin-right: 4px; transform: rotate(45deg); border: solid var(--label-2); border-width: 0 1.5px 1.5px 0; width: 7px; height: 7px; flex: none; }
+.quota-disclosure[aria-expanded="true"] .quota-chevron { transform: rotate(225deg); }
+.quota-heading { position: relative; display: flex; align-items: center; gap: 5px; }
+.quota-disclosure { flex: 1; min-width: 0; }
+.quota-warning-trigger { min-width: 28px; min-height: 28px; border: 0; border-radius: 6px; background: var(--fill); color: var(--orange); font: inherit; font-weight: 700; cursor: pointer; }
+.quota-warning-tip { position: absolute; z-index: 1; top: 100%; right: 0; width: min(250px, 100%); box-sizing: border-box; padding: 8px; border: 1px solid var(--separator); border-radius: 8px; background: var(--panel); color: var(--label); font-size: 12px; box-shadow: 0 4px 12px #0003; overflow-wrap: anywhere; }
+.quota-row { display: grid; grid-template-columns: minmax(0, 56px) minmax(28px, 1fr) max-content minmax(0, 96px); align-items: center; gap: 6px; min-height: 24px; font-variant-numeric: tabular-nums; }
+.quota-row > span:first-child { overflow-wrap: anywhere; }
+.quota-row-pending { grid-template-columns: minmax(45px, auto) 1fr; }
+.quota-track { overflow: hidden; border-radius: 999px; height: 7px; background: var(--fill-2); }
+.quota-track i { display: block; height: 100%; border-radius: inherit; background: var(--green); }
+.quota-track.warm i { background: var(--orange); }
+.quota-track.hot i { background: var(--red); }
+.quota-value { font-weight: 650; }
+.quota-reset, .quota-wait { color: var(--label-2); text-align: right; line-height: 1.2; }
+.quota-exhausted { color: var(--red); font-size: 11px; }
+.quota-forecast { margin-top: 4px; font-size: 12px; }
+.quota-forecast.warn { color: var(--orange); }
+.quota-forecast.good { color: var(--green); }
+.quota-detail { margin-top: 7px; border-radius: 8px; background: var(--fill); padding: 7px 8px; color: var(--label-2); font-size: 12px; overflow-wrap: anywhere; }
+.quota-detail dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: 4px 8px; margin: 4px 0; }
+.quota-detail dd { margin: 0; color: var(--label); }
+
+/* ?perf=1&glass=0 uses the reduced-transparency surfaces from app.css and disables
+   blur even on transient overlays and viewer controls. */
+:where(html.perf-no-glass) .toolbar { background: var(--bg); }
+:where(html.perf-no-glass) :is(.sheet, .toast, .ql-win, .layout-menu, .drop-archive) { background: var(--surface); }
+:where(html.perf-no-glass) .dock-preview { background: color-mix(in srgb, var(--accent) 22%, var(--bg)); }
+html.perf-no-glass,
+html.perf-no-glass *,
+html.perf-no-glass *::before,
+html.perf-no-glass *::after,
+html.perf-no-glass *::backdrop {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}

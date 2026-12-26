@@ -4,16 +4,18 @@
 // - nodeRevealOf / nodeRevealAnswer: the node names only its own session, by its bare key; the
 //   master shows it as @<node>:<key> (Claude ids, pane-<n>, Windows paths, spaces, Cyrillic, %).
 // - revealRoute / threadUp with a stubbed master: the master's ok and "no such thread" are the
-//   answer; no answer, a refusal, a throw or a slow master go to the node's own threads as before;
-//   the session's local answer never waits for the master.
+//   answer; a refusal, a slow master or one away go to the node's own threads as before, and say why
+//   where those do not have it (#1575); the session's local answer never waits for the master.
 // - web-open on the node (a notification clicked, `board thread open`): the board's window open,
 //   it is raised and the master's page in it opens the session or the thread, no second window;
 //   none open, one window opens on the node's address with the session (#839 takes it on).
 // - A master and a node, each a real board with a fake herdr: with the master's board URL (the
 //   node's page goes there) the master's page hears the session and the thread; the node's own
-//   answer is as before. Without that URL the node's page stays local and nothing goes up.
+//   answer is as before. Without that URL the node's page stays local: a session's reveal does not
+//   go up, and a thread of the master opens on the node's own page (#1575).
 import { describe, expect, test } from 'bun:test'
-import { nodeRevealOf, RELAY_TABLE, relayMatch } from '../../src/core/master-relay.ts'
+import { t } from '../../src/core/lang.ts'
+import { nodeRevealOf, RELAY_ERRORS, RELAY_TABLE, relayError, relayMatch } from '../../src/core/master-relay.ts'
 import { threadCmd } from '../../src/entrypoints/thread-cli.ts'
 import type { BoardWindow } from '../../src/integrations/edge-window.ts'
 import { nodeRevealAnswer, revealRoute, threadUp } from '../../src/server/routes/reveal.ts'
@@ -163,11 +165,53 @@ describe('the node side with a stubbed master (#841)', () => {
     }
   })
 
-  test("no answer, a refusal, a master away or a throw: the node's own threads, as before", async () => {
+  test('#846 a master too old for the path: the answer says so, not that there is no such thread', async () => {
+    const old = async () => Response.json(relayError(RELAY_ERRORS.path), { status: 404 })
+    const l = local()
+    const e = events()
+    const res = await threadUp('bb-19', l.thread, e, old)
+    expect(await res.json()).toEqual({ ok: false, error: t('node.err.masterOld') })
+    expect(res.status).toBe(501)
+    expect(l.calls).toEqual(['bb-19'])
+    expect(e.sent).toEqual([])
+    // A thread the node's own board has is shown there, as before #843.
+    const own = await threadUp('bb-19', () => Response.json({ ok: true, thread: 'bb-19' }), e, old)
+    expect(await own.json()).toEqual({ ok: true, thread: 'bb-19' })
+  })
+
+  test("#846, #1575 the relay's other refusals: the node's own threads, else why, and nothing about an old master or threads off", async () => {
+    for (const [status, code, why] of [
+      [400, RELAY_ERRORS.path, 'node.err.masterOffline'],
+      [400, RELAY_ERRORS.loop, 'node.err.masterOffline'],
+      [404, RELAY_ERRORS.session, 'node.err.masterOffline'],
+      [504, RELAY_ERRORS.timeout, 'node.err.masterOffline'],
+      [503, RELAY_ERRORS.offline, 'node.err.masterOffline'],
+      [403, RELAY_ERRORS.owner, 'term.err.masterOff'],
+    ] as const) {
+      const up = async () => Response.json(relayError(code), { status })
+      const l = local()
+      const e = events()
+      const res = await threadUp('bb-19', l.thread, e, up)
+      expect(await res.json()).toEqual({ ok: false, error: t(why) })
+      expect(res.ok).toBe(false)
+      expect(l.calls).toEqual(['bb-19'])
+      expect(e.sent).toEqual([])
+      // A thread the node's own board has is shown there, as before.
+      const own = await threadUp('bb-19', () => Response.json({ ok: true, thread: 'bb-19' }), e, up)
+      expect(await own.json()).toEqual({ ok: true, thread: 'bb-19' })
+    }
+  })
+
+  test("#1575 the master's threads are off: its own words", async () => {
+    const off = { ok: false, error: t('thread.err.off') }
+    const l = local()
+    const res = await threadUp('bb-19', l.thread, events(), async () => Response.json(off, { status: 409 }))
+    expect([res.status, await res.json()]).toEqual([409, off])
+  })
+
+  test("no master to ask, or a throw: the node's own threads, as before", async () => {
     const ups = [
       async () => null,
-      async () => Response.json({ ok: false, error: 'master-relay-owner' }, { status: 403 }),
-      async () => Response.json({ ok: false, error: 'node-master-offline' }, { status: 503 }),
       async () => {
         throw new Error('link gone')
       },
@@ -301,8 +345,8 @@ test('a slow master: the node gives up on it in time and answers from its own th
     const res = await post(`${node.url}/api/reveal`, { thread })
     const took = Date.now() - started
     expect(took).toBeLessThan(1400)
-    // What the node's own threads say (a node keeps none of its own), as before #841.
-    expect(res.ok).toBe(false)
+    // The node keeps no threads of its own: it says the master did not answer (#1575).
+    expect([res.status, await res.json()]).toEqual([503, { ok: false, error: t('node.err.masterOffline') }])
   } finally {
     node.proxy.intercept = null
   }
@@ -394,5 +438,64 @@ test('board thread open in a session on the node (#849): its board window raised
     )
   } finally {
     onMaster.close()
+  }
+}, 60_000)
+
+/** `board thread open <key>` in a session on the node, as cli.ts wires it, its window a fake. */
+async function openOn(node: PairNode, key: string, raised = true) {
+  const port = Number(new URL(node.url).port)
+  const cfg = { node: { id: node.id }, port }
+  const win = fakeWindow(raised)
+  const out: string[] = []
+  const code = await threadCmd(['open', key], {
+    cfg: cfg as never,
+    actor: { kind: 'session', key: S, name: 'worker' },
+    lane: 'atlas',
+    findSession: async () => null,
+    setAsk: () => {},
+    out: l => void out.push(l),
+    err: l => void out.push(l),
+    openBoard: async word => {
+      const r = await openWeb({ port }, { thread: word, window: win.win })
+      return r.ok ? { ok: true, url: r.url } : { ok: false, error: r.error }
+    },
+  })
+  return { code, out, did: win.did, link: `http://127.0.0.1:${port}/#thread=${key}` }
+}
+
+test("#1575 a master without a board URL: the thread opens on the node's own page, and a failure says why", async () => {
+  const { pair, node } = await meshWith(false)
+  const made = await post(`${pair.master.url}/api/threads`, { op: 'new', lane: 'atlas', title: 'Stays here' })
+  const thread = ((await made.json()) as { key: string }).key
+  const onMaster = await listen(pair.master.url)
+  const onNode = await listen(node.url)
+  try {
+    const opened = await openOn(node, thread)
+    expect(opened).toMatchObject({ code: 0, out: [`ok · ${thread} · ${opened.link}`], did: ['raise'] })
+    await until("the node's page opens it", async () => onNode.heard().includes(told('thread-open', { key: thread })))
+    // A page of the raised window that connects only now is told too.
+    const raised = await listen(node.url)
+    raised.close()
+    expect(raised.heard()).toContain(told('thread-open', { key: thread }))
+    // No window: one opens on the thread's address on this computer.
+    expect((await openOn(node, thread, false)).did).toEqual(['raise', `launch ${opened.link}`])
+    // The master's own page is another computer's: nothing opens there.
+    expect(onMaster.heard()).not.toContain('thread-open')
+
+    // Nothing opened: one line with the reason, an error code, no window.
+    const gone = await openOn(node, 'atlas-999')
+    const none = 'no thread "atlas-999" on this board'
+    expect(gone).toMatchObject({ code: 1, out: [`${none} · atlas-999 · ${gone.link}`], did: [] })
+    await node.proxy.cut('drop')
+    await pair.waitDevice(node.id, d => d.link?.state !== 'online', 10_000)
+    const away = await openOn(node, thread)
+    expect(away).toMatchObject({
+      code: 1,
+      out: [`${t('node.err.masterOffline')} · ${thread} · ${away.link}`],
+      did: [],
+    })
+  } finally {
+    onMaster.close()
+    onNode.close()
   }
 }, 60_000)

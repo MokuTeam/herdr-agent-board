@@ -29,7 +29,8 @@
 //                            hooks and skills load anew, the conversation stays), then types
 //                            "[board reminder; restarted as you asked] <text>" into it
 //   board schedule [--all]   this session's entries (every session's); those parked with an
-//                            archived session too, marked (--session finds one by its name or pane)
+//                            archived session too, marked (--session finds one by its name or pane;
+//                            on a node, from a terminal outside a session, another machine's too)
 //   board schedule --move <id>   moves an entry parked with an archived session to this session
 //                            (or --session's), into the schedule as Return would put it back
 //   board unschedule <id|all>    removes an entry, a parked one too (all: every entry of this session)
@@ -80,7 +81,7 @@
 //                            node's half of a revoke (#510): one master forgotten, or the only one.
 //                            Until the install exists, for a node set up by hand; a board without
 //                            `node` in config.json says it is none
-//   board nodes [token <id> | key <id> | sync <id> [<profile>] | sync-functions [--dry-run] | update <id> | secret <id> <sink> | revoke <id> [--keep-running] [--forget]]   this board as a
+//   board nodes [token <id> | key <id> | sync <id> [<profile>] | sync-functions [--dry-run] | update <id> [--force] | secret <id> <sink> | revoke <id> [--keep-running] [--forget]]   this board as a
 //                            master (#499): its devices in order with their link's state, read from
 //                            the running board; token stores a device's token read from stdin (never
 //                            an argument, never echoed); key makes the device's ssh link key when
@@ -89,12 +90,15 @@
 //                            values, each read from the terminal without echo (#507); revoke marks
 //                            the device revoked and tells the node to sleep its sessions and forget
 //                            this board, now or when it is back; --forget drops its token and key
-//                            now without telling it (#510)
+//                            now without telling it (#510); update ships this board's commit to the
+//                            device now, a call or a move there holds it without --force (#1024)
 //   board doctor             what is set up on this computer, and what is missing (core/setup.ts)
-//   board update             the board's update of itself from git (#617) now, through the running
+//   board update [--force]   the board's update of itself from git (#617) now, through the running
 //                            web board, whether or not Settings → Updates… turns it on: says what it
 //                            did or why it skipped, and after an update waits for the board to come
-//                            back on the new commit
+//                            back on the new commit; a MokuPilot call or a session's move to another
+//                            device the restart would cut holds it until it ends, --force does not
+//                            wait (#1024, #1467)
 //   board update [--ref <ref>]   on the board's own server (server-install.sh) instead: its code
 //                            moved to the ref it came from, or this one (services/server-update.ts)
 //   board presence [here|away|call]   whether the user is at the computer, away or on a call
@@ -141,7 +145,9 @@
 //                            default one (core/resume.ts); Claude takes this process's place
 //                            (Linux, macOS; on Windows it runs in the foreground as a child), the
 //                            exit code its own; in the session's project folder, found from its
-//                            transcript, when this folder is not it; with --model, on that model
+//                            transcript, when this folder is not it; with --model, on that model.
+//                            Without a terminal, or in a pane where another session still runs, it
+//                            starts nothing and names spawn-agent --resume (#1496)
 //   board resume --pi <pi session id>   resumes a pi session wake put to sleep (#178) here: pi
 //                            on its session file with the command line it had, without what would
 //                            start another conversation, and the Claude account folder it had
@@ -200,10 +206,12 @@
 //                            changes devices (#696)
 // --session <id|name|pane> targets another session's card (for coordinating sessions).
 
+import '../services/held-folders.ts'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, hostname, userInfo } from 'node:os'
 import { join, resolve } from 'node:path'
+import tty from 'node:tty'
 import { readArchiveLog } from '../adapters/archive-store.ts'
 import {
   callEndIdentity,
@@ -212,33 +220,39 @@ import {
   findCallStartByCallId,
   getReceipt,
   type Receipt,
+  type ReportReceiptJson,
   readReport,
   reportHash,
   reportIdentity,
+  reportReceiptJson,
 } from '../adapters/call-receipts.ts'
 import { allCards, changeTodos, readCard, writeCard } from '../adapters/cards.ts'
-import { createClaudeHome, cwdOf, transcriptCwd } from '../adapters/claude-home.ts'
-import { noDaemonArgs } from '../adapters/codex-flags.ts'
+import { createClaudeHome, transcriptCwd } from '../adapters/claude-home.ts'
+import { claimReply, isReply, peekReply, releaseReply, spendReply } from '../adapters/closed-store.ts'
+import { codexStartArgs } from '../adapters/codex-flags.ts'
 import { codexHomeOf } from '../adapters/codex-home.ts'
 import {
   configFile,
   editCategories,
   loadConfig,
+  readProfilesConfig,
   setRemoteOn,
   setRemoteOwnerAdmin,
   setTunnelOn,
 } from '../adapters/config-file.ts'
 import { cygpath, takeGitBashArgs } from '../adapters/git-bash.ts'
-import { asSnapshot, type HerdrPane, herdr, snapshot } from '../adapters/herdr.ts'
-import { isRecord } from '../adapters/json-store.ts'
+import { agentGet, asSnapshot, type HerdrPane, herdr, paneProcesses, snapshot } from '../adapters/herdr.ts'
+import { isRecord, readJson } from '../adapters/json-store.ts'
 import { localFetch, readLocalKey } from '../adapters/local-key.ts'
 import { readMasterFlags } from '../adapters/master-flags-store.ts'
-import { ownerServices } from '../adapters/owner-services.ts'
-import { secretStoreFile } from '../adapters/paths.ts'
+import { runningCodexDay } from '../adapters/mokupilot-day.ts'
+import { anyAnswerGrant, anyConfirmGrant, ownerServices } from '../adapters/owner-services.ts'
+import { contextDir, secretStoreFile } from '../adapters/paths.ts'
 import { findPiSession } from '../adapters/pi-home.ts'
 import { currentPresence, setPresence } from '../adapters/presence-store.ts'
 import { execHere, runHere } from '../adapters/process.ts'
 import type { LiveHit } from '../adapters/profile-homes.ts'
+import { loadProfiles } from '../adapters/profiles.ts'
 import {
   addEntry,
   askRestart,
@@ -253,7 +267,7 @@ import {
 import { peekAgySleepers, peekPiSleepers, wakeCodexFile } from '../adapters/wake-files.ts'
 import type { AgentView } from '../core/agent-send.ts'
 import { AGY_AGENT, isAgyItem } from '../core/agy.ts'
-import { formatListLines } from '../core/board-list.ts'
+import { formatListLines, laneList } from '../core/board-list.ts'
 import { withBoardPaths } from '../core/board-paths.ts'
 import {
   CALL_ID_RE,
@@ -262,23 +276,29 @@ import {
   parseCallStartInput,
   parseHarnessFlag,
 } from '../core/call-start.ts'
-import { categoryFor, categoryInfo, itemLane } from '../core/categories.ts'
+import { categoryFor, categoryInfo, itemLane, laneFor, subLanesIn } from '../core/categories.ts'
+import { CLOSED_COMMANDS, type ClosedView, hasClosedProfile, ownLanes, visibleItems } from '../core/closed-view.ts'
 import { CODEX_AGENT, isCodexItem, isCodexSession } from '../core/codex.ts'
 import {
   cardDecisionOf,
+  checkConfirm,
   DECISION_FLAGS,
   type DecisionView,
   decisionsConfig,
+  isServiceFlag,
   masterHeld,
   orderQueue,
+  PI_NO_CONFIRM,
+  SERVICE_CONFIRM,
 } from '../core/decisions.ts'
 import { switchedOff } from '../core/feature-switch.ts'
 import { translator } from '../core/i18n/translator.ts'
 import { t, useLanguage } from '../core/lang.ts'
-import { agyCommand, codexCommand } from '../core/launch/agents.ts'
+import { agyCommand, CLAUDE_AGENT, codexCommand } from '../core/launch/agents.ts'
 import { withMasterFlags } from '../core/master-flags.ts'
-import { RELAY_ERRORS } from '../core/master-relay.ts'
+import { BOARD_SLICES_PATH, RELAY_ERRORS } from '../core/master-relay.ts'
 import { parseMoveAny } from '../core/move-device.ts'
+import { keyName } from '../core/node-key.ts'
 import { isKeptCall, UPLINK_REFUSED } from '../core/node-uplink.ts'
 import {
   isNodeOnly,
@@ -289,6 +309,8 @@ import {
   nodeKey,
   nodesConfig,
   parseNodeKey,
+  type UpdateWait,
+  updateWaitWords,
 } from '../core/nodes.ts'
 import { onServer, serverModeChecks, serverModeOf, serverModeProblems } from '../core/on-server.ts'
 import { isOwnerServiceKey } from '../core/owner-services.ts'
@@ -296,7 +318,15 @@ import { isPiSessionFile, piSessionId } from '../core/pi.ts'
 import { isPresenceState, type PresenceState, presenceConfig, presenceLine } from '../core/presence.ts'
 import { type ProfileSet, profileSet, resolveProfileDir, sessionProfile } from '../core/profiles.ts'
 import { deskSteps, type RemoteView, remoteConfig } from '../core/remote.ts'
-import { parseResume, projectFolderName, resumeDir, resumePlan, resumeProfileId, withNodeEnv } from '../core/resume.ts'
+import {
+  parseResume,
+  projectFolderName,
+  resumeDir,
+  resumePlan,
+  resumeProfileId,
+  resumeProfileOf,
+  withNodeEnv,
+} from '../core/resume.ts'
 import {
   clip,
   formatEveryOk,
@@ -309,6 +339,7 @@ import {
   waitsPart,
 } from '../core/schedule-cli.ts'
 import { cleanName, MAX_REPORT, promptOf, type ScheduleEntry, type SessionRef } from '../core/schedule-rules.ts'
+import { laneLabel, SUB_ID, splitLane, subId, subLanesOn } from '../core/sub-lanes.ts'
 import { findTodo, numberTodos, sortTodos, type Todo, todoKey, todosConfig, todosOf } from '../core/todos.ts'
 import { boardPorts, publicOrigin, type TestStep, tunnelChecks, tunnelConfig, tunnelProblems } from '../core/tunnel.ts'
 import type { Item } from '../core/types.ts'
@@ -316,8 +347,9 @@ import { agyFallbackArgv, agyResumeArgv, parseAgyResumeArgs } from '../core/wake
 import { wakeConfig } from '../core/wake/config.ts'
 import { parsePiResume, piResumeArgv, piResumeEnv } from '../core/wake/pi.ts'
 import { keyFor, type TopicSnapshot } from '../core/wake/topics.ts'
-import { type WatchEntry, watchesConfig } from '../core/watches.ts'
+import { isWatch, type WatchEntry, watchesConfig } from '../core/watches.ts'
 import { scheduleZone } from '../core/when.ts'
+import type { Party } from '../core/work-threads.ts'
 import { checkWake, wakeAnswers, wakeSleepsAgy } from '../services/actions.ts'
 import {
   askArchive,
@@ -338,15 +370,18 @@ import {
   findCardCallWaitByCallId,
   formatCallStartReceiptJson,
 } from '../services/call-start.ts'
+import { adoptSelf, closedView } from '../services/closed-profile.ts'
+import { threadsView, veiledEntry } from '../services/closed-veil.ts'
 import { defaultDeps } from '../services/deps.ts'
 import { type MoveOutcome, moveMany } from '../services/move.ts'
 import { agyCallerOf, agySessionOf, codexCallerOf, codexSessionOf, ownSessionOf } from '../services/own-session.ts'
 import { type SleepOutcome, sessionsFor, sleepMany } from '../services/sleep.ts'
 import { currentWakeMode } from '../services/wake/mode.ts'
 import { compactCli } from './compact-cli.ts'
+import type { NodeUpdateFound } from './node-remote-cli.ts'
 import type { ThreadCmdContext } from './thread-cli.ts'
 
-const USAGE = `board [cat <id> ["<Title>"] | doing <text> | wait <text> | ask <question> [--option "<label>"]... [--recommend <n>] [--default-after <30m|2h>] | decisions [--done] [--json] | done [text] | clear | favorite [off] | list | agents [--json] | cats | remind <when> "<text>" [--idle] | send <name|key> "<text>" [--file <path>]... | tail <name|key> [-n <N>] | every "<cron>" "<text>" [--idle] | restart ["<note for after>"] | archive --session <id|name|pane> | sleep <id|name|pane>... [--when-free] [--self] | move <id|name|pane>... --profile <id> [--when-free] [--json] | move <id|name|pane>... --device <id|local> [--dry-run] [--json] | fork [--name "<Name>"] ["<note>"] | handoff [<session>] --to agy|codex|pi|claude[:profile] [--name "<Name>"] ["<note>"] | switch [<session>] --to agy|claude[:<profile>] [--model <name>] [--trust] [--allow-cut] [--json] | switch [<session>] --give-up | schedule [--all | --move <id>] | unschedule <id|all> | call-start --session <id> [--fork <id>] [--title "<title>"] --start <iso> [--call-id <stable-id>] [--harness claude|agy] | call-end --call-id <stable-id> [--session <id>] [--reason discarded|no-report] [--harness claude|agy] | call-report --session <id> --file <report.md> [--report-id <stable-id>] [--call-id <stable-id>] [--harness claude|agy] | remote [on | off | pwa on|off | owner-admin on|off | approve <id> | deny <id> | revoke <id> | desk <id> [off]] | tunnel [on | off | test] | login [link | reset] | node [token [--name <master>] | forget <id> | leave [<master id>]] | nodes [token <id> | key <id> | sync <id> [<profile>] | sync-functions [--dry-run] | update <id> | secret <id> <sink> | revoke <id> [--keep-running] [--forget]] | master [handover --to <device> [--dry-run] [--reverse-link <spec>] [--node-port <port>] [--allow-offline-nodes] [--json] | rollback [--id <id>] [--local-only] [--discard-since-commit] [--json] | status [--json]] | doctor | update [--ref <ref>] | housekeeping [--dry-run | status | start-profile <name>] [--json] | presence [here | away | call] | journal [--since <when> | --away] [--json] | ns-sessions list [--json] | spend [--day <d>] [--lane <id>] [--json] | team join <invite> --hub <ws://host:7443> --name <name> | team roster | team draft <name|peer-id> "<text>" | team post <name|peer-id|team> [--new "<title>"] [--link <url>] "<text>" | team reply <thread> "<text>" | team thread <thread> | team assign <thread> <session> | team release <thread> | team listen [off] | team loop <name|peer-id|team> [<1-100>|default] | team channel delete <ref> | team channel leave <ref> | todo add [--mine] [--ref <r>] [--why "<w>"] "<text>" | todo done <key> [--why "<w>"] | todo list | compact [--at <300k|never>] [--clear] | away [on | off] | resume <session id> [--profile <id>] | resume --pi <pi session id> | resume --agy <conversation id> | resume --codex <conversation id> | browser ask <text> | browser profile [<name>] | browser open <url> [--ask <text>] | browser run [--ask <text>] -- <program> [args...] | browser login [--fields username,password,totp] [--enter] [--username <name>] [--site <domain>] [--no-wait] | secret request --title "<what for>" [--sink <id>] [--field <name>[:shown][:once]]... [--param <name>=<value>]... [--global | --profile <id>] [--expires 30m] [--no-wait] | secret status <id> [--wait] | secret cancel <id> | secret requests | secret sinks | secret set|list|rm|get|file [<NAME>] [--profile <id>] | launch <program> [args...] | cal list [--day <d> | --from <t> --to <t>] [--json] | cal add|edit|rm|sources|sync|push (board cal --help) | thread new|post|done|ask|set|show|list|changes|watch|unwatch|link|open|import|share (board thread --help) | workdesk workers link|unlink|complete|incomplete | mcp [--agents | --http] | backup now|status|list|passphrase|folder <path>|test <target> | db restore [--target <t>] [--snapshot <name>] [--file <path>] | db rekey --from <old> --to <new> [--dry-run] [--json]] [--session <id|name|pane>]`
+const USAGE = `board [cat <id> ["<Title>"] | doing <text> | wait <text> | ask <question> [--option "<label>"]... [--recommend <n>] [--default-after <30m|2h>] [--service-ok | --service-confirm] | decisions [--done] [--json] | done [text] | clear | favorite [off] | list | agents [--json] | cats | remind <when> "<text>" [--idle] | send <name|key> "<text>" [--file <path>]... | tail <name|key> [-n <N>] | every "<cron>" "<text>" [--idle] | restart ["<note for after>"] | archive --session <id|name|pane> | sleep <id|name|pane>... [--when-free] [--self] | move <id|name|pane>... --profile <id> [--when-free] [--json] | move <id|name|pane>... --device <id|local> [--dry-run] [--json] | fork [--name "<Name>"] ["<note>"] | handoff [<session>] --to agy|codex|pi|claude[:profile] [--name "<Name>"] ["<note>"] | switch [<session>] --to agy|claude[:<profile>] [--model <name>] [--trust] [--allow-cut] [--json] | switch [<session>] --give-up | schedule [--all | --move <id>] | unschedule <id|all> | call-start --session <id> [--fork <id>] [--title "<title>"] --start <iso> [--call-id <stable-id>] [--harness claude|agy] | call-end --call-id <stable-id> [--session <id>] [--reason discarded|no-report] [--harness claude|agy] | call-report --session <id> --file <report.md> [--report-id <stable-id>] [--call-id <stable-id>] [--harness claude|agy] | remote [on | off | pwa on|off | owner-admin on|off | approve <id> | deny <id> | revoke <id> | desk <id> [off]] | tunnel [on | off | test] | login [link | reset] | node [token [--name <master>] | forget <id> | leave [<master id>]] | nodes [token <id> | key <id> | sync <id> [<profile>] | sync-functions [--dry-run] | update <id> [--force] | secret <id> <sink> | revoke <id> [--keep-running] [--forget]] | master [handover --to <device> [--dry-run] [--reverse-link <spec>] [--node-port <port>] [--allow-offline-nodes] [--json] | rollback [--id <id>] [--local-only] [--discard-since-commit] [--json] | status [--json]] | doctor | update [--force | --ref <ref>] | housekeeping [--dry-run | status | start-profile <name>] [--json] | presence [here | away | call] | journal [--since <when> | --away] [--json] | ns-sessions list [--json] | spend [--day <d> | --month <YYYY-MM> | --from <d> [--to <d>]] [--lane <id>] [--json] | team join <invite> --hub <ws://host:7443> --name <name> | team roster | team draft <name|peer-id> "<text>" | team post <name|peer-id|team> [--new "<title>"] [--link <url>] "<text>" | team reply <thread> "<text>" | team thread <thread> | team assign <thread> <session> | team release <thread> | team listen [off] | team loop <name|peer-id|team> [<1-100>|default] | team channel delete <ref> | team channel leave <ref> | todo add [--mine] [--ref <r>] [--why "<w>"] "<text>" | todo done <key> [--why "<w>"] | todo list | compact [--at <300k|never>] [--clear] | away [on | off] | resume <session id> [--profile <id>] | resume --pi <pi session id> | resume --agy <conversation id> | resume --codex <conversation id> | browser ask <text> | browser profile [<name>] | browser open <url> [--ask <text>] | browser run [--ask <text>] -- <program> [args...] | browser login [--fields username,password,totp] [--enter] [--username <name>] [--site <domain>] [--no-wait] | secret request --title "<what for>" [--sink <id>] [--field <name>[:shown][:once]]... [--param <name>=<value>]... [--global | --profile <id>] [--expires 30m] [--no-wait] | secret status <id> [--wait] | secret cancel <id> | secret requests | secret sinks | secret set|list|rm|get|file [<NAME>] [--profile <id>] | launch <program> [args...] | cal list [--day <d> | --from <t> --to <t>] [--json] | cal add|edit|rm|sources|sync|push (board cal --help) | thread new|post|done|ask|set|show|list|changes|watch|unwatch|link|open|import|share (board thread --help) | workdesk workers link|unlink|complete|incomplete | mcp [--agents | --http] | backup now|status|list|passphrase|folder <path>|test <target> | db restore [--target <t>] [--snapshot <name>] [--file <path>] | db rekey --from <old> --to <new> [--dry-run] [--json]] [--session <id|name|pane>]`
 /** The commands that print a help of their own for `--help` (#305). */
 const OWN_HELP: ReadonlySet<string> = new Set(['thread', 'time', 'cal', 'spend'])
 
@@ -356,9 +391,21 @@ const OWN_HELP: ReadonlySet<string> = new Set(['thread', 'time', 'cal', 'spend']
  */
 /** `board wait`'s watch flags (#486), in the usage only while config.json turns watches on. */
 const WATCH_FLAGS = '[--probe "<command>" [--every 10m] [--timeout 20s] [--silence 3d]]'
-/** The usage line as this board has it: with the watch flags while watches are on, else as before. */
-const usageText = (): string =>
-  watchesConfig(gate.watches) ? USAGE.replace('| wait <text> |', `| wait <text> ${WATCH_FLAGS} |`) : USAGE
+/**
+ * The usage line as this board has it: with the watch flags while watches are on, and cat's
+ * lane/sub while sub-lanes are on (#1251), else as before.
+ */
+const usageText = (): string => {
+  // `--service-ok` (#1402) only where some owner service holds the answer grant.
+  // `--service-confirm` (#1647) only where one holds the further grant.
+  const all = anyConfirmGrant()
+    ? USAGE
+    : anyAnswerGrant()
+      ? USAGE.replace(' | --service-confirm', '')
+      : USAGE.replace(' [--service-ok | --service-confirm]', '')
+  const usage = watchesConfig(gate.watches) ? all.replace('| wait <text> |', `| wait <text> ${WATCH_FLAGS} |`) : all
+  return subLanesOn(gate) ? usage.replace('[cat <id> ["<Title>"]', '[cat <id>[/<sub>] ["<Title>"]') : usage
+}
 
 function usageOf(command: string): string {
   const usage = usageText()
@@ -420,13 +467,20 @@ if (pi >= 0) {
   piSessionFile = args[pi + 1] ?? ''
   args.splice(pi, 2)
 }
+// move, handoff, switch: the owner's or a session's yes to a conversation going into a closed profile (#1642).
+const ci = ['move', 'handoff', 'switch'].includes(args[0] ?? '') ? args.indexOf('--into-closed') : -1
+const intoClosed = ci >= 0
+if (intoClosed) args.splice(ci, 1)
 // `board -- x` is no command, as before: not the bare `board`.
 const [cmd = dashes < 0 ? 'show' : '--', ...flagWords] = args
 /** The command's words, the `--` kept for the parsers that read it themselves (thread, time, cal). */
 const rest = dashes < 0 ? flagWords : [...flagWords, ...argv.slice(dashes)]
 /** The same without that `--`: what this file's commands take as their words and text. */
 const words = dashes < 0 ? flagWords : [...flagWords, ...argv.slice(dashes + 1)]
-const text = words.join(' ').replace(/\s+/g, ' ').trim()
+// `ask --service-ok` and `--service-confirm` (#1402) are flags also where there is no question for a
+// service to answer.
+const said = cmd === 'ask' ? words.filter((w, i) => !isServiceFlag(w) || i >= flagWords.length) : words
+const text = said.join(' ').replace(/\s+/g, ' ').trim()
 /** `board <command> --help` or `-h`, a word of its own before any `--` (#305). */
 const helpAsked = flagWords.includes('--help') || flagWords.includes('-h')
 const cfg = loadConfig()
@@ -437,8 +491,10 @@ const deps = defaultDeps(cfg)
  * sessions. Without `node` it is `cfg` itself and nothing more is read. Never written back.
  */
 const gate = withMasterFlags(cfg, nodeConfig(cfg.node) ? readMasterFlags() : null)
-/** The owner's zone for the schedule's times (#806, core/when.ts scheduleZone); undefined: this computer's. */
-const zone = scheduleZone(cfg.time)
+/** The owner's zone for the schedule's times (#806, core/when.ts scheduleZone), on a node its master's (#1570); undefined: this computer's. */
+const zone = scheduleZone(gate.time)
+/** Set in main() when a session of a closed profile runs this (#1642); null for everyone else. */
+let closed: ClosedView | null = null
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -494,6 +550,15 @@ const codexCaller = (): boolean => codexCallerOf(process.env, readCard)
 /** A Codex child inherits its parent's pane env; only the reported root session owns its card. */
 function codexSession(p: HerdrPane | undefined): (Session & { name: string }) | null {
   return codexSessionOf(p, process.env)
+}
+/** A pane-less Codex day session matching MokuPilot's running day state on this device. */
+function codexDaySession(id: string | undefined): (Session & { name: string }) | null {
+  const day = runningCodexDay(id, { disabled: cfg.mokupilot === false })
+  if (!day) return null
+  const card = readCard(day.session)
+  const name = (typeof card?.name === 'string' && card.name) || day.name || day.session.slice(0, 8)
+  const cwd = day.cwd || process.cwd()
+  return { key: day.session, cwd, name, pane: undefined }
 }
 const agyCaller = (): boolean => agyCallerOf(process.env, readCard)
 function agySession(p: HerdrPane | undefined): (Session & { name: string }) | null {
@@ -561,7 +626,9 @@ async function resolveMasterSession(word: string): Promise<Exclude<MasterHit, { 
 
 function remoteLine(item: Record<string, unknown>, cwd: string): string {
   const cat = (typeof item.category === 'string' && item.category) || categoryFor(cfg, cwd)
-  const parts = [cat ? `${cat}${item.category ? '' : ' (guessed)'}` : 'category: not set']
+  // Its sub-lane (#1251): an item has one only while sub-lanes are on.
+  const sub = subLanesOn(gate) && item.category && typeof item.subLane === 'string' ? item.subLane : undefined
+  const parts = [cat ? `${laneLabel(cat, sub)}${item.category ? '' : ' (guessed)'}` : 'category: not set']
   if (typeof item.doing === 'string' && item.doing) parts.push(`doing: ${item.doing}`)
   if (typeof item.wait === 'string' && item.wait) parts.push(`waiting: ${item.wait}`)
   if (typeof item.ask === 'string' && item.ask) parts.push(`asks the user: ${item.ask}`)
@@ -576,6 +643,8 @@ async function postRemoteSession(
   body: Record<string, unknown>,
   device: string,
   name: string,
+  /** What to say when the node has no such session (404), in place of its own words. */
+  gone?: string,
 ): Promise<Record<string, unknown>> {
   const { boardCall, relayLine } = await import('./node-remote-cli.ts')
   const r = await boardCall(cfg.port, `/api/session/${encodeURIComponent(key)}/${action}`, {
@@ -586,6 +655,7 @@ async function postRemoteSession(
   if (!r) throw new Error(NO_BOARD)
   const plain = relayLine(r)
   if (plain) throw new Error(`${name}: ${plain}`)
+  if (r.status === 404 && gone) throw new Error(`${name}: ${gone}`)
   if (r.body.ok !== true) {
     const rawErr = typeof r.body.error === 'string' && r.body.error ? r.body.error : `HTTP ${r.status}`
     throw new Error(`${name}: ${nodeErrorLine(rawErr, device)}`)
@@ -598,6 +668,12 @@ async function postRemoteSession(
  * no session on the board has may be an archived one's (its entries wait in its record).
  */
 async function resolveSession({ archived = false }: { archived?: boolean } = {}): Promise<Session> {
+  // A closed profile (#1642) names only what it sees; anything else is as if it were not there.
+  if (target && closed) {
+    const item = await closedFind(closed, target)
+    if (!item) throw new Error(`no session "${target}" on the board${archived ? ' or in its archive' : ''}`)
+    return { key: item.key, cwd: item.cwd, name: item.name, pane: item.pane }
+  }
   if (target) {
     if (!nodeConfig(cfg.node) && masterNodes()) {
       const hit = await resolveMasterSession(target)
@@ -629,6 +705,10 @@ async function resolveSession({ archived = false }: { archived?: boolean } = {})
     const codex = codexSession(reported)
     if (codex) return codex
   }
+  if (fromCodex && !pane) {
+    const day = codexDaySession(process.env.CODEX_THREAD_ID)
+    if (day) return day
+  }
   if (fromAgy && pane) {
     reported = await paneOf(pane)
     const agy = agySession(reported)
@@ -655,9 +735,99 @@ async function resolveSession({ archived = false }: { archived?: boolean } = {})
   throw new Error('cannot tell which session this is: run it from a Claude session, or pass --session')
 }
 
+/** The sessions of this computer a closed caller sees (#1642). */
+const closedItems = async (view: ClosedView): Promise<Item[]> =>
+  visibleItems(
+    view,
+    (await collect(deps)).filter(i => !i.device),
+  )
+
+async function closedFind(view: ClosedView, name: string): Promise<Item | undefined> {
+  const t = name.toLowerCase()
+  return (await closedItems(view)).find(i =>
+    [i.name, i.autoName, i.pane, i.session, i.key].some(v => v && v.toLowerCase() === t),
+  )
+}
+
+/**
+ * A command of a closed profile's session (#1642): refused unless core/closed-view.ts names it, and
+ * the ones that show others held to what it sees. True: answered here.
+ */
+async function closedCommand(view: ClosedView): Promise<boolean> {
+  const kind = Object.hasOwn(CLOSED_COMMANDS, cmd) ? CLOSED_COMMANDS[cmd] : undefined
+  const refused = () => new Error(`board ${cmd}: not available to sessions of this profile`)
+  if (!kind || kind === 'refused') throw refused()
+  if (cmd === 'cats') {
+    const list = laneList(ownLanes(cfg, view.lane), subLanesOn(gate))
+    console.log(list || 'no lane set')
+    return true
+  }
+  if (cmd === 'list') {
+    const soonest = new Map<string, number>()
+    for (const e of listEntries()) if (!soonest.has(e.key)) soonest.set(e.key, e.next)
+    const items = await closedItems(view)
+    for (const l of formatListLines(items, ownLanes(cfg, view.lane), { soonest, now: Date.now(), includeNote: true }))
+      console.log(l)
+    return true
+  }
+  // Its own lane only: none other is told apart from one that does not exist, and none is made.
+  if (cmd === 'cat') {
+    const [lane = ''] = (words[0] ?? '').toLowerCase().split('/')
+    if (words.length !== 1 || !view.lane || lane !== view.lane) throw new Error(`no lane "${words[0] ?? ''}"`)
+  }
+  if (cmd === 'schedule' && (flagWords.includes('--all') || flagWords.includes('--move'))) throw refused()
+  // On a node the master holds the threads: only one that says it filters them is asked.
+  if (cmd === 'thread' && nodeConfig(cfg.node) && !readMasterFlags()?.closedRule)
+    throw new Error("board thread: the main board's version cannot hold this profile to its own threads yet")
+  // The relay speaks to the server as whoever its env or flag names; a closed session has no use for it.
+  if (cmd === 'mcp' && (flagWords.includes('--http') || target !== undefined)) throw refused()
+  // Itself and the sessions of its own profile; any other name is nobody's.
+  if (cmd === 'sleep') {
+    if (target !== undefined) throw refused()
+    for (const [i, word] of words.entries()) {
+      const item = await closedFind(view, word)
+      if (!item) throw new Error(`no session "${word}" on the board`)
+      words[i] = item.key
+    }
+  }
+  // Another session of its own profile is shown as the list has it: a lane not its own is left out.
+  if (cmd === 'show' && target !== undefined) {
+    const item = await closedFind(view, target)
+    if (!item) throw new Error(`no session "${target}" on the board`)
+    if (item.key !== view.self) {
+      const lines = formatListLines([item], ownLanes(cfg, view.lane), {
+        soonest: new Map(),
+        now: Date.now(),
+        includeNote: true,
+      })
+      for (const l of lines) console.log(l)
+      return true
+    }
+  }
+  if (cmd === 'presence' && words.length > 0) throw refused()
+  // A watch's command is the board's to run, outside this session's permissions: not for it.
+  if (cmd === 'wait' && flagWords.includes('--probe')) throw refused()
+  if (cmd === 'unschedule' && words[0] && words[0].toLowerCase() !== 'all') {
+    const id = words[0].toLowerCase()
+    const own = (await resolveSession()).key
+    const mine =
+      listEntries().some(e => e.id === id && e.key === own) ||
+      listWatches().some(w => w.id === id && w.key === own) ||
+      heldEntry(id)?.record.key === own
+    if (!mine) throw new Error(`no entry "${words[0]}"; see board schedule`)
+  }
+  return false
+}
+
 /** The session running this command, { key, name }, or null outside one. */
-function ownSession(): Promise<SessionRef | null> {
-  return ownSessionOf({ env: process.env, paneOf, readCard, nameOf: key => liveSessions().get(key)?.session.name })
+function ownSession(): Promise<(SessionRef & { terminal?: string }) | null> {
+  return ownSessionOf({
+    env: process.env,
+    paneOf,
+    readCard,
+    nameOf: key => liveSessions().get(key)?.session.name,
+    codexDayOf: codexDaySession,
+  })
 }
 
 /** The node session (key and lane) for forwarded commands; called only while `node` is configured. */
@@ -787,6 +957,8 @@ async function askOnNode(
     session: s.key,
     lane,
     files: [],
+    // Another session's was refused above.
+    own: true,
   })
   if (answer?.state === 'answered' && answer.code === 0 && answer.decision) {
     writeCard(s.key, { ask: spec.question, askSince: now, by: 'agent', decision: masterHeld(answer.decision) })
@@ -823,7 +995,17 @@ async function decisionsOnNode(args: readonly string[]): Promise<void> {
   const localOn = decisionsConfig(cfg.decisions) !== null
   const [cliMod, svcMod] = await Promise.all([import('./decisions-cli.ts'), import('../services/decisions.ts')])
   type Row = import('../adapters/decision-store.ts').DecisionRow
-  const localOpen: DecisionView[] = svcMod.decisionsFromCards(allCards())
+  const cards = allCards()
+  // A plain ask stays on this node. Its display name may be known only to the running board (#1344).
+  const itemNames = new Map<string, string>()
+  if (!wantDone && cfg.web !== false && [...cards.values()].some(c => c.ask && !c.name && !c.decision)) {
+    const { boardItemsOf } = await import('./node-remote-cli.ts')
+    for (const item of boardItemsOf((await boardAnswer())?.items)) {
+      const name = cleanName(item.name) || cleanName(item.autoName)
+      if (!item.device && name) itemNames.set(item.key, name)
+    }
+  }
+  const localOpen: DecisionView[] = svcMod.decisionsFromCards(cards, now, itemNames)
   const localDone: Row[] = svcMod.decisionsDone({ limit: 20 })
 
   if (answer?.state !== 'answered') {
@@ -966,8 +1148,53 @@ async function boardProfiles(): Promise<ProfileSet> {
   return isRecord(own) && typeof own.dir === 'string' ? profileSet(set.list, own.dir) : set
 }
 
+/**
+ * `board send`, and for a closed profile's answer (#1642): its address is used up only once the send
+ * was taken, and a refusal says nothing of who it was to.
+ */
+async function runSend(...args: Parameters<typeof sendOnce>): ReturnType<typeof sendOnce> {
+  const word = args[0].trim()
+  // Looked up by the session the address was given to: a closed one by who it is, never by --session.
+  const self = !isReply(word) ? null : closed ? closed.self : (await resolveSession()).key
+  if (self === null || peekReply(word, self) === null) return sendOnce(...args)
+  // One send at a time goes by an address.
+  if (!claimReply(word))
+    return { code: 1, out: [], err: ['board send: not sent: this address is being answered already'] }
+  const r = await sendOnce(...args).catch(err => {
+    releaseReply(word)
+    throw err
+  })
+  if (r.code === 0) {
+    spendReply(word)
+    return r
+  }
+  releaseReply(word)
+  // A session that is not closed may read who it is.
+  if (!closed) return r
+  // What the board says of itself names nobody; anything else may, and is not repeated.
+  const own = r.err.filter(l => l.startsWith('the board '))
+  const err = 'board send: not sent: check the text and the files; the address still works'
+  return { code: r.code, out: [], err: [...own, err] }
+}
+
+/** A closed session on a node (#1642) answers an address it was given; nothing the master says of others comes back. */
+async function replyFromNode(
+  to: string,
+  message: string,
+  session: string,
+  config: typeof cfg,
+): Promise<{ code: number; out: string[]; err: string[] }> {
+  const failed = { code: 1, out: [], err: ['board send: not sent; this profile answers an address it was given, once'] }
+  if (!isReply(to)) return failed
+  const { callBoard } = await import('./node-call.ts')
+  // An address this computer made answers a session of its own; any other one is the master's.
+  const argv = [peekReply(to, session) ?? to, message]
+  const answer = await callBoard(config.port)({ cmd: 'send', argv, session, lane: null, files: [], closed: true })
+  return answer?.state === 'answered' && answer.code === 0 ? { code: 0, out: ['ok · reply queued'], err: [] } : failed
+}
+
 /** Shared implementation of `board send` (#619, #1035, #1126) and MCP `SendMessage` (#628). */
-async function runSend(
+async function sendOnce(
   to: string,
   message: string,
   {
@@ -982,6 +1209,19 @@ async function runSend(
   const s = await resolveSession()
   const { nodeConfig } = await import('../core/nodes.ts')
   const node = nodeConfig(config.node)
+  // A closed profile (#1642) answers an address it was given, once, or writes to its own profile.
+  let answers: string | null = null
+  if (closed) {
+    // On a node the master holds the addresses and the sessions: it is asked only when it says it
+    // holds this profile to its own.
+    if (node && isReply(to.trim())) return replyFromNode(to.trim(), message, closed.self, config)
+    if (node && !readMasterFlags()?.closedRule)
+      return { code: 1, out: [], err: ["board send: the main board's version cannot hold this profile to its own yet"] }
+    if (!node) answers = peekReply(to.trim(), closed.self)
+  } else if (!node && isReply(to.trim())) {
+    // A session whose profile the board could not tell got an address too (closedRecipient): it works.
+    answers = peekReply(to.trim(), s.key)
+  }
   if (node) {
     const { callBoard } = await import('./node-call.ts')
     let argv: string[] = urgent ? ['--now', '--', to, message] : [to, message]
@@ -1026,6 +1266,7 @@ async function runSend(
       session: s.key,
       lane: null,
       files: absFiles,
+      ...(closed && { closed: true }),
     })
     if (!answer) return { code: 1, out: [], err: ['the board does not run on this computer: nothing was sent'] }
     // Not reachable, or no answer in time: the master may have queued it all the same.
@@ -1043,10 +1284,14 @@ async function runSend(
   if (!body) return { code: 1, out: [], err: ['the board does not run: nothing was sent (open it first)'] }
   const A = await import('../core/agent-send.ts')
   const own = A.ownDeviceOf(body)
-  const targets = A.targetsOf(body.items, own)
+  let targets = A.targetsOf(body.items, own)
   const from = { key: s.key, name: targets.find(t => t.key === s.key)?.name ?? s.name ?? '', device: null }
+  if (closed) {
+    const seen = new Set((await closedItems(closed)).map(i => i.key))
+    targets = targets.filter(t => (answers ? t.key === answers : seen.has(t.key)))
+  } else if (answers) targets = targets.filter(t => t.key === answers)
   const now = Date.now()
-  const make = (msg: string) => A.planSend({ targets, to, message: msg, from, own, now })
+  const make = (msg: string) => A.planSend({ targets, to: answers ?? to, message: msg, from, own, now })
   let plan = make(message)
   if ('error' in plan) return { code: 1, out: [], err: [plan.error] }
   if (files.length) {
@@ -1079,12 +1324,16 @@ async function runSend(
     plan = make(A.appendSendFiles(message, delivered, slot || undefined))
     if ('error' in plan) return { code: 1, out: [], err: [plan.error] }
   }
-  if (urgent) {
+  const target = plan.target.key
+  // The one answering an address hears nothing of who it was; one writing to a closed session, that it is.
+  const sent = answers ? () => 'ok · reply queued' : (line: string) => line + closedWarning(body, target, s.key)
+  if (urgent && !answers) {
     const [{ deliverUrgent }, { promptOf }] = await Promise.all([
       import('../adapters/send-urgent.ts'),
       import('../core/schedule-rules.ts'),
     ])
-    const prompt = promptOf({ ...plan.entry, id: '' }, now)
+    const to = plan.target
+    const prompt = promptOf(veiledEntry({ ...plan.entry, id: '' }, toItem(body, to.key)), now)
     const port = typeof config.port === 'number' ? config.port : 12422
     const r = await deliverUrgent({
       target: plan.target,
@@ -1093,19 +1342,34 @@ async function runSend(
       offline: A.offlineDevices(body),
       fetchFn: localFetch(config),
     })
-    if (r.ok) return { code: 0, out: [A.typedNowLine(plan.target, own)], err: [] }
+    if (r.ok) return { code: 0, out: [sent(A.typedNowLine(plan.target, own))], err: [] }
     if (!r.queue) return { code: 1, out: [], err: [r.error] }
     addEntry(plan.entry)
     const note = (await schedulerRuns(config, async () => body))
       ? ''
       : ' · note: no board with the scheduler is running now; this goes out once one runs (late, with a note)'
-    return { code: 0, out: [`${A.queuedFallbackLine(plan.target, own, r.why)}${note}`], err: [] }
+    return { code: 0, out: [`${sent(A.queuedFallbackLine(plan.target, own, r.why))}${note}`], err: [] }
   }
   addEntry(plan.entry)
   const note = (await schedulerRuns(config, async () => body))
     ? ''
     : ' · note: no board with the scheduler is running now; this goes out once one runs (late, with a note)'
-  return { code: 0, out: [`${plan.line}${note}`], err: [] }
+  return { code: 0, out: [`${sent(plan.line)}${note}`], err: [] }
+}
+
+/** The board payload's item by its key, for what is known of a recipient. */
+const toItem = (body: Record<string, unknown>, key: string): Item | undefined =>
+  (Array.isArray(body.items) ? (body.items as Item[]) : []).find(i => i.key === key)
+
+/**
+ * Said to a sender whose recipient runs in a closed profile (#1642) and who does not itself: the text
+ * goes as written, so it is the sender's to keep other names out of it.
+ */
+function closedWarning(body: Record<string, unknown>, to: string, from: string): string {
+  const shut = closedKeys(body.items)
+  return shut.has(to) && !shut.has(from)
+    ? ' · note: the recipient\'s profile is closed: it reads your text as written, from "the board"; name no other lane, client or session in it'
+    : ''
 }
 
 /**
@@ -1154,7 +1418,16 @@ async function runAgents({
     const s = target ? await resolveSession() : await ownSession()
     selfKey = s?.key ?? ''
   } catch {}
-  let fallbackErr: string[] = []
+  if (closed) {
+    const A = await import('../core/agent-send.ts')
+    const targets = A.targetsOf(await closedItems(closed), '')
+    if (json)
+      return { code: 0, out: [JSON.stringify(A.agentViewsOf(targets, { selfKey, offline: new Set() }))], err: [] }
+    const lines = A.formatAgentLines(targets, { selfKey, offline: new Set(), own: '', now: Date.now() })
+    return { code: 0, out: lines.length ? lines : ['no sessions on the board'], err: [] }
+  }
+  // On a node whose master gave no list: what was said instead, '' when it did not answer.
+  let refused: string | null = null
   if (nodeConfig(config.node)) {
     const { callBoard, callBoardAsOwner } = await import('./node-call.ts')
     const argv = json ? ['--json'] : []
@@ -1162,9 +1435,7 @@ async function runAgents({
       ? await callBoard(config.port)({ cmd: 'agents', argv, session: selfKey, lane: null, files: [] })
       : await callBoardAsOwner(config.port)({ cmd: 'agents', argv })
     if (answer?.state === 'answered' && answer.code === 0) return { code: 0, out: answer.out, err: answer.err }
-    const reason =
-      answer?.state === 'answered' && answer.err.length ? answer.err.join('; ') : "the board's computer did not answer"
-    fallbackErr = [`note: ${reason}: showing this computer's sessions only`]
+    refused = answer?.state === 'answered' ? answer.err.join('; ') : ''
   }
   const body = config.web === false ? null : fresh ? await fetchBoard(config.port) : await boardAnswer()
   const items = body ? body.items : await collect(fresh ? defaultDeps(config) : deps)
@@ -1172,9 +1443,39 @@ async function runAgents({
   const own = body ? A.ownDeviceOf(body) : ''
   const targets = A.targetsOf(items, own)
   const offline = body ? A.offlineDevices(body) : new Set<string>()
-  if (json) return { code: 0, out: [JSON.stringify(A.agentViewsOf(targets, { selfKey, offline }))], err: fallbackErr }
-  const lines = A.formatAgentLines(targets, { selfKey, offline, own, now: Date.now() })
-  return { code: 0, out: lines.length ? lines : ['no sessions on the board'], err: fallbackErr }
+  const away = refused === ''
+  const err: string[] = []
+  if (refused !== null) {
+    // This board's own list (#1578): the other machines' sessions in it are the ones its master last gave.
+    const { name, heardAt, ownNodes } = A.mainComputerOf(body)
+    const why = refused || `${name || "the board's computer"} did not answer`
+    const what = heardAt
+      ? `the other machines' sessions are as of ${stamp(heardAt, zone)}${away ? ', messages to them have to wait' : ''}`
+      : ownNodes
+        ? 'this list has this computer and its own nodes only'
+        : "the other machines' sessions are not in this list"
+    err.push(`note: ${why}: ${what}`)
+  }
+  if (json) {
+    const shut = closedKeys(items)
+    const views = A.agentViewsOf(targets, { selfKey, offline }).map(v => (shut.has(v.key) ? { ...v, closed: true } : v))
+    return { code: 0, out: [JSON.stringify(views)], err }
+  }
+  const lines = A.formatAgentLines(targets, {
+    selfKey,
+    offline,
+    own,
+    now: Date.now(),
+    unkept: away,
+    closed: closedKeys(items),
+  })
+  return { code: 0, out: lines.length ? lines : ['no sessions on the board'], err }
+}
+
+/** The keys of the sessions in a closed profile (#1642), as the board's items say it. */
+function closedKeys(items: unknown): Set<string> {
+  const list = Array.isArray(items) ? (items as Item[]) : []
+  return new Set(list.filter(i => i.closed).map(i => i.key))
 }
 
 /** `board agents [--json]` (#628): every reachable session on the board, with its ref and agent kind. */
@@ -1203,7 +1504,11 @@ async function tailCmd(): Promise<void> {
   let key = ''
   let device: string | undefined
   const node = nodeConfig(cfg.node)
-  if (!node) {
+  if (closed) {
+    const item = await closedFind(closed, parsed.to)
+    if (!item) throw new Error(`no session "${parsed.to}" on the board`)
+    key = item.key
+  } else if (!node) {
     const own = A.ownDeviceOf(body) || masterNodes()?.id || ''
     const hit = resolveLocal(body.items, own)
     if (!hit) throw new Error(`no session "${parsed.to}" on the board`)
@@ -1239,6 +1544,8 @@ async function tailCmd(): Promise<void> {
     const dev = typeof r.body.device === 'string' && r.body.device ? r.body.device : (device ?? '')
     throw new Error(nodeErrorLine(err, dev))
   }
+  // Another lane's name is not a closed session's to read (#1642).
+  if (closed && isRecord(r.body.item) && r.body.item.category !== closed.lane) r.body.item.category = ''
   console.log(formatTail(r.body, { turns: parsed.turns, ...(device && { device }) }))
 }
 
@@ -1271,7 +1578,9 @@ function restartState(e: ScheduleEntry): string {
 /** The wake the board talks to, as its lines name it: the board's own (#119), else the separate herdr-wake plugin, as before. */
 const wakeName = (): string => (currentWakeMode(cfg).kind === 'new' ? 'wake' : 'herdr-wake')
 
-function entryLine(e: ScheduleEntry, now: number, withSession: boolean, parked = false): string {
+function entryLine(stored: ScheduleEntry, now: number, withSession: boolean, parked = false): string {
+  // A closed session (#1642) reads its own entries without the names of others.
+  const e = closed ? veiledEntry(stored, { key: closed.self, profile: closed.profile }) : stored
   const parts =
     e.kind === 'restart' || e.kind === 'sleep'
       ? [e.id, `${e.kind}, asked ${stamp(e.created ?? e.next, zone)}`, restartState(e)]
@@ -1297,8 +1606,14 @@ function parkedLines(held: ScheduleEntry[], now: number, withSession: boolean): 
 
 function line(key: string, cwd: string): string {
   const card = readCard(key) ?? {}
-  const cat = card.category || categoryFor(cfg, cwd)
-  const parts = [cat ? `${cat}${card.category ? '' : ' (guessed)'}` : 'category: not set']
+  // Sub-lanes (#1251): the card's own with its lane, else the folder's with the folder's lane.
+  const subsOn = subLanesOn(gate)
+  const guess = subsOn ? laneFor(gate, cwd) : { lane: categoryFor(cfg, cwd) }
+  const cat = card.category || guess.lane
+  const sub = !subsOn ? undefined : card.category ? subId(card.subLane) : guess.sub
+  const parts = [cat ? `${laneLabel(cat, sub)}${card.category ? '' : ' (guessed)'}` : 'category: not set']
+  // Another session's lane that is not the closed caller's own is not said to it (#1642).
+  if (hiddenLane(key, cat)) parts.length = 0
   if (card.doing) parts.push(`doing: ${card.doing}`)
   if (card.wait) parts.push(`waiting: ${card.wait}`)
   if (card.ask) parts.push(`asks the user: ${card.ask}`)
@@ -1306,6 +1621,10 @@ function line(key: string, cwd: string): string {
   if (card.favorite) parts.push('favorite')
   return parts.join(' · ')
 }
+
+/** A lane a closed caller (#1642) is not told: that of a session not its own, in another lane. */
+const hiddenLane = (key: string, cat: string | null | undefined): boolean =>
+  !!closed && key !== closed.self && !!cat && cat !== closed.lane
 
 /**
  * `board todo add [--mine] [--ref <r>] [--why <w>] "<text>" | done <key> [--why <w>] | list` (#202,
@@ -1674,11 +1993,19 @@ async function main(): Promise<void> {
     return console.log(usageOf(cmd))
   }
 
+  closed = await closedView({ cfg, cwd: process.cwd(), paneOf })
+  if (closed) {
+    // Who calls is the board's to tell: another's id or pane in the env opens nothing.
+    if (closed.stranger || closed.foreignPane)
+      throw new Error(`board ${cmd}: not available to sessions of this profile`)
+    adoptSelf(closed)
+    if (await closedCommand(closed)) return
+  }
+
   if (cmd === 'cats') {
     if (await tryNodeRead('cats', "note: the board's computer is not reachable; showing this node's categories only"))
       return
-    const known = cfg.categories.map(c => `${c.id} (${categoryInfo(cfg, c.id).title})`).join(', ')
-    return console.log(`${known}. A new id makes a new lane. Config: ${configFile()}`)
+    return console.log(`${laneList(cfg, subLanesOn(gate))}. A new id makes a new lane. Config: ${configFile()}`)
   }
 
   if (cmd === 'list') {
@@ -1695,7 +2022,10 @@ async function main(): Promise<void> {
   // (services/server-update.ts); everywhere else the board's update of itself from git (#617), a
   // node's from its master.
   if (cmd === 'update') {
-    if (!onServer(cfg)) return isNodeOnly(cfg) ? updateFromMaster() : selfUpdateNow()
+    if (!onServer(cfg)) {
+      const force = words.includes('--force')
+      return isNodeOnly(cfg) ? updateFromMaster(force) : selfUpdateNow(force)
+    }
     const { update } = await import('../services/server-update.ts')
     process.exitCode = await update(rest)
     return
@@ -1794,9 +2124,19 @@ async function main(): Promise<void> {
 
   if (cmd === 'doctor') {
     const { gatherFacts } = await import('../adapters/setup-facts.ts')
-    const { checkSetup, report } = await import('../core/setup.ts')
+    const { agentSkillChecks, checkSetup, report } = await import('../core/setup.ts')
     const facts = await gatherFacts(cfg)
     const checks = checkSetup(facts, t)
+    // Which board skills each installed agent has (#711): asked here only, like the panes.
+    const { agentSkills } = await import('../adapters/skill-facts.ts')
+    const { dedicatedCodexHome } = await import('../adapters/codex-home.ts')
+    const { threadsOnHere } = await import('../adapters/master-flags-store.ts')
+    checks.push(
+      ...agentSkillChecks(
+        agentSkills({ profiles: facts.profiles ?? [], threads: threadsOnHere(cfg), codexHome: dedicatedCodexHome() }),
+        t,
+      ),
+    )
     // What herdr's panes hold (#243): asked here only, not in the web board's setup note.
     const { paneFacts } = await import('../adapters/pane-facts.ts')
     const { paneChecks, wakeKeepsSleepers } = await import('../core/pane-report.ts')
@@ -1890,7 +2230,7 @@ async function main(): Promise<void> {
         )
       if (e)
         return console.log(
-          `ok · removed ${e.id} (${e.cron ? `every "${e.cron}"` : stamp(e.next)}${e.name ? `, ${e.name}` : ''}${held ? ', parked in the archive' : ''}): ${clip(e.text)}`,
+          `ok · removed ${e.id} (${e.cron ? `every "${e.cron}"` : stamp(e.next)}${e.name ? `, ${e.name}` : ''}${held ? ', parked in the archive' : ''}): ${clip(closed ? veiledEntry(e, { key: closed.self, ...(closed.profile && { profile: closed.profile }) }).text : e.text)}`,
         )
     }
     if (at && at.device !== selfId) {
@@ -1956,6 +2296,7 @@ async function main(): Promise<void> {
   if (cmd === 'db') return dbCmd()
   if (cmd === 'archive') return archive()
   if (cmd === 'sleep') return sleep()
+  if (!intoClosed) warnIntoClosed()
   if (cmd === 'move') return move()
   if (cmd === 'fork') return fork()
   if (cmd === 'handoff') return handoff()
@@ -2008,7 +2349,7 @@ async function main(): Promise<void> {
 
   // On a node, `remind`/`every` aimed at a non-local session goes to the master over the uplink;
   // reminders for this session or another session on the same node stay local.
-  if ((cmd === 'remind' || cmd === 'every') && target !== undefined && nodeConfig(cfg.node)) {
+  if ((cmd === 'remind' || cmd === 'every') && target !== undefined && nodeConfig(cfg.node) && !closed) {
     const own = await ownSession()
     const tl = target.toLowerCase()
     const localItems = await collect(deps).catch((): Item[] => [])
@@ -2037,38 +2378,16 @@ async function main(): Promise<void> {
     }
   }
 
-  if (cmd === 'unschedule' && words[0]?.toLowerCase() === 'all' && target !== undefined) {
+  if (cmd === 'unschedule' && words[0]?.toLowerCase() === 'all' && target !== undefined && !closed) {
     const node = nodeConfig(cfg.node)
-    if (node) {
-      const trimmed = target.trim()
-      const at = parseNodeKey(trimmed)
-      if (at && at.device !== node.id) {
-        if (UUID.test(at.key) || at.key.startsWith('pane-')) {
-          return cancelAllRemoteSchedule(trimmed, at.device)
-        }
-        const look = await foreignBoardLookup(node.id)
-        const m = look.match(trimmed)
-        if (m && 'error' in m) throw new Error(m.error)
-        if (m) return cancelAllRemoteSchedule(m.key, parseNodeKey(m.key)?.device ?? at.device)
-        throw new Error(`no session "${target}" on the board`)
-      }
-      const [{ parseTo }, localItems] = await Promise.all([import('../core/agent-send.ts'), collect(deps)])
-      const localMatches = matchLocalItems(localItems, trimmed, node.id, parseTo)
-      const archivedMatch = localMatches.length
-        ? undefined
-        : listArchive().find(x =>
-            [x.name, x.autoName, x.pane, x.session, x.key].some(
-              v => v && v.toLowerCase() === (at ? at.key : trimmed).toLowerCase(),
-            ),
-          )
-      if (!localMatches.length && !archivedMatch) {
-        const look = await foreignBoardLookup(node.id)
-        const m = look.match(trimmed)
-        if (m && 'error' in m) throw new Error(m.error)
-        if (m) return cancelAllRemoteSchedule(m.key, parseNodeKey(m.key)?.device ?? '')
-        throw new Error(`no session "${target}" on the board or in its archive`)
-      }
-    }
+    const other = node ? await otherMachineSession(target, node.id) : null
+    if (other) return cancelAllRemoteSchedule(other.key, other.device)
+  }
+  // On a node (#1574): another machine's session, whose entries this computer's files do not have.
+  if (cmd === 'schedule' && target !== undefined && !flagWords.includes('--move') && !closed) {
+    const node = nodeConfig(cfg.node)
+    const other = node ? await scheduledElsewhere(target, node.id) : null
+    if (other) return foreignSchedule(target, other.key)
   }
 
   // schedule --move <id>: a parked entry to this session (or --session's, which must be on the board).
@@ -2080,7 +2399,7 @@ async function main(): Promise<void> {
   // A watch that doing, done, clear or a new wait ended (#486), for the line.
   let ended = ''
   // Case files (#488): a session that holds a case whose state is behind its work hears so; read before done clears doingAt.
-  const nudge = (cmd === 'wait' || cmd === 'done') && !target ? await caseNudge(s.key) : ''
+  const nudge = (cmd === 'wait' || cmd === 'done') && !target && !closed ? await caseNudge(s.key) : ''
   // Decisions (#487): only while config.json turns them on; `tail` is what `board ask` adds to the card's line.
   const decisionsOn = decisionsConfig(gate.decisions)
   let tail = ''
@@ -2089,27 +2408,51 @@ async function main(): Promise<void> {
       if (s.device) return console.log(`ok · ${remoteLine(s.remoteItem ?? {}, s.cwd)} (on node ${s.device})`)
       break
     case 'cat': {
-      const id = (words[0] ?? '').toLowerCase().replace(/[^a-z0-9_-]/g, '')
+      // Sub-lanes (#1251): while on, "lane/sub" picks a sub-lane of the lane and a bare lane is the
+      // lane itself; off, the word is cleaned as it always was (a/b is ab).
+      const subsOn = subLanesOn(gate)
+      const typed = subsOn ? splitLane(words[0] ?? '') : { lane: words[0] ?? '' }
+      const id = typed.lane.toLowerCase().replace(/[^a-z0-9_-]/g, '')
       if (!id) throw new Error(`usage: board cat <id> ["<Title>"]; known: ${cfg.categories.map(c => c.id).join(', ')}`)
+      const sub = typed.sub?.toLowerCase().replace(/[^a-z0-9_-]/g, '')
+      if (sub !== undefined && !SUB_ID.test(sub))
+        throw new Error('usage: board cat <lane>/<sub> ["<Title>"]; a sub-lane id is letters, digits, - and _')
       // A new id with a title becomes a real category (config.json), not just a lane named by its id.
       const title = words.slice(1).join(' ').trim()
       const known = cfg.categories.some(c => c.id === id)
       if (isOwnerServiceKey(s.key) && !known && id !== 'other')
         throw new Error('Owner services can select an existing lane only')
+      const subKnown = !!sub && subLanesIn(categoryInfo(cfg, id)).some(x => x.id === sub)
+      if (isOwnerServiceKey(s.key) && sub && !subKnown)
+        throw new Error('Owner services can select an existing sub-lane only')
+      // With a sub-lane the title is the sub-lane's: its lane must be in config.json already.
+      if (title && sub && !known)
+        throw new Error(
+          `no lane "${id}" in config.json to make a sub-lane in: board cat ${id} "<Title>" makes it first`,
+        )
       if (title && !known) {
         const r = editCategories({ op: 'create', id, title })
         if (!r.ok) throw new Error(r.error)
         // As editCategories saved it: no color given is blue, no folders.
         cfg.categories.push({ id, title, color: 'blue', paths: [] })
       }
+      if (title && sub && !subKnown) {
+        const r = editCategories({ op: 'sub-create', id, sub, title })
+        if (!r.ok) throw new Error(r.error)
+        // As editCategories saved it, for the line below.
+        const lane = cfg.categories.find(c => c.id === id)
+        if (lane) lane.subLanes = [...subLanesIn(lane), { id: sub, title }]
+      }
+      // A bare lane clears a sub-lane the card had (#1251); off, the card's sub-lane is not touched.
+      const subPatch = subsOn ? { subLane: sub ?? '' } : {}
       if (s.device) {
-        await postRemoteSession(s.key, 'card', { category: id }, s.device, s.name ?? s.key)
+        await postRemoteSession(s.key, 'card', { category: id, ...subPatch }, s.device, s.name ?? s.key)
         const extraCat = !cfg.categories.some(c => c.id === id) ? ` (new lane "${categoryInfo(cfg, id).title}")` : ''
         return console.log(
-          `ok · ${remoteLine({ ...s.remoteItem, category: id }, s.cwd)} (on node ${s.device})${extraCat}`,
+          `ok · ${remoteLine({ ...s.remoteItem, category: id, ...(subsOn && { subLane: sub }) }, s.cwd)} (on node ${s.device})${extraCat}${newSubLane(id, sub)}`,
         )
       }
-      writeCard(s.key, { category: id })
+      writeCard(s.key, { category: id, ...subPatch })
       break
     }
     case 'doing':
@@ -2170,6 +2513,13 @@ async function main(): Promise<void> {
       break
     }
     case 'ask':
+      // Nor does a closed profile's session (#1642) ask for one.
+      if (closed && flagWords.includes(SERVICE_CONFIRM))
+        throw new Error('a session of a closed profile cannot ask for a confirmation')
+      if (flagWords.includes(SERVICE_CONFIRM) && (await import('../services/service-answers.ts')).piUnheard(s.key))
+        throw new Error(PI_NO_CONFIRM)
+      // A confirmation nothing could carry is refused, not asked as if it were marked (#1402).
+      if (flagWords.includes(SERVICE_CONFIRM) && (!decisionsOn || !flagWords.includes('--option'))) checkConfirm(null)
       if (s.device) {
         if (decisionsOn && DECISION_FLAGS.some(f => flagWords.includes(f)))
           throw new Error(
@@ -2319,10 +2669,22 @@ async function main(): Promise<void> {
     default:
       throw new Error(`unknown command "${cmd}". ${usageText()}`)
   }
-  const cat = readCard(s.key)?.category
-  const extra = cat && !cfg.categories.some(c => c.id === cat) ? ` (new lane "${categoryInfo(cfg, cat).title}")` : ''
+  const card = readCard(s.key)
+  const cat = card?.category
+  const extra =
+    cat && !hiddenLane(s.key, cat) && !cfg.categories.some(c => c.id === cat)
+      ? ` (new lane "${categoryInfo(cfg, cat).title}")`
+      : ''
+  // A sub-lane no lane lists, as an agent made it (#1251): only while sub-lanes are on.
+  const extraSub = cat && !hiddenLane(s.key, cat) && subLanesOn(gate) ? newSubLane(cat, subId(card?.subLane)) : ''
   // The watch's words first, then the case files' nudge (#488).
-  console.log(`ok · ${line(s.key, s.cwd)}${extra}${ended}${nudge}${tail}`)
+  console.log(`ok · ${line(s.key, s.cwd)}${extra}${extraSub}${ended}${nudge}${tail}`)
+}
+
+/** " (new sub-lane "lane/sub")" for a sub-lane its lane does not list (#1251), else ''. */
+function newSubLane(lane: string, sub: string | undefined): string {
+  if (!sub || subLanesIn(categoryInfo(cfg, lane)).some(x => x.id === sub)) return ''
+  return ` (new sub-lane "${laneLabel(lane, sub)}")`
 }
 
 /**
@@ -2485,7 +2847,9 @@ async function restart(s: Session): Promise<void> {
     set,
   )
   if (!guard.ok) throw new Error(`${guard.error}; nothing was scheduled`)
-  const { entry, again } = askRestart({ ...(await entryFor(s)), text, by: 'agent' })
+  // Run in a session, itself or another: not the user's, so it waits out a usage limit.
+  const asker = await ownSession()
+  const { entry, again } = askRestart({ ...(await entryFor(s)), text, by: 'agent', ...(asker && { keepLimit: true }) })
   const own = !entry.from
   const prompt = clip(promptOf(entry, Date.now()), 160)
   const head = again
@@ -2619,6 +2983,52 @@ async function handoff(): Promise<void> {
   )
 }
 
+/**
+ * Refuses a `board resume` that could only end at once, before anything starts (#1496). Run by an
+ * agent from its own shell tool there is no terminal, and the agent it starts ends right away; but
+ * its start hooks have run by then with the caller's HERDR_PANE_ID, and herdr gives it that pane. So
+ * does one in a pane where another session still runs. `instead`: what does work.
+ */
+async function resumableHere(session: string, instead: string): Promise<void> {
+  if (!tty.isatty(0) || !tty.isatty(1))
+    throw new Error(`board resume needs a terminal to run the session in, nothing was started. Use ${instead}`)
+  const other = await otherInPane(session)
+  if (other)
+    throw new Error(
+      `${other} still runs in this pane (${process.env.HERDR_PANE_ID}), nothing was started. Use ${instead}`,
+    )
+}
+
+const spawnInstead = (session: string, agent = ''): string =>
+  `spawn-agent ${agent}--resume ${session} --name "<name>" --cwd "<folder>"`
+/** pi and Codex: spawn-agent starts new sessions only. */
+const WAKE_INSTEAD = 'Wake on its card, or board send, which wakes it'
+
+/**
+ * The name of another session that still runs in this pane, null for none, outside herdr, or when
+ * herdr does not answer: a restored pane, or one whose agent has ended, resumes as before.
+ */
+async function otherInPane(session: string): Promise<string | null> {
+  const pane = process.env.HERDR_PANE_ID
+  if (!pane) return null
+  try {
+    const there = await agentGet(pane, 2000)
+    if (!there?.session || there.session.toLowerCase() === session.toLowerCase()) return null
+    // Claude's own registry says whether it runs: herdr can name one that has just ended.
+    if (there.kind === 'claude') {
+      const live = liveSessions().get(there.session)?.session
+      return live ? live.name || there.session.slice(0, 8) : null
+    }
+    // The others keep none: one runs while the pane has something else in front than this command.
+    const run = await paneProcesses(pane, 2000)
+    const mine = [process.pid, process.ppid]
+    const front = run?.foreground.filter(p => p.pid !== run.shell) ?? []
+    return front.length && !front.some(p => mine.includes(p.pid)) ? `a session of ${there.kind}` : null
+  } catch {
+    return null
+  }
+}
+
 async function runResume(
   file: string,
   argv: string[],
@@ -2639,14 +3049,17 @@ async function runResume(
  * takes this process's place on Linux and macOS (adapters/process.ts execHere, #1207), so no bun
  * stays resident under the session; on Windows it runs in the foreground as this process's child.
  * Either way the exit code is Claude's.
- * herdr types it into a restored pane, so it asks herdr nothing. Claude runs in the session's
- * project folder (resumeFolder), so a wake into a pane in another folder types no `cd`.
+ * herdr types it into a restored pane; the one thing it asks herdr is who runs in this pane now
+ * (resumableHere). Claude runs in the session's project folder (resumeFolder), so a wake into a pane
+ * in another folder types no `cd`.
  */
 async function resume(): Promise<void> {
   const o = parseResume(rest)
+  await resumableHere(o.session, spawnInstead(o.session))
   const input = {
     ...o,
-    card: readCard(o.session),
+    // The first start of a session board switch wrote (#1178): its card comes once it runs.
+    card: readCard(o.session) ?? (await import('../adapters/switch-records.ts')).wantOfMove(o.session),
     // The list the wake process reads too (services/deps.ts profiles): the listed and found
     // folders, and the one this env points to.
     profiles: deps.profiles().list,
@@ -2655,9 +3068,19 @@ async function resume(): Promise<void> {
     env: process.env,
     home: homedir(),
   }
-  const plan = resumePlan(input)
+  const dir = resumeProfileOf(input).dir ?? resolveProfileDir(process.env.CLAUDE_CONFIG_DIR, input.home)
+  const home = createClaudeHome(dir)
+  // As on the card, the status line knows about a model change even before the next reply.
+  const context = o.model ? null : readJson(join(contextDir(), `${o.session}.json`), isRecord)
+  let runningModel = typeof context?.model === 'string' && context.model ? context.model : null
+  let transcript: string | null = null
+  try {
+    transcript = home.transcriptPath(o.session, process.cwd())
+    if (!o.model && !runningModel) runningModel = home.transcriptInfo(transcript)?.model ?? null
+  } catch {} // No readable transcript: Claude can still resume in this folder.
+  const profileModel = runningModel ? readJson(join(dir, 'settings.json'), isRecord)?.model : undefined
+  const plan = resumePlan({ ...input, runningModel, profileModel })
   const [file = 'claude', ...argv] = plan.argv
-  const dir = plan.dir ?? resolveProfileDir(process.env.CLAUDE_CONFIG_DIR, homedir())
   let env = await withSecrets(plan.env, dir, o.session)
   // The profile's env file (#507), on a node or the master alike (#824); no file, env as it was.
   const { readNodeEnv } = await import('../adapters/node-env.ts')
@@ -2665,7 +3088,7 @@ async function resume(): Promise<void> {
     env,
     readNodeEnv(resumeProfileId(input), msg => console.error(`board resume: ${msg}`)),
   )
-  const ran = await runResume(file, argv, env, await resumeFolder(o.session, dir))
+  const ran = await runResume(file, argv, env, await resumeFolder(o.session, dir, transcript))
   if (ran.error) throw new Error(`${file} did not start: ${messageOf(ran.error)}`)
   process.exit(ran.code)
 }
@@ -2841,10 +3264,11 @@ async function sessionNames(): Promise<Map<string, string>> {
  * keeps it (its pi file, read only): pi with the command line it had, without what would start
  * another conversation (core/wake/pi.ts piResumeArgv), on its session file, with the Claude account
  * folder it slept with, in its folder. One wake does not know is found by its id among pi's
- * session files and resumed with `pi --session <file>`. Asks herdr nothing; exits with pi's code.
+ * session files and resumed with `pi --session <file>`. Exits with pi's code.
  */
 async function resumePi(): Promise<void> {
   const id = parsePiResume(rest).toLowerCase()
+  await resumableHere(id, WAKE_INSTEAD)
   const sleeper = Object.values(peekPiSleepers()).find(s => piSessionId(s.session).toLowerCase() === id)
   const file = sleeper?.session ?? findPiSession(id)
   if (!file) throw new Error(`no pi session ${id}: wake does not know it, and no pi session folder has its file`)
@@ -2864,10 +3288,11 @@ async function resumePi(): Promise<void> {
  * default `agy`), on the model named if one is (#1117), with `--conversation <id>` in the session's
  * folder: the sleeper's, else conversation_summaries.db's, else the one the conversation itself names
  * (a conversation `board switch` has just written has no summaries row until agy opens it, #1117).
- * Asks herdr nothing; exits with `agy`'s code.
+ * Exits with `agy`'s code.
  */
 async function resumeAgy(): Promise<void> {
   const { session: id, model } = parseAgyResumeArgs(rest)
+  await resumableHere(id, spawnInstead(id, '--agent agy '))
   const lower = id.toLowerCase()
   const sleeper = Object.values(peekAgySleepers()).find(s => s.session.toLowerCase() === lower)
   const session = sleeper?.session ?? id
@@ -2903,6 +3328,7 @@ async function resumeCodex(): Promise<void> {
   const args = rest.filter(word => word !== '--codex')
   const id = args[0]
   if (args.length !== 1 || !id || !isCodexSession(id)) throw new Error('usage: board resume --codex <conversation id>')
+  await resumableHere(id, WAKE_INSTEAD)
   const transcript = deps.codex.transcriptPath(id)
   if (!transcript) throw new Error(`no Codex conversation ${id}`)
   const sleeper = Object.values(peekAgySleepers(wakeCodexFile())).find(
@@ -2912,8 +3338,16 @@ async function resumeCodex(): Promise<void> {
   const cwd = rawCwd && statSync(rawCwd, { throwIfNoEntry: false })?.isDirectory() ? rawCwd : undefined
   const command = codexCommand(cfg.launch?.codex)
   const [program = CODEX_AGENT, ...options] = command
-  const argv = [...options, ...(await noDaemonArgs(command)), 'resume', id.toLowerCase()]
-  const ran = await runResume(program, argv, { ...process.env, CODEX_HOME: codexHomeOf(transcript) }, cwd)
+  const argv = [...options, ...(await codexStartArgs(command)), 'resume', id.toLowerCase()]
+  const home = codexHomeOf(transcript)
+  ;(await import('../adapters/codex-hooks.ts')).trustOwnCodexHooks(home, console.error)
+  // The node's env file, as at its start (#1593), the session's own home after it.
+  const { readCodexNodeEnv } = await import('../adapters/node-env.ts')
+  const env = withNodeEnv(
+    process.env,
+    readCodexNodeEnv(msg => console.error(`board resume: ${msg}`)),
+  )
+  const ran = await runResume(program, argv, { ...env, CODEX_HOME: home }, cwd)
   if (ran.error) throw new Error(`${program} did not start: ${messageOf(ran.error)}`)
   process.exit(ran.code)
 }
@@ -2938,21 +3372,19 @@ async function tgKey(): Promise<void> {
  * Where `board resume` runs Claude (core/resume.ts resumeDir, spec call 29): null, this folder,
  * when the session's transcript is under the profile's projects/ for it (a pane herdr restored);
  * else the folder the transcript recorded, found in the profile `dir`'s projects/, when it still
- * is one. Found nowhere, not to be read, or a profile folder that would be another one there:
- * null, as before.
+ * is one (of a session moved here from another computer, its folder here, #689). Found nowhere, not
+ * to be read, or a profile folder that would be another one there: null, as before.
  */
-async function resumeFolder(session: string, dir: string): Promise<string | null> {
+async function resumeFolder(session: string, dir: string, file: string | null): Promise<string | null> {
   try {
     const cwd = process.cwd()
     const here = join(dir, 'projects', projectFolderName(cwd), `${session}.jsonl`)
-    const transcriptHere = !!statSync(here, { throwIfNoEntry: false })?.isFile()
-    // Else the first projects/*/<id>.jsonl.
-    const file = transcriptHere ? null : createClaudeHome(dir).transcriptPath(session, cwd)
+    const transcriptHere = file === here
     if (nodeConfig(cfg.node)?.folders === 'strict') {
-      const known = await transcriptCwd(transcriptHere ? here : file)
+      const known = await transcriptCwd(file)
       return known && resolve(known, dir) === resolve(cwd, dir) ? known : null
     }
-    const recorded = file ? await cwdOf(file) : null
+    const recorded = file && !transcriptHere ? await transcriptCwd(file) : null
     const to = resumeDir({
       cwd,
       transcriptHere,
@@ -3043,6 +3475,79 @@ async function cancelRemoteSchedule(id: string, device: string, displayId: strin
   console.log(`ok · removed ${displayId}${meta ? ` (${meta})` : ''}${textVal ? `: ${textVal}` : ''}`)
 }
 
+/**
+ * On a node (#997, #1574): the session of another machine `word` names (its key, id, pane or name, as
+ * the master lists the sessions), null when it is one of this computer's, in its archive too. Throws when
+ * no machine has it or the master cannot be asked.
+ */
+async function otherMachineSession(word: string, self: string): Promise<{ key: string; device: string } | null> {
+  const trimmed = word.trim()
+  const at = parseNodeKey(trimmed)
+  if (at && at.device !== self) {
+    if (UUID.test(at.key) || at.key.startsWith('pane-')) return { key: trimmed, device: at.device }
+    const m = (await foreignBoardLookup(self)).match(trimmed)
+    if (m && 'error' in m) throw new Error(m.error)
+    if (m) return { key: m.key, device: parseNodeKey(m.key)?.device ?? at.device }
+    throw new Error(`no session "${word}" on the board`)
+  }
+  const [{ parseTo }, localItems] = await Promise.all([import('../core/agent-send.ts'), collect(deps)])
+  if (matchLocalItems(localItems, trimmed, self, parseTo).length) return null
+  const want = (at ? at.key : trimmed).toLowerCase()
+  if (listArchive().some(x => [x.name, x.autoName, x.pane, x.session, x.key].some(v => v && v.toLowerCase() === want)))
+    return null
+  const m = (await foreignBoardLookup(self)).match(trimmed)
+  if (m && 'error' in m) throw new Error(m.error)
+  if (m) return { key: m.key, device: parseNodeKey(m.key)?.device ?? '' }
+  throw new Error(`no session "${word}" on the board or in its archive`)
+}
+
+/**
+ * otherMachineSession for `board schedule` (#1574): a session id this computer's files have entries of,
+ * or that nothing can be said about now, stays this computer's, as before, with a note why.
+ */
+async function scheduledElsewhere(word: string, self: string): Promise<{ key: string } | null> {
+  const id = word.trim()
+  if (!UUID.test(id)) return otherMachineSession(word, self)
+  if (listEntries().some(e => e.key === id) || listWatches().some(w => w.key === id)) return null
+  return otherMachineSession(word, self).catch(err => {
+    console.error(`note: ${err instanceof Error ? err.message : String(err)}`)
+    return null
+  })
+}
+
+/**
+ * `board schedule --session` on a node for a session of another machine (#1574): its entries as the
+ * master gives them to this computer's page, by the ids `board unschedule` takes here. The owner's, as the
+ * page is: a session of this node reads its own entries only, as before (services/nodes/uplink.ts scheduleFrom).
+ */
+async function foreignSchedule(word: string, key: string): Promise<void> {
+  if (await ownSession().catch(() => null))
+    throw new Error(
+      `"${word}" is a session of another machine: its entries are the owner's to read, on the board's page or in a terminal outside a session`,
+    )
+  const { boardCall, relayLine } = await import('./node-remote-cli.ts')
+  const r = await boardCall(cfg.port, BOARD_SLICES_PATH, { ms: 10_000 })
+  if (!r) throw new Error(NO_BOARD)
+  const all = r.status === 200 && isRecord(r.body.slices) ? r.body.slices.schedules : null
+  if (!Array.isArray(all)) {
+    // A master before #1574 answers without them.
+    const why =
+      r.status === 200
+        ? 'it runs an older version'
+        : r.body.error === RELAY_ERRORS.offline
+          ? 'it is not reachable from here now'
+          : (relayLine(r) ?? `HTTP ${r.status}`)
+    throw new Error(`the board's computer has not given its schedule: ${why}`)
+  }
+  const list = (all as ScheduleEntry[]).filter(
+    e => isRecord(e) && e.key === key && typeof e.id === 'string' && typeof e.next === 'number',
+  )
+  if (!list.length) return console.log('nothing scheduled for this session')
+  const now = Date.now()
+  const { watchLine } = await import('./watch-cli.ts')
+  for (const e of list) console.log(isWatch(e) ? watchLine(e, now, false, !e.off) : entryLine(e, now, false))
+}
+
 async function cancelAllRemoteSchedule(key: string, device: string): Promise<void> {
   const { boardCall, relayLine } = await import('./node-remote-cli.ts')
   const r = await boardCall(cfg.port, '/api/schedule', {
@@ -3073,7 +3578,7 @@ async function archiveViaBoard(key: string, fallbackName: string, device: string
   const r = await boardCall(cfg.port, '/api/archive', {
     ask: localFetch(cfg),
     method: 'POST',
-    body: { op: 'archive', keys: [key], immediate: true },
+    body: { op: 'archive', keys: [key], immediate: true, ...((await ownSession()) && { by: 'agent' }) },
     ms: 60_000,
   })
   if (!r) throw new Error(NO_BOARD)
@@ -3154,7 +3659,7 @@ async function archive(): Promise<void> {
     )
   const en = translator('en')
   const lower = (s: string): string => `${s.charAt(0).toLowerCase()}${s.slice(1)}`
-  const r = await askArchive(deps, item, { by: 'agent', from, grace: 0, tr: en })
+  const r = await askArchive(deps, item, { by: 'agent', from, grace: 0, tr: en, explicit: true })
   if (!r.ok)
     throw new Error(`${item.name} stays on the board: ${lower(en(r.why, { name: item.name, why: r.detail ?? '' }))}`)
   // Closed here and now; a board's scheduler that gets to it first does the same.
@@ -3279,6 +3784,7 @@ const KEPT: Record<string, string> = {
   dialog: 'a dialog waits for an answer',
   draft: 'unsent text in its input box',
   tasks: 'background tasks run',
+  limit: 'waits for its usage limit',
   gone: 'another session is in its pane now',
 }
 
@@ -3407,7 +3913,12 @@ async function sleep(): Promise<void> {
         const r = await boardCall(cfg.port, '/api/sleep', {
           ask: localFetch(cfg),
           method: 'POST',
-          body: { targets: dedupedForeign, ...(whenFree && { whenFree: true }) },
+          body: {
+            targets: dedupedForeign,
+            explicit: true,
+            ...(whenFree && { whenFree: true }),
+            ...(from && { by: 'agent' }),
+          },
           ms: 60_000,
         })
         if (!r) throw new Error(NO_BOARD)
@@ -3457,12 +3968,12 @@ async function sleep(): Promise<void> {
             deps,
             localItems,
             others.map(e => e.resolved),
-            { whenFree, by: 'agent', ...(from && { from }) },
+            { whenFree, by: 'agent', explicit: true, ...(from && { from }) },
           )
         : []
       const localByResolved = new Map(localOutcomes.map(o => [o.target, o]))
       const selfOutcomes =
-        self && from ? await sleepMany(deps, localItems, [from.key], { whenFree: true, by: 'agent' }) : []
+        self && from ? await sleepMany(deps, localItems, [from.key], { whenFree: true, by: 'agent', self: true }) : []
       const results: SleepOutcome[] = [
         ...uniqueAsked.flatMap((t): SleepOutcome[] => {
           const hit = hits.get(t)
@@ -3522,7 +4033,12 @@ async function sleep(): Promise<void> {
         const r = await boardCall(cfg.port, '/api/sleep', {
           ask: localFetch(cfg),
           method: 'POST',
-          body: { targets: remoteKeys, ...(whenFree && { whenFree: true }) },
+          body: {
+            targets: remoteKeys,
+            explicit: true,
+            ...(whenFree && { whenFree: true }),
+            ...(from && { by: 'agent' }),
+          },
           ms: 60_000,
         })
         if (!r) throw new Error(NO_BOARD)
@@ -3556,11 +4072,12 @@ async function sleep(): Promise<void> {
             deps,
             items,
             others.map(e => e.resolved),
-            { whenFree, by: 'agent', ...(from && { from }) },
+            { whenFree, by: 'agent', explicit: true, ...(from && { from }) },
           )
         : []
       const localByResolved = new Map(localOutcomes.map(o => [o.target, o]))
-      const selfOutcomes = self && from ? await sleepMany(deps, items, [from.key], { whenFree: true, by: 'agent' }) : []
+      const selfOutcomes =
+        self && from ? await sleepMany(deps, items, [from.key], { whenFree: true, by: 'agent', self: true }) : []
       const results: SleepOutcome[] = [
         ...asked.flatMap((t): SleepOutcome[] => {
           const hit = matches.get(t)
@@ -3612,9 +4129,11 @@ async function sleep(): Promise<void> {
     })
   }
   const results = [
-    ...(others.length ? await sleepMany(deps, items, others, { whenFree, by: 'agent', ...(from && { from }) }) : []),
+    ...(others.length
+      ? await sleepMany(deps, items, others, { whenFree, by: 'agent', explicit: true, ...(from && { from }) })
+      : []),
     // Itself last, so the others go first; its entry is its own, set by no other session.
-    ...(self && from ? await sleepMany(deps, items, [from.key], { whenFree: true, by: 'agent' }) : []),
+    ...(self && from ? await sleepMany(deps, items, [from.key], { whenFree: true, by: 'agent', self: true }) : []),
   ]
   return printSleepResults(results, { whenFree, self, from })
 }
@@ -3702,7 +4221,9 @@ async function moveDevice(
       body: JSON.stringify({ targets, device, ...(dryRun && { dryRun: true }) }),
       // Each session's files cross the link and its start is waited for: minutes, not seconds.
       signal: AbortSignal.timeout(30 * 60_000),
-    })
+      // Bun's own limit, 5 minutes without a byte, would end it while the board still works (#1521).
+      timeout: false,
+    } as RequestInit)
   } catch {
     throw new Error(NO_BOARD)
   }
@@ -3864,6 +4385,23 @@ function matchLocalMoveTarget(
     if (byName.length > 1) return { kind: 'local', resolved: unwrapped }
   }
   return null
+}
+
+/**
+ * A conversation moved into a closed profile (#1642) goes there whole, and that account gets all
+ * that is already in it: from a terminal it takes `--into-closed`, as the page asks before.
+ */
+function warnIntoClosed(): void {
+  const flag = cmd === 'move' ? '--profile' : cmd === 'handoff' || cmd === 'switch' ? '--to' : null
+  if (!flag || !hasClosedProfile(readProfilesConfig())) return
+  const at = words.findIndex(w => w === flag || w.startsWith(`${flag}=`))
+  const word = at < 0 ? '' : words[at] === flag ? (words[at + 1] ?? '') : (words[at]?.slice(flag.length + 1) ?? '')
+  const id = (cmd === 'move' ? word : (/^claude:(.*)$/i.exec(word)?.[1] ?? '')).trim().toLowerCase()
+  const into = loadProfiles().find(p => p.closed === true && [p.id, p.title].some(v => v.toLowerCase() === id))
+  if (into)
+    throw new Error(
+      `board ${cmd}: "${into.title}" is a closed profile: the whole conversation goes there, with everything already in it. Add --into-closed to do it.`,
+    )
 }
 
 async function move(): Promise<void> {
@@ -4313,6 +4851,7 @@ async function nodeCmd(): Promise<void> {
   if (op === 'forget') {
     if (!id || words.length > 2) throw new Error(usage)
     if (!store.forget(id)) throw new Error(`no master ${id}: \`board node\` lists them`)
+    if (!store.list().length) await dropMasterThreads()
     return console.log(`ok · forgot master ${id}: its token no longer opens the door`)
   }
   if (op === 'leave') {
@@ -4326,6 +4865,7 @@ async function nodeCmd(): Promise<void> {
         masters.length ? 'several masters: name the one to leave (`board node` lists them)' : 'no master to leave',
       )
     if (!store.forget(which)) throw new Error(`no master ${which}: \`board node\` lists them`)
+    if (!store.list().length) await dropMasterThreads()
     console.log(`ok · left master ${which}: its token no longer opens the door and its streams end`)
     // What that master's bundles gave (#609): the secrets of #604, the GitHub login, the identity.
     const out = await takeOutMaster(which)
@@ -4358,6 +4898,26 @@ async function nodeCmd(): Promise<void> {
     console.log(
       `master ${m.id} "${m.name}" · paired ${stamp(m.pairedAt)} · ${m.seenAt ? `seen ${stamp(m.seenAt)}` : 'not seen yet'}`,
     )
+}
+
+/**
+ * This node's last master is gone (#711): its flags, and the threads skill they brought unless this
+ * board's own config.json has threads on. The running board finds no master at its next refresh and
+ * lets go of the flags it holds (server/app.ts flagsFollowMasters).
+ */
+async function dropMasterThreads(): Promise<void> {
+  const [{ dropMasterFlags }, { nodeThreadsSkill }, { agyConfigDir }, { threadsConfig }] = await Promise.all([
+    import('../adapters/master-flags-store.ts'),
+    import('../services/profiles.ts'),
+    import('../adapters/agy-hooks.ts'),
+    import('../core/work-threads.ts'),
+  ])
+  try {
+    dropMasterFlags()
+    if (!threadsConfig(cfg.threads)) nodeThreadsSkill(false, deps.profiles().list, agyConfigDir())
+  } catch (err) {
+    console.log(`could not take out the threads skill: ${messageOf(err)}`)
+  }
 }
 
 /**
@@ -4577,7 +5137,7 @@ async function masterCmd(): Promise<void> {
 async function nodesCmd(): Promise<void> {
   const [op = 'status', id = ''] = words
   const usage =
-    'usage: board nodes [token <id> | key <id> | sync <id> [<profile>] | sync-functions [--dry-run] | update <id> | secret <id> <sink> | revoke <id> [--keep-running] [--forget]]'
+    'usage: board nodes [token <id> | key <id> | sync <id> [<profile>] | sync-functions [--dry-run] | update <id> [--force] | secret <id> <sink> | revoke <id> [--keep-running] [--forget]]'
   const { nodesConfig } = await import('../core/nodes.ts')
   const nodes = nodesConfig(cfg.nodes, (await import('node:os')).hostname())
   // On a node (#786): the master's devices, read through the relay; update and sync asked of it.
@@ -4630,10 +5190,11 @@ async function nodesCmd(): Promise<void> {
     return nodesSecret(webPort, id, sink, nodes.devices[id]?.sinks)
   }
   if (op === 'update') {
-    if (!id || words.length > 2) throw new Error(usage)
+    const force = words[2] === '--force'
+    if (!id || words.length > (force ? 3 : 2)) throw new Error(usage)
     if (id === 'local' || !nodes.devices[id]?.link)
       throw new Error(`no device ${id} with a link: \`board nodes\` lists them`)
-    return nodesUpdate(webPort, id)
+    return nodesUpdate(webPort, id, force)
   }
   if (op === 'revoke') {
     const flags = words.slice(2)
@@ -4687,11 +5248,15 @@ async function nodesCmd(): Promise<void> {
 const UPDATE_WHY: Record<string, string> = {
   offline: 'the node is not reachable',
   busy: 'an update of it is under way already',
+  'busy-call':
+    'the restart would cut off a MokuPilot call; it updates by itself once the call ends, or now with --force',
+  'busy-move': 'a session is on the move to or from it; it updates by itself once the move ends, or now with --force',
   revoked: 'the device is revoked',
   'too-big': 'the archive is larger than the node takes',
   token: "the node did not take this board's token",
   update: 'the node could not read the request',
   loads: 'the new copy does not load on the node; the old one stays',
+  page: 'the page of the new copy does not build on the node; the old one stays',
   node: 'the node gave no reason',
   'no-checkout':
     'this board has no git checkout to send its code from (installed from an archive, or git is missing): update the node by hand',
@@ -4718,8 +5283,9 @@ const UPDATE_WHY: Record<string, string> = {
 }
 
 /**
- * `board nodes update <id>` (#590, docs/design/nodes 6.5): the running board ships its commit to
- * the device now, a session there in a turn or not, and says how it went.
+ * `board nodes update <id> [--force]` (#590, docs/design/nodes 6.5): the running board ships its commit
+ * to the device now, a session there in a turn or not, and says how it went, or that a call or a move
+ * holds it (#1024), which --force does not wait for.
  */
 /**
  * `board nodes` on a node (#786): the master's devices, read through the relay, and Update and
@@ -4728,14 +5294,15 @@ const UPDATE_WHY: Record<string, string> = {
 async function nodesOnNode(op: string, id: string): Promise<void> {
   const webPort = Number(cfg.port) || 12422
   const usage =
-    'usage on a node: board nodes [update <id> | sync <id> [<profile>] | sync-functions [--dry-run]]; the rest runs on the master'
+    'usage on a node: board nodes [update <id> [--force] | sync <id> [<profile>] | sync-functions [--dry-run]]; the rest runs on the master'
   if (op === 'sync-functions') {
     if (words.length > 2 || (id && id !== '--dry-run')) throw new Error(usage)
     return nodesSyncFunctions(webPort, id === '--dry-run')
   }
   if (op === 'update') {
-    if (!id || words.length > 2) throw new Error(usage)
-    return nodesUpdate(webPort, id)
+    const force = words[2] === '--force'
+    if (!id || words.length > (force ? 3 : 2)) throw new Error(usage)
+    return nodesUpdate(webPort, id, force)
   }
   if (op === 'sync') {
     if (!id || words.length > 3) throw new Error(usage)
@@ -4766,28 +5333,60 @@ async function nodesOnNode(op: string, id: string): Promise<void> {
   )
 }
 
-async function nodesUpdate(webPort: number, id: string): Promise<void> {
+async function nodesUpdate(webPort: number, id: string, force: boolean): Promise<void> {
+  // On a node, its own update restarts the board the answer comes back through (#1400): an answer
+  // lost with it is looked for after. Loaded before the update puts other files in place.
+  const own =
+    nodeConfig(cfg.node)?.id === id
+      ? { ...(await import('./node-remote-cli.ts')), ...(await import('./node-call.ts')) }
+      : null
   let res: Response
   try {
     res = await localFetch(cfg)(`http://127.0.0.1:${webPort}/api/nodes`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-board': '1' },
-      body: JSON.stringify({ op: 'update', id }),
+      body: JSON.stringify({ op: 'update', id, by: 'cli', ...(force && { force }) }),
       // The board's own limits for the upload and the node's install, and a minute over.
       signal: AbortSignal.timeout(18 * 60_000),
-    })
-  } catch {
-    throw new Error(NO_BOARD)
+      // Bun's own limit, 5 minutes without a byte, would end it while the board still works (#1522).
+      timeout: false,
+    } as RequestInit)
+  } catch (err) {
+    if (!own || own.refusedConnection(err)) throw new Error(NO_BOARD)
+    return nodeUpdateFound(id, await own.verifyUpdateOnNode({ port: webPort }))
   }
   const body: unknown = await res.json().catch(() => null)
   const a = isRecord(body) ? body : {}
+  if (own && (body === null || a.error === RELAY_ERRORS.unknown))
+    return nodeUpdateFound(id, await own.verifyUpdateOnNode({ port: webPort }))
   const commit = typeof a.commit === 'string' ? a.commit.slice(0, 12) : ''
   if (a.ok === true && a.current === true) return console.log(`ok · ${id} runs this board's commit ${commit} already`)
   if (a.ok === true)
     return console.log(`ok · ${id} took ${commit}: its board restarts on it, its sessions keep running`)
-  const error = typeof a.error === 'string' ? a.error : String(res.status)
-  const detail = typeof a.detail === 'string' ? ` (${a.detail.split('\n').slice(-3).join(' ').slice(0, 300)})` : ''
+  notUpdated(id, typeof a.error === 'string' ? a.error : String(res.status), a.detail)
+}
+
+function notUpdated(id: string, error: string, said: unknown): void {
+  const detail = typeof said === 'string' ? ` (${said.split('\n').slice(-3).join(' ').slice(0, 300)})` : ''
   console.log(`not updated · ${id}: ${UPDATE_WHY[error] ?? error}${detail}`)
+  process.exitCode = 1
+}
+
+/** What became of this node's own update whose answer was lost (#1400). */
+function nodeUpdateFound(id: string, r: NodeUpdateFound): void {
+  if (r.state === 'failed') {
+    notUpdated(id, r.error, r.detail)
+    return
+  }
+  if (r.state === 'updated') {
+    console.log(`ok · ${id} runs ${r.commit} now: its board restarted on it, its sessions keep running`)
+    return
+  }
+  console.log(
+    r.state === 'other'
+      ? `not updated yet · ${id}: its board runs ${r.commit || 'an unknown commit'}, not the master's; board nodes says when that changes`
+      : `not known · ${id}: the answer was lost, and the master could not be asked since whether the update went in: see board nodes`,
+  )
   process.exitCode = 1
 }
 
@@ -4894,7 +5493,9 @@ async function nodesSync(webPort: number, id: string, profile: string | undefine
       body: JSON.stringify({ op: 'sync', id, ...(profile !== undefined && { profile }) }),
       // The board's own limit for a whole sync (15 minutes, SYNC_TOTAL_MS) and a minute over.
       signal: AbortSignal.timeout(16 * 60_000),
-    })
+      // Not Bun's own, 5 minutes without a byte (#1521).
+      timeout: false,
+    } as RequestInit)
   } catch {
     throw new Error(NO_BOARD)
   }
@@ -5074,12 +5675,16 @@ function deviceLine(d: Record<string, unknown>, masterId?: string): string {
   const since = typeof link.since === 'number' ? ` since ${clock(link.since)}` : ''
   const next = typeof link.nextAt === 'number' ? `, next try ${clock(link.nextAt, true)}` : ''
   const commit = d.sameCommit === false ? ' · another commit' : ''
+  // What its update waits for before it goes by itself (#1454).
+  const waits = isRecord(d.updateWaits)
+    ? ` · its update waits for ${updateWaitWords(d.updateWaits as unknown as UpdateWait)}`
+    : ''
   // How the node takes an update (#793), from a node that says it.
   const status = isRecord(d.status) ? d.status : null
   const updates =
     status?.updates === 'git' ? ' · updates by git' : status?.updates === 'archive' ? ' · updates from archive' : ''
   const held = typeof d.held === 'number' && d.held > 0 ? ` · ${d.held} held` : ''
-  return `${parts.join(' ')}${since}${next}${commit}${updates}${held}${said}`
+  return `${parts.join(' ')}${since}${next}${commit}${waits}${updates}${held}${said}`
 }
 const TUNNEL_OFF = 'tunnel off · Settings → Remote access… on the web board sets it up'
 /** A time of today for the tunnel's lines: 14:02, or 14:02:07. */
@@ -5127,17 +5732,17 @@ async function spendCommand(): Promise<void> {
   const hasRemote = !!nodes?.order.some(id => id !== LOCAL && !!nodes.devices[id]?.link && !nodes.devices[id]?.revoked)
   const role = isNode ? 'node' : hasRemote ? 'master' : 'single'
   if (role === 'single') {
-    process.exitCode = await spendCmd(rest, { cfg, deps })
+    process.exitCode = await spendCmd(rest, { cfg, deps, subLanes: subLanesOn(gate) })
     return
   }
   const fetchBoard =
     cfg.web === false
       ? async () => null
-      : async (path: string) => {
+      : async (path: string, ms: number) => {
           const { boardCall } = await import('./node-remote-cli.ts')
-          return boardCall(cfg.port, path, { ask: localFetch(cfg), ms: 35_000 })
+          return boardCall(cfg.port, path, { ask: localFetch(cfg), ms })
         }
-  process.exitCode = await spendCmd(rest, { cfg, deps, role, fetchBoard })
+  process.exitCode = await spendCmd(rest, { cfg, deps, role, fetchBoard, subLanes: subLanesOn(gate) })
 }
 
 /** `board journal …` (#489, entrypoints/journal-cli.ts): what changed on the board since the owner left. */
@@ -5204,7 +5809,9 @@ async function mcpCommand(): Promise<void> {
     // On the board's own server its port takes only the board's local key (adapters/local-key.ts).
     const relay = createHttpRelay({
       url: boardMcpUrl(conf.port),
-      headers: httpRelayHeaders(process.env, target),
+      headers: httpRelayHeaders(process.env, target, {
+        confirmCodex: id => codexCaller() && !!codexDaySession(id),
+      }),
       fetch: localFetch(conf),
     })
     await serve(relay, process.stdin, line => process.stdout.write(line))
@@ -5264,7 +5871,7 @@ async function mcpCommand(): Promise<void> {
 
 /** What `board thread` runs with: who writes (the session, --session's, or the owner), its lane, and how it finds sessions. */
 async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
-  let s: { key: string; name?: string | undefined; cwd?: string } | null = target
+  let s: { key: string; name?: string | undefined; cwd?: string; terminal?: string } | null = target
     ? await resolveSession()
     : await ownSession()
   // The board's sessions, asked of herdr once, and only by what needs them.
@@ -5273,30 +5880,31 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
     board ??= collect(deps)
     return board
   }
-  // --session by the id of MokuPilot's running day session, which has no pane (#393): its card on
+  // --session by the id of MokuPilot's day session, which has no pane (#393): its card on
   // the board gives its name and folder, so its lane is the day's, not the folder MokuPilot runs the
   // command in. Any other session goes as before.
-  const { threadsConfig } = await import('../core/work-threads.ts')
+  const { handedParty, itemInPane, itemParty, paneTerminal, threadsConfig } = await import('../core/work-threads.ts')
   if (s && target && UUID.test(target) && !s.cwd && threadsConfig(c.threads)) {
-    const { runningDay } = await import('../adapters/mokupilot-day.ts')
-    if (runningDay()?.session === s.key) {
-      const item = (await sessions().catch(() => [])).find(i => i.key === s?.key && i.day)
+    const { currentDay } = await import('../adapters/mokupilot-day.ts')
+    if (currentDay()?.session.toLowerCase() === s.key.toLowerCase()) {
+      const item = (await sessions().catch(() => [])).find(i => i.key.toLowerCase() === s?.key.toLowerCase() && i.day)
       if (item) s = { key: item.key, name: item.name || s.name, cwd: item.cwd }
     }
   }
   const key = s?.key
-  const name = s ? s.name || (target ? liveSessions().get(s.key)?.session.name : '') || s.key.slice(0, 8) : ''
+  const name = s ? s.name || (target ? liveSessions().get(s.key)?.session.name : '') || keyName(s.key) : ''
   const card = key ? readCard(key) : null
   const cwd = s && typeof s.cwd === 'string' && s.cwd ? s.cwd : process.cwd()
   const lane = key ? (typeof card?.category === 'string' && card.category) || categoryFor(c, cwd) || null : null
   // Fetched at most once when `nodes` is on, never when `nodes` is off.
   let boardPayload: Promise<Record<string, unknown> | null> | null = null
   const foundLanes = new Map<string, string | null>()
-  return {
+  const context: ThreadCmdContext = {
     cfg: c,
-    actor: key ? { kind: 'session', key, name } : { kind: 'owner' },
+    actor: key ? { kind: 'session', key, name, ...paneTerminal(key, s?.terminal) } : { kind: 'owner' },
     lane,
     idle,
+    closed: closed ? threadsView(closed) : undefined,
     // The session that runs it, for a verdict (#492): its own, never the one --session names; asked only then.
     // The pane herdr says it runs in must hold that session too: a session id put in the env does not pass.
     // It fails closed: no pane, no answer from herdr, or another session there is a refusal that says why.
@@ -5309,23 +5917,30 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
       })
     },
     findSession: async word => {
-      const localFind = async () => {
+      // One no item goes by: a Claude session id as given; a pane of this computer with no agent in it
+      // yet, by the terminal it holds, so that the session that starts there is the one (#1446).
+      const byKey = async (): Promise<Party | null> => {
+        if (UUID.test(word)) return { kind: 'session', key: word, name: keyName(word) }
+        const pane = word.startsWith('pane-') ? await paneOf(word.slice('pane-'.length)) : undefined
+        return pane
+          ? { kind: 'session', key: word, name: keyName(word), ...paneTerminal(word, pane.terminal_id) }
+          : null
+      }
+      const localFind = async (): Promise<Party | null> => {
         const w = word.toLowerCase()
-        const items = (await sessions()).filter(i =>
+        const all = await sessions()
+        const items = all.filter(i =>
           [i.name, i.autoName, i.pane, i.session, i.key].some(v => v && v.toLowerCase() === w),
         )
         if (items.length > 1)
           throw new Error(
             `"${word}" names ${items.length} sessions (${items.map(i => i.pane || i.key).join(', ')}): give its pane`,
           )
-        const [item] = items
-        if (item) {
-          foundLanes.set(item.key, itemLane(item, c))
-          return { kind: 'session' as const, key: item.key, name: item.name || item.autoName || item.key.slice(0, 8) }
-        }
-        return UUID.test(word) || /^pane-\S+$/.test(word)
-          ? { kind: 'session' as const, key: word, name: word.slice(0, 8) }
-          : null
+        const item = items[0] ?? itemInPane(all, word)
+        if (!item) return byKey()
+        const party = handedParty(item, word)
+        if (party.key === item.key) foundLanes.set(item.key, itemLane(item, c))
+        return party
       }
       if (!c.nodes) return localFind()
       const { LOCAL, nodesConfig, parseNodeKey } = await import('../core/nodes.ts')
@@ -5363,14 +5978,23 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
       }
       if (hit) {
         const raw = allItems.find(i => isRecord(i) && i.key === hit.target.key)
-        foundLanes.set(hit.target.key, itemLane(isRecord(raw) ? raw : null, c))
-        return { kind: 'session', key: hit.target.key, name: hit.target.name }
+        const item = isRecord(raw) ? raw : null
+        const party = item && handedParty(item as unknown as Item, word)
+        if (party && party.key !== hit.target.key) return party
+        foundLanes.set(hit.target.key, itemLane(item, c))
+        const { key, name } = hit.target
+        return { kind: 'session', key, name, ...paneTerminal(key, item?.terminal) }
       }
-      if (UUID.test(word) || /^pane-\S+$/.test(word)) return { kind: 'session', key: word, name: word.slice(0, 8) }
+      const inPane = itemInPane(allItems.filter(isRecord) as unknown as Item[], word)
+      if (inPane) {
+        const party = handedParty(inPane, word)
+        if (party.key === inPane.key) foundLanes.set(inPane.key, itemLane(inPane, c))
+        return party
+      }
       const at = parseNodeKey(word)
-      if (at && Object.hasOwn(nodesCfg.devices, at.device) && (UUID.test(at.key) || /^pane-\S+$/.test(at.key)))
-        return { kind: 'session', key: word, name: at.key.slice(0, 8) }
-      return null
+      if (at && Object.hasOwn(nodesCfg.devices, at.device) && UUID.test(at.key))
+        return { kind: 'session', key: word, name: keyName(word) }
+      return byKey()
     },
     findNotify: async word => {
       const A = await import('../core/agent-send.ts')
@@ -5416,7 +6040,7 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
       const item = Array.isArray(body?.items)
         ? body.items.find(i => isRecord(i) && i.key === key && i.session === paired.key)
         : null
-      return item?.agent === CODEX_AGENT ? CODEX_AGENT : null
+      return item?.agent === CODEX_AGENT || item?.agent === CLAUDE_AGENT ? item.agent : null
     },
     sessionLane: async key => {
       if (foundLanes.has(key)) return foundLanes.get(key) ?? null
@@ -5424,13 +6048,20 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
     },
     sessionByKey: async word => {
       const item = (await sessions()).find(i => i.key === word || i.session === word)
-      return item ? { kind: 'session', key: item.key, name: item.name || item.autoName || item.key.slice(0, 8) } : null
+      return item ? itemParty(item) : null
     },
-    setAsk: async (question, decision) => {
+    setAsk: async (question, decision, entry) => {
       if (!key) return undefined
       // Decisions (#487): the question's options and default with it, while config.json turns them on.
       if (!decision || !decisionsConfig(c.decisions)) {
-        writeCard(key, { ask: question, askSince: Date.now(), by: 'agent', decision: '' })
+        const since = Date.now()
+        writeCard(key, {
+          ask: question,
+          askSince: since,
+          by: 'agent',
+          decision: '',
+          ...(entry && { askEntry: { id: entry, since } }),
+        })
         return undefined
       }
       const { askThreadDecision } = await import('./decisions-cli.ts')
@@ -5507,6 +6138,21 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
         return null
       }
     },
+  }
+  if (!closed) return context
+  // A closed profile (#1642) hands work to the sessions of its own profile; another is not there.
+  const view = closed
+  return {
+    ...context,
+    findSession: async word => {
+      const w = word.toLowerCase()
+      const all = await closedItems(view)
+      const hits = all.filter(i => [i.name, i.autoName, i.pane, i.session, i.key].some(v => v?.toLowerCase() === w))
+      const item = hits.length === 1 ? hits[0] : itemInPane(all, word)
+      return item ? handedParty(item, word) : null
+    },
+    findNotify: async word =>
+      (await import('../services/work-threads.ts')).findNotifyTarget(await closedItems(view), word),
   }
 }
 
@@ -5675,7 +6321,11 @@ async function dbCmd(): Promise<void> {
       throw err
     })
   passedOver(r.skipped)
-  if (!r.inPlace) return console.log(t('backup.cli.restoredFile', { from: r.from, aside: r.aside ?? '' }))
+  if (!r.inPlace) {
+    console.log(t('backup.cli.restoredFile', { from: r.from, aside: r.aside ?? '' }))
+    if (r.unchecked) console.log(t('backup.cli.unchecked', { aside: r.aside ?? '' }))
+    return
+  }
   console.log(t('backup.cli.restored', { from: r.from, before: r.before ?? '-' }))
 }
 
@@ -5846,19 +6496,40 @@ function flagValue(flag: string): string | null {
   return value
 }
 
+/** `asked`: the conversation it is about, when that is not the card's own but one a node's MokuPilot day had before. */
+type RemoteCallTarget = { key: string; device: string; name: string; asked?: string }
+
+/** The node's MokuPilot day that went on from the conversation `word` (#1537): its node has that one's receipts. */
+async function dayAfter(word: string): Promise<RemoteCallTarget | null> {
+  const body = cfg.web === false ? null : await boardAnswer()
+  for (const i of Array.isArray(body?.items) ? body.items : []) {
+    if (!isRecord(i) || typeof i.key !== 'string' || !Array.isArray(i.dayFrom)) continue
+    const at = parseNodeKey(i.key)
+    if (at && i.dayFrom.some(k => typeof k === 'string' && (k === word || parseNodeKey(k)?.key === word))) {
+      const name = typeof i.name === 'string' ? i.name : i.key
+      return { key: i.key, device: at.device, name, asked: parseNodeKey(word)?.key ?? word }
+    }
+  }
+  return null
+}
+
 /**
  * Resolve a `call-start` / `call-report` `--session` target when this board is a master or node,
  * returning remote target info when the session runs on another device. Plain standalone boards
- * return `null` immediately with no extra lookups.
+ * return `null` immediately with no extra lookups. A conversation a node's day had before is that day's
+ * when no session has the id (#1544), unless `receipt` finds one here: the report was queued here then.
  */
 async function resolveRemoteCallTarget(
   rawTarget: string,
-): Promise<{ key: string; device: string; name: string } | null> {
+  receipt: () => Receipt | null,
+): Promise<RemoteCallTarget | null> {
   if (!nodeConfig(cfg.node) && masterNodes()) {
     const hit = await matchMasterSession(rawTarget)
     if (hit.kind === 'remote') return { key: hit.key, device: hit.device, name: hit.name }
     if (hit.kind === 'ambiguous') throw new Error(hit.error)
     if (hit.kind === 'local') return null
+    const day = receipt() ? null : await dayAfter(rawTarget)
+    if (day) return day
     const at = parseNodeKey(rawTarget)
     if (at && at.device !== masterNodes()?.id) throw new Error(`no session "${rawTarget}" on the board`)
     return null
@@ -5891,6 +6562,21 @@ async function resolveRemoteCallTarget(
     }
   }
   return null
+}
+
+/**
+ * What a call says to a session on another device. To a conversation a node's MokuPilot day had before it
+ * goes by that one's own address (#1544), which only a board that takes it for the day answers: an older
+ * one has no such session, so nothing is queued there, and sent again it is no second report.
+ */
+function postCall(
+  { key, device, name, asked }: RemoteCallTarget,
+  action: 'callstart' | 'callend' | 'callreport',
+  body: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  if (!asked) return postRemoteSession(key, action, body, device, name)
+  const gone = `node "${device}" does not take it for an earlier conversation of its MokuPilot day, nothing was queued: update the board there and send it again`
+  return postRemoteSession(nodeKey(device, asked), action, body, device, name, gone)
 }
 
 async function resolveLocalCallSession(
@@ -5981,9 +6667,10 @@ async function callStart(): Promise<void> {
   if (flagWords.includes('--status')) {
     if (!callId) throw new Error('--status requires --call-id')
     callStartIdentity(session, callId)
-    const remote = await resolveRemoteCallTarget(target)
+    const remote = await resolveRemoteCallTarget(target, () => getReceipt(session, callId, 'start'))
     if (remote) {
-      const r = await postRemoteSession(remote.key, 'callstart', { status: true, callId }, remote.device, remote.name)
+      const ask = { status: true, callId, ...(remote.asked && { session: remote.asked }) }
+      const r = await postRemoteSession(remote.key, 'callstart', ask, remote.device, remote.name)
       if (!isRecord(r.receipt)) throw new Error('no receipt for this session and call-id')
       return printCallStartReceipt(r.receipt as Parameters<typeof printCallStartReceipt>[0])
     }
@@ -5998,21 +6685,15 @@ async function callStart(): Promise<void> {
   if (!start) throw new Error(usage)
   const parsed = parseCallStartInput({ session, fork, title, start, callId, harness })
   if ('error' in parsed) throw new Error(`${usage}; ${parsed.error}`)
-  const remote = await resolveRemoteCallTarget(target)
+  const remote = await resolveRemoteCallTarget(target, () => (callId ? getReceipt(session, callId, 'start') : null))
   if (remote) {
-    const res = await postRemoteSession(
-      remote.key,
-      'callstart',
-      {
-        ...(parsed.fork !== undefined && { fork: parsed.fork }),
-        ...(parsed.title !== undefined && { title: parsed.title }),
-        start: parsed.start,
-        ...(parsed.callId && { callId: parsed.callId }),
-        ...(parsed.harness && { harness: parsed.harness }),
-      },
-      remote.device,
-      remote.name,
-    )
+    const res = await postCall(remote, 'callstart', {
+      ...(parsed.fork !== undefined && { fork: parsed.fork }),
+      ...(parsed.title !== undefined && { title: parsed.title }),
+      start: parsed.start,
+      ...(parsed.callId && { callId: parsed.callId }),
+      ...(parsed.harness && { harness: parsed.harness }),
+    })
     if (parsed.callId && isRecord(res.receipt)) {
       return printCallStartReceipt({
         ...(res.receipt as Parameters<typeof printCallStartReceipt>[0]),
@@ -6055,12 +6736,12 @@ async function callEnd(): Promise<void> {
   if (target && explicitSession) {
     if (statusOnly) {
       callEndIdentity(explicitSession, parsed.callId)
-      const remote = await resolveRemoteCallTarget(target)
+      const remote = await resolveRemoteCallTarget(target, () => getReceipt(explicitSession, parsed.callId, 'end'))
       if (remote) {
         const r = await postRemoteSession(
           remote.key,
           'callend',
-          { status: true, callId: parsed.callId },
+          { status: true, callId: parsed.callId, ...(remote.asked && { session: remote.asked }) },
           remote.device,
           remote.name,
         )
@@ -6071,19 +6752,13 @@ async function callEnd(): Promise<void> {
       if (!receipt) throw new Error('no receipt for this session and call-id')
       return printCallStartReceipt(formatCallStartReceiptJson(receipt))
     }
-    const remote = await resolveRemoteCallTarget(target)
+    const remote = await resolveRemoteCallTarget(target, () => getReceipt(explicitSession, parsed.callId, 'end'))
     if (remote) {
-      const res = await postRemoteSession(
-        remote.key,
-        'callend',
-        {
-          callId: parsed.callId,
-          ...(parsed.reason && { reason: parsed.reason }),
-          ...(parsed.harness && { harness: parsed.harness }),
-        },
-        remote.device,
-        remote.name,
-      )
+      const res = await postCall(remote, 'callend', {
+        callId: parsed.callId,
+        ...(parsed.reason && { reason: parsed.reason }),
+        ...(parsed.harness && { harness: parsed.harness }),
+      })
       if (isRecord(res.receipt)) {
         return printCallStartReceipt(res.receipt as Parameters<typeof printCallStartReceipt>[0])
       }
@@ -6182,21 +6857,21 @@ async function callReport(): Promise<void> {
   }
   if (flagWords.includes('--status')) {
     if (!reportId) throw new Error('--status requires --report-id')
-    const remote = await resolveRemoteCallTarget(target)
+    const remote = await resolveRemoteCallTarget(target, () => getReceipt(session, reportId))
     if (remote) {
       const r = await postRemoteSession(
         remote.key,
         'callreport',
-        { status: true, reportId },
+        { status: true, reportId, ...(remote.asked && { session: remote.asked }) },
         remote.device,
         remote.name,
       )
       if (!isRecord(r.receipt)) throw new Error('no receipt for this session and report-id')
-      return printReceipt(r.receipt as Receipt)
+      return printReceipt(r.receipt as ReportReceiptJson)
     }
     const receipt = getReceipt(session, reportId)
     if (!receipt) throw new Error('no receipt for this session and report-id')
-    return printReceipt(receipt)
+    return printReceipt(reportReceiptJson(receipt))
   }
   const fi = flagWords.indexOf('--file')
   const file = fi >= 0 ? (flagWords[fi + 1] ?? '') : ''
@@ -6213,21 +6888,15 @@ async function callReport(): Promise<void> {
     .replace(/\r\n?/g, '\n')
     .trim()
   if (!report) throw new Error(`the report ${file} is empty`)
-  const remote = await resolveRemoteCallTarget(target)
+  const remote = await resolveRemoteCallTarget(target, () => (reportId ? getReceipt(session, reportId) : null))
   if (remote) {
-    const res = await postRemoteSession(
-      remote.key,
-      'callreport',
-      {
-        report,
-        ...(reportId && { reportId }),
-        ...(callId && { callId }),
-        ...(harness && { harness }),
-      },
-      remote.device,
-      remote.name,
-    )
-    if (reportId && isRecord(res.receipt)) return printReceipt(res.receipt as Receipt)
+    const res = await postCall(remote, 'callreport', {
+      report,
+      ...(reportId && { reportId }),
+      ...(callId && { callId }),
+      ...(harness && { harness }),
+    })
+    if (reportId && isRecord(res.receipt)) return printReceipt(res.receipt as ReportReceiptJson)
     return console.log(
       `ok · call report ${String(res.id)} for ${remote.name || session.slice(0, 8)} (on node ${remote.device}), typed in once the session is free`,
     )
@@ -6263,7 +6932,7 @@ async function callReport(): Promise<void> {
       createEntry: receipt => addEntry({ ...fields, receipt }),
     })
     if (!receipt.reused) clearCallStartWaitForSession(session, item?.key, callId)
-    return printReceipt(receipt)
+    return printReceipt(reportReceiptJson(receipt))
   }
   const e = addEntry(fields)
   clearCallStartWaitForSession(session, item?.key, callId)
@@ -6450,21 +7119,23 @@ async function browserRun(pane: string, usage: string): Promise<void> {
  * `board update` on a node (#786): a node runs its master's commit, so the master ships it here
  * (Settings, Devices' Update; POST /api/nodes { op: 'update' } through the relay).
  */
-async function updateFromMaster(): Promise<void> {
+async function updateFromMaster(force: boolean): Promise<void> {
   const node = nodeConfig(cfg.node)
-  if (!node) return selfUpdateNow()
-  return nodesUpdate(Number(cfg.port) || 12422, node.id)
+  if (!node) return selfUpdateNow(force)
+  return nodesUpdate(Number(cfg.port) || 12422, node.id, force)
 }
 
-async function selfUpdateNow(): Promise<void> {
+async function selfUpdateNow(force: boolean): Promise<void> {
   if (cfg.web === false) throw new Error('board update goes through the web board, and config.json turns it off')
   const url = `http://127.0.0.1:${cfg.port ?? 12422}/api/self-update`
   const res = await fetch(url, {
     method: 'POST',
     headers: { 'X-Board': '1', 'Content-Type': 'application/json' },
-    body: JSON.stringify({ op: 'check' }),
+    body: JSON.stringify({ op: 'check', by: 'cli', ...(force && { force }) }),
     signal: AbortSignal.timeout(15 * 60_000),
-  }).catch(() => null)
+    // Not Bun's own, 5 minutes without a byte (#1521).
+    timeout: false,
+  } as RequestInit).catch(() => null)
   if (!res) throw new Error('the web board does not answer, and board update goes through it (board doctor)')
   const body: unknown = await res.json().catch(() => null)
   if (!isRecord(body) || body.ok !== true || !isRecord(body.result))
@@ -6477,7 +7148,8 @@ async function selfUpdateNow(): Promise<void> {
   }
   if (r.restarting !== true) {
     const bad = r.outcome === 'failed' || (r.outcome === 'skipped' && r.reason !== 'node')
-    console.log(`${r.outcome === 'failed' ? 'failed' : 'ok'} · ${says(body.view)}`)
+    const how = r.outcome === 'failed' ? 'failed' : r.reason === 'call' || r.reason === 'move' ? 'not updated' : 'ok'
+    console.log(`${how} · ${says(body.view)}`)
     if (r.outcome === 'updated') came(r)
     if (bad) process.exitCode = 1
     return
@@ -6503,7 +7175,7 @@ async function selfUpdateNow(): Promise<void> {
 }
 
 /** A retry-safe report's receipt, as JSON; delivery under way or not known exits with 2: do not replay. */
-function printReceipt(receipt: Receipt): void {
+function printReceipt(receipt: ReportReceiptJson): void {
   console.log(
     JSON.stringify({
       reportId: receipt.reportId,
@@ -6511,6 +7183,7 @@ function printReceipt(receipt: Receipt): void {
       entryId: receipt.entryId,
       state: receipt.state,
       reused: !!receipt.reused,
+      ...(receipt.followedTo && { followedTo: receipt.followedTo }),
     }),
   )
   if (receipt.state === 'delivery-unknown' || receipt.state === 'dispatching') process.exitCode = 2
@@ -6524,6 +7197,7 @@ function printCallStartReceipt(receipt: {
   state: string
   reused?: boolean
   updated?: boolean
+  followedTo?: string
 }): void {
   console.log(
     JSON.stringify({
@@ -6533,6 +7207,7 @@ function printCallStartReceipt(receipt: {
       state: receipt.state,
       reused: !!receipt.reused,
       ...(receipt.updated !== undefined && { updated: receipt.updated }),
+      ...(receipt.followedTo && { followedTo: receipt.followedTo }),
     }),
   )
   if (receipt.state === 'delivery-unknown' || receipt.state === 'dispatching') process.exitCode = 2

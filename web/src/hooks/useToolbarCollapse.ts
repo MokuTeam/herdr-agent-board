@@ -9,7 +9,7 @@
 // is kept beside the state, not in it. At the end of the page what moves the scroll is not the finger
 // (a phone's rubber band, the browser's bar, the end moving up): the end goes in with it (#474).
 import { type RefObject, useCallback, useEffect, useRef, useState } from 'react'
-import { OPEN, openedAt, type ToolbarScroll, toolbarScroll } from '../models/toolbar-collapse.ts'
+import { END, OPEN, openedAt, type ToolbarScroll, toolbarScroll } from '../models/toolbar-collapse.ts'
 
 export interface ToolbarCollapse {
   collapsed: boolean
@@ -38,9 +38,13 @@ export function useToolbarCollapse(filters: RefObject<HTMLElement | null>, enabl
     const end = document.documentElement.scrollHeight - innerHeight
     if (!el) return { y: scrollY, end }
     const height = taken(el)
-    if (!state.current.collapsed && !el.hasAttribute('data-moving')) whole.current = height
+    const moving = el.hasAttribute('data-moving')
+    if (!state.current.collapsed && !moving) whole.current = height
     const given = Math.max(0, whole.current - height)
-    return { y: scrollY + given, end: end + given }
+    // At the bottom, measuring the collapsed height can already clamp scrollY to the spring's
+    // *final* extent. Until it gets there do not mistake that clamp for an upward swipe (#1215).
+    const clamped = moving && state.current.collapsed && end - scrollY <= height + END
+    return { y: (clamped ? end : scrollY) + given, end: end + given }
   }, [filters])
 
   /** The state after the page is where it is now; a render only if the fold changed. */

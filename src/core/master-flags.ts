@@ -17,6 +17,7 @@
 // No I/O: the node keeps them in adapters/master-flags-store.ts, the master makes them in
 // services/nodes/master-flags.ts.
 import { isPresenceMode, isPresenceState, type Presence, type PresenceMode } from './presence.ts'
+import { ownerZone } from './when.ts'
 
 /** The features a master owns, as the handover takes them off a node. */
 export const MASTER_FLAG_KEYS = [
@@ -32,11 +33,12 @@ export const MASTER_FLAG_KEYS = [
   'workdesk',
   'remote',
   'tunnel',
+  'subLanes',
 ] as const
 export type MasterFlagKey = (typeof MASTER_FLAG_KEYS)[number]
 
 /** The features a node's own gates read as on via the master: they run there, for its own sessions. */
-export const NODE_GATED_KEYS = ['watches', 'todos', 'decisions'] as const
+export const NODE_GATED_KEYS = ['watches', 'todos', 'decisions', 'subLanes'] as const
 
 /** What a master sends: which of its features are on, and the few fields the node's gates and briefs read. */
 export interface MasterFlagsWire {
@@ -57,6 +59,10 @@ export interface MasterFlagsWire {
   presence?: { state: Presence['state']; since: number; by: Presence['by']; mode: PresenceMode }
   /** Whether the master currently has at least one real board page open (`browserView` node polling). */
   pageOpen?: true
+  /** The master holds a closed profile's session to its own (#1642); absent from an older master. */
+  closedRule?: true
+  /** The owner's clock, the master's `time.zone` (#1570): the node's reminders are read on it too. Absent: not set there. */
+  zone?: string
 }
 
 /** As the node keeps them: the wire, and when they came (ms). */
@@ -97,6 +103,9 @@ export function masterFlagsWireOf(raw: unknown): MasterFlagsWire | null {
   )
     out.presence = { state: presence.state, since: presence.since, by: presence.by, mode: presence.mode }
   if (pageOpen === true) out.pageOpen = true
+  if (raw.closedRule === true) out.closedRule = true
+  const zone = ownerZone(raw)
+  if (zone) out.zone = zone
   return out
 }
 
@@ -128,7 +137,7 @@ export function sameFlags(
  */
 function sectionOf(flags: MasterFlagsWire, key: (typeof NODE_GATED_KEYS)[number]): object | undefined {
   if (!flags.on.includes(key)) return undefined
-  if (key === 'watches') return {}
+  if (key === 'watches' || key === 'subLanes') return {}
   if (key === 'todos') {
     const t = flags.todos
     if (!t || (t.agents && !t.autoClose)) return {}
@@ -142,8 +151,9 @@ const ownOn = (raw: unknown): boolean => raw === true || (isObject(raw) && raw.o
 
 /**
  * The node's config with the card-level features (NODE_GATED_KEYS) the master has on and the node's
- * own config.json does not, as the readers take them; the config itself when there is nothing to
- * add. For gates only: what comes back is never written to config.json.
+ * own config.json does not, as the readers take them, and the master's `time.zone` for the schedule
+ * (#1570; `time` itself stays off); the config itself when there is nothing to add. For gates only:
+ * what comes back is never written to config.json.
  */
 export function withMasterFlags<T extends object>(cfg: T, flags: MasterFlagsWire | null): T {
   if (!flags) return cfg
@@ -156,6 +166,8 @@ export function withMasterFlags<T extends object>(cfg: T, flags: MasterFlagsWire
     out ??= { ...own }
     out[key] = value
   }
+  if (flags.zone && !ownOn(own.time) && !ownerZone(own.time))
+    out = { ...(out ?? own), time: { on: false, zone: flags.zone } }
   return (out ?? cfg) as T
 }
 

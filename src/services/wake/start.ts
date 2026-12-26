@@ -73,12 +73,12 @@ interface Opened {
   plugin_pane?: { pane?: { pane_id?: string } }
 }
 
-/** `herdr plugin list --json`: whether herdr-wake is among the plugins (any answer naming it, when it has no list). */
+/** `herdr plugin list --json`: whether herdr-wake is among the plugins (an answer without a list: anywhere in it, by its id). */
 export async function oldPluginInstalled(deps: Pick<StartDeps, 'herdr'>): Promise<boolean> {
   const answer = await deps.herdr(['plugin', 'list', '--json'])
   const plugins = record(answer)?.plugins
   if (Array.isArray(plugins)) return plugins.some(p => record(p)?.plugin_id === OLD_PLUGIN)
-  return JSON.stringify(answer ?? null).includes(OLD_PLUGIN)
+  return JSON.stringify(answer ?? null).includes(`"plugin_id":"${OLD_PLUGIN}"`)
 }
 
 /** `herdr api snapshot`, tried at 0, 0.5, 1 and 2 s; the last error when none answers. */

@@ -14,10 +14,12 @@ import { join } from 'node:path'
 import { root, sandbox } from '../support/sandbox.ts'
 
 /**
- * main before #500: server/board-state.ts as every board without `nodes` runs it. A later change
- * that means to change the payload of a board without `nodes` moves this to its own commit on main.
+ * server/board-state.ts as every board without `nodes` runs it: main before #500 (f596a6f4) with the
+ * fields every board's payload has got since: spawnLimits (#815), quietWindow (#1096), browserView
+ * (#1185), and the schedule as its last field but one (#1463). A later change that means to change the
+ * payload of a board without `nodes` moves this to its own commit on main.
  */
-const BASE = 'f596a6f4'
+const BASE = 'c77fd1b6'
 const SID = '5a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0d'
 const REMOTE = '6a6b7c8d-1e2f-4a3b-9c4d-5e6f7a8b9c0e'
 
@@ -40,7 +42,7 @@ import { createJournal } from '${src}/services/journal.ts'
 import { journalStore, openJournalDb } from '${src}/adapters/journal-store.ts'
 
 const cfg = normalizeConfig({ language: 'en', wakeUrl: null, categories: [{ id: 'other', title: 'Other', color: 'gray' }] })
-const launches = { decorate: i => i, list: () => [], observe: () => {} }
+const launches = { decorate: i => i, list: () => [], shown: () => [], took: () => false, observe: () => {} }
 const make = (create, extra = {}) => create({ deps: defaultDeps(cfg), launches, version: () => 'v1', push: () => {}, ...extra })
 const remoteItem = key => ({
   key, session: key.slice(10), pane: 'w1:p1', workspace: null, cwd: '/srv/atlas', status: 'working', name: 'remote ' + key,
@@ -252,7 +254,7 @@ const cfg = normalizeConfig({
   categories: [{ id: 'other', title: 'Other', color: 'gray' }],
   nodes: { id: 'laptop', devices: {} },
 })
-const launches = { decorate: i => i, list: () => [], observe: () => {} }
+const launches = { decorate: i => i, list: () => [], shown: () => [], took: () => false, observe: () => {} }
 const remote = {
   key: '@server-1:${SID}',
   session: '${SID}',
@@ -372,7 +374,7 @@ const cfg = normalizeConfig({
   categories: [{ id: 'other', title: 'Other', color: 'gray' }],
   nodes: { devices: {} },
 })
-const launches = { decorate: i => i, list: () => [], observe: () => {} }
+const launches = { decorate: i => i, list: () => [], shown: () => [], took: () => false, observe: () => {} }
 const remote = {
   key: '@server-1:${SID}',
   session: '${SID}',

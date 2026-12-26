@@ -17,11 +17,13 @@
 // POST carries X-Board: 1. With threads off every route but the setting answers 409 and reads nothing. Away from
 // the computer only the owner's own logins reach them (core/remote.ts ownerThreads); the setting
 // stays on the computer (localOnly), as it writes into the Claude profiles there.
+
 import { resolve } from 'node:path'
 import { editThreads, readThreadsSettings } from '../../adapters/config-file.ts'
 import type { BoardDb } from '../../adapters/db.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { uploadsCheck } from '../../adapters/own-files.ts'
+import { stateDir } from '../../adapters/paths.ts'
 import {
   childrenOf,
   entriesOf,
@@ -33,9 +35,11 @@ import {
   watchesOf,
 } from '../../adapters/work-thread-store.ts'
 import { t } from '../../core/lang.ts'
+import { keyName } from '../../core/node-key.ts'
 import { OWNER as OWNER_WATCH } from '../../core/owner-watch.ts'
 import { type OwnerAction, unlocks } from '../../core/team-confirm.ts'
 import type { Config } from '../../core/types.ts'
+import { THREAD_FILE_PATH } from '../../core/upload-name.ts'
 import { caseSessions, caseSessionViews, isCase, type SessionLive } from '../../core/work-cases.ts'
 import {
   afterN,
@@ -45,6 +49,7 @@ import {
   OWNER,
   oneLine,
   type Party,
+  paneTerminal,
   sharedOf,
   sharingOf,
   THREAD_KEY,
@@ -74,8 +79,9 @@ import {
   type ThreadsCtx,
   withThreadsDb,
 } from '../../services/work-threads.ts'
-import { json, type Route } from '../http.ts'
+import { type Handler, json, type Route } from '../http.ts'
 import { type Broadcaster, createBroadcaster, namedEvent } from '../sse.ts'
+import { attachmentId, cacheThreadFile, openThreadFile, threadFileResponse } from '../thread-file-preview.ts'
 
 /** How long a page that connects after `POST /api/reveal {thread}` is still sent there (a window being raised). */
 export const THREAD_OPEN_MS = 15_000
@@ -121,6 +127,8 @@ export function confirmGate(c: ThreadsApp['confirm'], req: Request, action: Owne
 
 /** What the routes take of the board. */
 export interface ThreadsApp {
+  /** A node resolves attachments on the same board that serves its thread feed. */
+  relayFile?: Handler
   cfg: Pick<Config, 'threads'>
   /** The board's payload goes out again (a write moved the revision and the count). */
   changed(): void
@@ -147,6 +155,8 @@ export interface ThreadsApp {
   caseLive?(keys: readonly string[]): Map<string, SessionLive>
   /** A session's lane by its key (#903), for `new` (`to`) and `set` (`assignee`). */
   sessionLane?(key: string): string | null
+  /** The terminal of a session by its key (#1446), for one that goes by its pane. */
+  sessionTerminal?(key: string): string | undefined
   /** Resolves a session key to the full board key (`@<node>:<key>` for node sessions). */
   resolveSessionKey?(key: string): string
 }
@@ -230,7 +240,14 @@ const changedSince = (db: BoardDb, rev: number): string[] =>
 function entryView(e: ThreadEntry, state?: string): ThreadEntryView {
   const { files, ...rest } = e
   return files?.length
-    ? { ...rest, files: files.map(({ plaintextSha256: _digest, ...f }) => ({ ...f, path: filePath(f.ref, state) })) }
+    ? {
+        ...rest,
+        files: files.map(({ plaintextSha256: _digest, ...f }) => ({
+          ...f,
+          path: filePath(f.ref, state),
+          previewId: attachmentId(e.id, f),
+        })),
+      }
     : rest
 }
 
@@ -326,6 +343,22 @@ export function threadsRoutes(app: ThreadsApp, revs: RevStream): Route[] {
     })
   }
 
+  const missingFile = () => json(404, { ok: false, error: t('thread.err.file') })
+
+  async function attachment(thread: string, id: string) {
+    const saved = withDb(false, db => {
+      if (!db) return null
+      const head = findThread(db, thread, null, true)
+      if (head.id !== thread) return null
+      for (const entry of entriesOf(db, head.id)) {
+        const file = entry.files?.find(f => attachmentId(entry.id, f) === id)
+        if (file) return { entry: entry.id, file }
+      }
+      return null
+    })
+    return saved ? openThreadFile(app.state ?? stateDir(), thread, saved.entry, saved.file) : null
+  }
+
   /** Case files (#488): the thread's sessions from its feed, with where the board sees them now. */
   function caseView(head: ThreadHead, all: readonly ThreadEntry[]): NonNullable<ThreadView['case']> {
     const sessions = caseSessions(head, all)
@@ -356,7 +389,8 @@ export function threadsRoutes(app: ThreadsApp, revs: RevStream): Route[] {
     }
     if (!isRecord(v) || typeof v.key !== 'string' || !v.key) throw new ThreadError('assignee', t('thread.err.bad'))
     const key = app.resolveSessionKey ? app.resolveSessionKey(v.key) : v.key
-    return { kind: 'session', key, name: typeof v.name === 'string' ? v.name.slice(0, 80) : key.slice(0, 8) }
+    const name = typeof v.name === 'string' ? v.name.slice(0, 80) : keyName(key)
+    return { kind: 'session', key, name, ...paneTerminal(key, app.sessionTerminal?.(key)) }
   }
 
   const gate = (req: Request, action: OwnerAction): Response | null => confirmGate(app.confirm, req, action)
@@ -619,6 +653,43 @@ export function threadsRoutes(app: ThreadsApp, revs: RevStream): Route[] {
         if (!on()) return off()
         const rev = withDb(false, db => (db ? threadsRev(db) : 0))
         return revs.response(req, rev)
+      },
+    },
+    {
+      method: 'GET',
+      path: THREAD_FILE_PATH,
+      async handle(_req, ctx) {
+        if (ctx.url.search || !THREAD_FILE_PATH.test(ctx.rawPath)) return missingFile()
+        if (!on()) return off()
+        try {
+          const file = await attachment(ctx.params[0] ?? '', ctx.params[1] ?? '')
+          return file ? threadFileResponse(file) : missingFile()
+        } catch {
+          return missingFile()
+        }
+      },
+    },
+    {
+      method: 'POST',
+      path: THREAD_FILE_PATH,
+      guard: ['board-header', 'origin'],
+      async handle(req, ctx) {
+        if (req.body || ctx.url.search || !THREAD_FILE_PATH.test(ctx.rawPath)) return missingFile()
+        try {
+          const remote = await app.relayFile?.(req, ctx)
+          if (remote) {
+            if (!remote.ok) return remote
+            const path = await cacheThreadFile(app.state ?? stateDir(), remote, req.signal)
+            return json(200, { ok: true, path })
+          }
+          if (!on()) return off()
+          const file = await attachment(ctx.params[0] ?? '', ctx.params[1] ?? '')
+          if (!file) return missingFile()
+          await file.handle.close()
+          return json(200, { ok: true, path: file.path })
+        } catch {
+          return missingFile()
+        }
       },
     },
     {

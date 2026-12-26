@@ -2,7 +2,12 @@
 // Manages tab discovery, SSE frame/meta/control streaming onto a fitted canvas, explicit Take over /
 // Hand back control state, mouse/wheel/keyboard capture only while held, and release on close.
 import { createRef, type RefObject, useEffect, useState } from 'react'
-import type { BrowserInputMessage, BrowserStreamEvent, BrowserTab } from '../../../src/core/browser-view.ts'
+import {
+  type BrowserInputMessage,
+  type BrowserStreamEvent,
+  type BrowserTab,
+  letsGo,
+} from '../../../src/core/browser-view.ts'
 import type { Item, Translator } from '../../../src/core/types.ts'
 import { type BrowserApi, type BrowserInputResult, type BrowserStreamHandle, browserApi } from '../api/browser.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
@@ -240,7 +245,10 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
   const sessionOf = (key = s.key) => it(key)?.session ?? null
 
   type MouseButton = 'left' | 'middle' | 'right'
-  type TrackedButton = { x: number; y: number; clickCount: number; pointerId?: number | undefined }
+  type BrowserInputPayload = { profile: string; tab_id: number } & BrowserInputMessage
+  type InputOf<T extends BrowserInputMessage['type']> = Extract<BrowserInputPayload, { type: T }>
+  /** A button that is down on the tab, or may be, and the mouse-up that lifts it; `lifted`: that one is on its way. */
+  type HeldButton = { up: InputOf<'mouse'>; pointerId?: number | undefined; lifted?: boolean }
   type WheelPayload = {
     profile: string
     tab_id: number
@@ -269,10 +277,16 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
     canvasH: 400,
     stream: null as BrowserStreamHandle | null,
     loadSeq: 0,
+    streamSeq: 0,
     frameSeq: 0,
     composing: false,
-    keysDown: new Set<string>(),
-    buttonsDown: new Map<MouseButton, TrackedButton>(),
+    /** Keys the person holds down, by code, each with the key-up that lifts it. */
+    keysDown: new Map<string, InputOf<'key'>>(),
+    /** The same for the keys whose key-down went to the server, until their key-up does and is not refused. */
+    keysSent: new Map<string, InputOf<'key'>>(),
+    buttonsDown: new Map<MouseButton, HeldButton>(),
+    /** The buttons whose mouse-down went to the server, until their mouse-up is done. */
+    buttonsSent: new Set<MouseButton>(),
     lastClick: { at: 0, x: 0, y: 0, button: '', count: 0 },
     pendingMove: null as BrowserInputPayload | null,
     moveScheduled: false,
@@ -280,6 +294,10 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
     wheelScheduled: false,
     queueTail: Promise.resolve(),
     abortQueue: null as AbortController | null,
+    /** How many inputs were queued, and up to which one they are dropped, but for what lets go (skipLate). */
+    queued: 0,
+    skipTo: 0,
+    toldLate: false,
     orderClient: newOrderClient(),
     orderSeq: 0,
   }
@@ -295,6 +313,17 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
     if (!hiddenTimer) return
     clearTimeout(hiddenTimer)
     hiddenTimer = null
+  }
+
+  /** A held tab on a hidden page goes back after a while, whichever of the two came first (#1193). */
+  function startHiddenTimer(): void {
+    if (!pageHidden || !s.open || s.holder !== 'person' || hiddenTimer) return
+    hiddenTimer = setTimeout(() => {
+      hiddenTimer = null
+      if (!pageHidden || !s.open || s.holder !== 'person') return
+      void releaseTab(s.activeTab, s.key, 'hidden')
+      changed()
+    }, deps.hiddenReleaseMs ?? HIDDEN_RELEASE_MS)
   }
 
   const snap = (): BrowserViewSnapshot => {
@@ -403,32 +432,107 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
     }
   }
 
-  function disconnect(): void {
+  /** Streams of tabs being released, by tab: each closes when its release is answered. */
+  const leaving = new Map<string, () => void>()
+  const tabKey = (tab: BrowserTab) => `${tab.profile}\0${tab.tab_id}`
+
+  /**
+   * Leaves the stream and forgets its input. With `released` (from releaseTab) the server still needs the stream
+   * for the mouse-ups and the release, so it closes only after them (#1193); its events count for nothing from now on.
+   */
+  function disconnect(released?: Promise<void>): void {
     clearHiddenTimer()
-    s.stream?.close()
+    const { stream, activeTab } = s
     s.stream = null
+    ++s.streamSeq
+    if (stream && released && activeTab) {
+      const at = tabKey(activeTab)
+      const end = () => {
+        stream.close()
+        if (leaving.get(at) === end) leaving.delete(at)
+      }
+      leaving.set(at, end)
+      void released.then(end)
+    } else stream?.close()
     s.abortQueue?.abort()
     s.abortQueue = null
     s.queueTail = Promise.resolve()
     s.orderClient = newOrderClient()
     s.orderSeq = 0
-    s.keysDown.clear()
-    s.buttonsDown.clear()
-    s.pendingMove = null
+    forgetInput()
     s.moveScheduled = false
-    s.pendingWheel = null
     s.wheelScheduled = false
+    s.toldLate = false
   }
 
-  type BrowserInputPayload = { profile: string; tab_id: number } & BrowserInputMessage
+  function forgetInput(): void {
+    s.keysDown.clear()
+    s.keysSent.clear()
+    s.buttonsDown.clear()
+    s.buttonsSent.clear()
+    s.pendingMove = null
+    s.pendingWheel = null
+  }
+
+  /** What the person still holds down is let go on the tab, after the ups already queued. */
+  function liftAll(): void {
+    for (const [button, held] of pressed()) liftButton(button, held.up, false)
+    for (const up of s.keysDown.values()) void enqueueInput(up, false)
+    s.keysDown.clear()
+  }
+
+  /**
+   * An input came too late to be done (#1605): the link stood still, and so did the picture. The tab stays held.
+   * What was queued meanwhile is not sent, as the third click without the first is worse than none; every button
+   * and key that is down on the tab goes up before anything new.
+   */
+  function skipLate(): void {
+    s.skipTo = s.queued
+    s.pendingMove = null
+    s.pendingWheel = null
+    liftAll()
+    // Once for all that comes late until the link is well again.
+    if (!s.toldLate) deps.toast(t()('term.err.held'), true)
+    s.toldLate = true
+  }
+
+  /** Notes what goes to the tab as down there; false for an up of what is not. */
+  function noteSent(body: BrowserInputPayload): boolean {
+    if (body.type === 'key') {
+      if (body.event === 'up') return s.keysSent.delete(keyId(body))
+      s.keysSent.set(keyId(body), keyUp(body))
+    } else if (body.type === 'mouse' && body.button !== 'none') {
+      if (body.event === 'up') return s.buttonsSent.has(body.button)
+      if (body.event === 'down') s.buttonsSent.add(body.button)
+    }
+    return true
+  }
+
+  const isDown = (body: BrowserInputPayload): boolean =>
+    body.type === 'key'
+      ? s.keysSent.has(keyId(body))
+      : body.type === 'mouse' && body.button !== 'none' && s.buttonsSent.has(body.button)
+
+  /** The answer to a button or a key: a down that was not done holds nothing, an up that was not is still to be sent. */
+  function noteAnswer(body: BrowserInputPayload, res: BrowserInputResult, wasDown: boolean): void {
+    if (body.type === 'mouse' && body.button !== 'none') {
+      if (body.event === 'up' ? res.ok : body.event === 'down' && res.code === 'late' && !wasDown)
+        s.buttonsSent.delete(body.button)
+    } else if (body.type === 'key') {
+      const id = keyId(body)
+      if (body.event === 'down') {
+        if (res.code === 'late' && !wasDown) s.keysSent.delete(id)
+      } else if (!res.ok) {
+        s.keysSent.set(id, body)
+        if (!s.keysDown.has(id)) s.keysDown.set(id, body)
+      }
+    }
+  }
 
   function resetHeldState(): void {
     s.holder = 'agent'
     s.pendingControl = false
-    s.keysDown.clear()
-    s.buttonsDown.clear()
-    s.pendingMove = null
-    s.pendingWheel = null
+    forgetInput()
   }
 
   function enqueueInput(body: BrowserInputPayload, notifyConflict = true): Promise<BrowserInputResult | null> {
@@ -437,14 +541,24 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
     if (!s.abortQueue) s.abortQueue = new AbortController()
     const { signal } = s.abortQueue
     const full = { session: sessionOf(key), ...body }
+    const nth = ++s.queued
     const task = s.queueTail.then(async (): Promise<BrowserInputResult | null> => {
       if (signal.aborted || s.key !== key) return null
+      if (nth <= s.skipTo && !letsGo(body) && body.type !== 'take') return null
+      const wasDown = isDown(body)
+      if (!noteSent(body)) return null
       // Allocate sequence when this serialized step fires; on refusal reset so later calls retry cleanly.
       const order = `${s.orderClient}:${++s.orderSeq}`
       const res = await api.sendInput(key, full, { signal, order })
+      if (!signal.aborted) noteAnswer(body, res, wasDown)
+      if (res.ok && !letsGo(body)) s.toldLate = false
       if (!res.ok && !signal.aborted) {
         s.orderClient = newOrderClient()
         s.orderSeq = 0
+        if (res.code === 'late') {
+          if (!letsGo(body) && body.type !== 'take') skipLate()
+          return res
+        }
         if (
           body.type !== 'take' &&
           body.type !== 'release' &&
@@ -483,51 +597,62 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
     return task
   }
 
-  function buttonUps(tab: BrowserTab): BrowserInputPayload[] {
-    const ups: BrowserInputPayload[] = []
-    for (const [button, info] of s.buttonsDown) {
-      ups.push({
-        profile: tab.profile,
-        tab_id: tab.tab_id,
-        type: 'mouse',
-        event: 'up',
-        x: info.x,
-        y: info.y,
-        button,
-        click_count: info.clickCount,
-        modifiers: 0,
-      })
-    }
-    s.buttonsDown.clear()
-    return ups
+  const keyId = (key: { code: string; key: string }) => key.code || key.key
+
+  function keyUp({ text: _, ...down }: InputOf<'key'>): InputOf<'key'> {
+    return { ...down, event: 'up', modifiers: 0 }
   }
 
-  function releaseTab(tab: BrowserTab | null, key = s.key, keepalive = false): void {
-    if (!key || !tab || s.holder !== 'person') return
+  /**
+   * Queues a mouse-up. The button may be down on the tab until that is answered: when the tab is left before, the
+   * queue is dropped, and releaseTab sends the mouse-up again (#1193).
+   */
+  function liftButton(button: MouseButton, up: InputOf<'mouse'>, notifyConflict = true): void {
+    const held = s.buttonsDown.get(button)
+    if (held) Object.assign(held, { up, lifted: true })
+    void enqueueInput(up, notifyConflict).then(res => {
+      if (!held || s.buttonsDown.get(button) !== held) return
+      if (!s.buttonsSent.has(button)) s.buttonsDown.delete(button)
+      else if (res) held.lifted = false
+    })
+  }
+
+  /** The buttons still pressed: the mouse-up of the others is on its way. */
+  const pressed = () => [...s.buttonsDown].filter(([, held]) => !held.lifted)
+
+  /**
+   * Gives a held tab back: an up for each button and key that is down there or may be, then the release. The extension
+   * lifts neither at a release. A second mouse-up does nothing on the page, but a second key-up could (a form that
+   * submits on it), so one that went out is not sent again. Settles when all are answered; undefined when the tab was
+   * not held. One waits for the other, but not on `pagehide`: the page may be gone before the first answer, so there
+   * they all go out at once and the server puts them in order (#1193).
+   */
+  function releaseTab(tab: BrowserTab | null, key = s.key, away?: 'hidden' | 'pagehide'): Promise<void> | undefined {
+    if (!key || !tab || s.holder !== 'person') return undefined
     clearHiddenTimer()
-    const ups = buttonUps(tab)
-    s.holder = 'agent'
-    s.pendingControl = false
-    s.keysDown.clear()
-    s.pendingMove = null
-    s.pendingWheel = null
+    const bodies: BrowserInputPayload[] = [
+      ...[...s.buttonsDown.values()].map(held => held.up),
+      ...s.keysSent.values(),
+      { profile: tab.profile, tab_id: tab.tab_id, type: 'release' },
+    ]
+    resetHeldState()
     const session = sessionOf(key)
-    const opts = keepalive ? { keepalive: true } : undefined
-    const releaseBody = { session, profile: tab.profile, tab_id: tab.tab_id, type: 'release' as const }
-    if (ups.length === 0) {
-      void api.sendInput(key, releaseBody, opts)
-      return
+    if (away === 'pagehide') {
+      const client = newOrderClient()
+      const sent = bodies.map((body, i) =>
+        api.sendInput(key, { session, ...body }, { keepalive: true, order: `${client}:${i + 1}` }),
+      )
+      return Promise.all(sent).then(() => {})
     }
-    void (async () => {
-      for (const up of ups) {
-        await api.sendInput(key, { session, ...up }, opts)
+    return (async () => {
+      for (const body of bodies) {
+        await api.sendInput(key, { session, ...body }, away && { keepalive: true })
       }
-      await api.sendInput(key, releaseBody, opts)
     })()
   }
 
   function handleStreamEvent(seq: number, ev: BrowserStreamEvent): void {
-    if (!s.open || s.loadSeq !== seq) return
+    if (!s.open || s.streamSeq !== seq) return
     if (ev.type === 'frame') {
       const nextW = ev.viewport_width ?? ev.width
       const nextH = ev.viewport_height ?? ev.height
@@ -573,14 +698,10 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
     if (ev.type === 'control') {
       s.holder = ev.holder
       s.pendingControl = false
-      if (ev.holder !== 'person') {
-        s.keysDown.clear()
-        s.buttonsDown.clear()
-        s.pendingMove = null
-        s.pendingWheel = null
-      }
+      if (ev.holder !== 'person') forgetInput()
       changed()
       if (ev.holder === 'person') {
+        startHiddenTimer()
         queueMicrotask(() => refs.input.current?.focus({ preventScroll: true }))
       } else if (document.activeElement === refs.input.current) {
         refs.input.current?.blur()
@@ -622,7 +743,9 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
       }
       return
     }
-    const seq = s.loadSeq
+    // The server takes input by tab: an old stream of this one, still waiting for its release, would get it.
+    leaving.get(tabKey(tab))?.()
+    const seq = s.streamSeq
     let openedOnce = false
     s.holder = 'agent'
     s.connState = 'connecting'
@@ -630,7 +753,7 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
     changed()
     s.stream = api.openStream(key, { profile: tab.profile, tab_id: tab.tab_id, quality: 75 }, token, {
       onOpen() {
-        if (s.loadSeq !== seq) return
+        if (s.streamSeq !== seq) return
         if (openedOnce) {
           resetHeldState()
           changed()
@@ -638,7 +761,7 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
         openedOnce = true
       },
       onDrop() {
-        if (!s.open || s.loadSeq !== seq) return
+        if (!s.open || s.streamSeq !== seq) return
         resetHeldState()
         if (s.connState === 'live') s.connState = 'connecting'
         changed()
@@ -647,7 +770,7 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
         handleStreamEvent(seq, ev)
       },
       onEnd() {
-        if (!s.open || s.loadSeq !== seq) return
+        if (!s.open || s.streamSeq !== seq) return
         resetHeldState()
         if (s.connState !== 'error') {
           s.connState = 'closed'
@@ -679,7 +802,7 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
     if (!res.ok) {
       s.tabs = []
       s.activeTab = null
-      s.connState = res.status === 404 ? 'empty' : 'error'
+      s.connState = res.status === 404 && !res.far ? 'empty' : 'error'
       s.error = res.error ?? t()('browser.err.unavailable')
       changed()
       return
@@ -710,7 +833,7 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
   function open(key: string, fromEl?: Element | null): void {
     if (!deps.browserViewOn() || !it(key)) return
     const switching = s.open && s.key !== key
-    if (switching) releaseTab(s.activeTab, s.key)
+    if (switching) disconnect(releaseTab(s.activeTab, s.key))
     origin = fromEl ?? (document.activeElement instanceof Element ? document.activeElement : null)
     s.key = key
     s.open = true
@@ -735,8 +858,7 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
 
   function close(): void {
     if (!s.open) return
-    releaseTab(s.activeTab, s.key)
-    disconnect()
+    disconnect(releaseTab(s.activeTab, s.key))
     s.open = false
     s.closing = true
     s.pendingControl = false
@@ -765,6 +887,7 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
     s.pendingControl = false
     if (res.ok) {
       s.holder = res.holder ?? 'person'
+      startHiddenTimer()
       changed()
       refs.input.current?.focus({ preventScroll: true })
       return
@@ -784,7 +907,7 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
     if (!s.open || !key || !tab || s.pendingControl || s.holder !== 'person') return
     s.pendingControl = true
     changed()
-    for (const up of buttonUps(tab)) void enqueueInput(up, false)
+    liftAll()
     const res = await enqueueInput({ profile: tab.profile, tab_id: tab.tab_id, type: 'release' }, false)
     if (!res || !s.open || s.key !== key || s.activeTab?.profile !== tab.profile || s.activeTab?.tab_id !== tab.tab_id)
       return
@@ -804,7 +927,7 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
     if (!s.open) return
     const next = s.tabs.find(x => x.profile === profile && x.tab_id === tabId)
     if (!next || (next.profile === s.activeTab?.profile && next.tab_id === s.activeTab?.tab_id)) return
-    releaseTab(s.activeTab, s.key)
+    disconnect(releaseTab(s.activeTab, s.key))
     s.activeTab = next
     s.holder = 'agent'
     s.pendingControl = false
@@ -857,7 +980,7 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
   function sendKeyEvent(event: 'down' | 'up', e: KeyboardEvent): void {
     const tab = s.activeTab
     if (!tab || s.holder !== 'person') return
-    enqueueInput({
+    const body: InputOf<'key'> = {
       profile: tab.profile,
       tab_id: tab.tab_id,
       type: 'key',
@@ -867,7 +990,9 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
       ...(event === 'down' && e.key === 'Enter' && { text: '\r' }),
       key_code: e.keyCode || 0,
       modifiers: eventModifiers(e),
-    })
+    }
+    if (event === 'down' && !e.repeat) s.keysDown.set(keyId(body), keyUp(body))
+    enqueueInput(body)
   }
 
   function sendText(text: string): void {
@@ -908,7 +1033,8 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
       const modCombo = e.ctrlKey || e.altKey
       if (modCombo || SPECIAL_KEYS.has(e.key)) {
         e.preventDefault()
-        if (!e.repeat) s.keysDown.add(e.code || e.key)
+        // Lifted on the tab while the person held on (skipLate): it is down there again at the next press.
+        if (e.repeat && !s.keysDown.has(e.code || e.key)) return
         sendKeyEvent('down', e)
       }
     }
@@ -990,14 +1116,7 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
     const onVisibility = () => {
       pageHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden'
       if (pageHidden) {
-        if (s.open && s.holder === 'person' && !hiddenTimer) {
-          hiddenTimer = setTimeout(() => {
-            hiddenTimer = null
-            if (!pageHidden || !s.open || s.holder !== 'person') return
-            releaseTab(s.activeTab, s.key, true)
-            changed()
-          }, deps.hiddenReleaseMs ?? HIDDEN_RELEASE_MS)
-        }
+        startHiddenTimer()
         return
       }
       clearHiddenTimer()
@@ -1007,7 +1126,7 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
     const onPagehide = () => {
       clearHiddenTimer()
       if (s.open && s.holder === 'person') {
-        releaseTab(s.activeTab, s.key, true)
+        void releaseTab(s.activeTab, s.key, 'pagehide')
       }
     }
 
@@ -1061,8 +1180,7 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
       if (!s.open) return
       const item = it()
       if (!item && s.connState !== 'gone') {
-        releaseTab(s.activeTab, s.key)
-        disconnect()
+        disconnect(releaseTab(s.activeTab, s.key))
         s.connState = 'gone'
       } else if (item && s.connState === 'gone') {
         void loadTabs()
@@ -1106,14 +1224,7 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
         clickCount = repeat ? Math.min(3, s.lastClick.count + 1) : 1
       }
       s.lastClick = { at: now, x: pt.x, y: pt.y, button, count: clickCount }
-      s.buttonsDown.set(button, {
-        x: pt.x,
-        y: pt.y,
-        clickCount,
-        ...(e.pointerId !== undefined && { pointerId: e.pointerId }),
-      })
-      s.pendingMove = null
-      enqueueInput({
+      const down: InputOf<'mouse'> = {
         profile: s.activeTab.profile,
         tab_id: s.activeTab.tab_id,
         type: 'mouse',
@@ -1123,7 +1234,13 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
         button,
         click_count: clickCount,
         modifiers: eventModifiers(e),
+      }
+      s.buttonsDown.set(button, {
+        up: { ...down, event: 'up', modifiers: 0 },
+        ...(e.pointerId !== undefined && { pointerId: e.pointerId }),
       })
+      s.pendingMove = null
+      enqueueInput(down)
     },
     onPointerUp(e) {
       if (!s.open || s.holder !== 'person' || !s.activeTab) return
@@ -1136,10 +1253,9 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
       }
       if (!button || !pt) return
       const tracked = s.buttonsDown.get(button)
-      s.buttonsDown.delete(button)
-      const clickCount = e.detail && e.detail > 0 ? Math.min(3, e.detail) : (tracked?.clickCount ?? 1)
+      const clickCount = e.detail && e.detail > 0 ? Math.min(3, e.detail) : (tracked?.up.click_count ?? 1)
       s.pendingMove = null
-      enqueueInput({
+      liftButton(button, {
         profile: s.activeTab.profile,
         tab_id: s.activeTab.tab_id,
         type: 'mouse',
@@ -1153,25 +1269,14 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
     },
     onPointerCancel(e) {
       if (!s.open || s.holder !== 'person' || !s.activeTab) return
-      for (const [button, info] of [...s.buttonsDown]) {
-        if (e.pointerId !== undefined && info.pointerId !== undefined && info.pointerId !== e.pointerId) continue
-        s.buttonsDown.delete(button)
-        enqueueInput({
-          profile: s.activeTab.profile,
-          tab_id: s.activeTab.tab_id,
-          type: 'mouse',
-          event: 'up',
-          x: info.x,
-          y: info.y,
-          button,
-          click_count: info.clickCount,
-          modifiers: 0,
-        })
+      for (const [button, held] of pressed()) {
+        if (e.pointerId !== undefined && held.pointerId !== undefined && held.pointerId !== e.pointerId) continue
+        liftButton(button, held.up)
       }
     },
     onPointerMove(e) {
       if (!s.open || s.holder !== 'person' || !s.activeTab) return
-      const pt = pointerPoint(e.clientX, e.clientY, s.buttonsDown.size > 0)
+      const pt = pointerPoint(e.clientX, e.clientY, pressed().length > 0)
       if (!pt) return
       s.pendingMove = {
         profile: s.activeTab.profile,
@@ -1221,8 +1326,7 @@ export function browserViewEngine(deps: BrowserViewDeps): BrowserViewEngine {
     },
     stop() {
       motion.stop()
-      releaseTab(s.activeTab, s.key)
-      disconnect()
+      disconnect(releaseTab(s.activeTab, s.key))
     },
   }
 }

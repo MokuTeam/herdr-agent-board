@@ -13,7 +13,7 @@ import {
 } from 'node:fs'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { useLanguage } from '../../src/core/lang.ts'
 import { sameDir } from '../../src/core/launch/names.ts'
@@ -21,8 +21,10 @@ import { defaultProfileDir, mergeProfiles, profileSet } from '../../src/core/pro
 import type { Item } from '../../src/core/types.ts'
 import { checkRequest } from '../../src/services/launch/request.ts'
 import { spareWorktreeRootTab, worktreeSubdir } from '../../src/services/launch/run.ts'
+import { codexHome, hooksQuestion, LOCKED_CONFIG, trustIn } from '../support/codex-hooks.ts'
 import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
-import { agyTrustScreen, trustScreen } from '../support/trust-screen.ts'
+import { agyTrustScreen, codexTrustScreen, trustScreen } from '../support/trust-screen.ts'
+import { stateFolder } from '../support/tunnel-board.ts'
 
 // biome-ignore lint/correctness/useHookAtTopLevel: a language setter, not a React hook
 useLanguage('en')
@@ -570,6 +572,12 @@ test('a new session through herdr (launch.agent): a tab in the chosen workspace,
   ])
   // The card existed before Claude did, so its first brief already names the lane.
   assert.equal(cardOf(box.cards, sid).category, 'acme')
+  // Its id is known from the start: no card waits on its pane, and herdr is not asked about it (#1506).
+  assert.equal(existsSync(join(box.cards, 'pane-wA_p9.json')), false)
+  assert.equal(
+    calls.some(a => a[0] === 'pane' && a[1] === 'get'),
+    false,
+  )
   assert.equal((await board()).launches.length, 1)
   noEnv(box)
 }, 30_000)
@@ -1163,7 +1171,8 @@ test('dismissing a running launch takes it off the board; it goes on and its ses
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
 // The trust tests act between the board's polls: the fake herdr's screens follow its call count
 // (`seq`), and a paced board reads them all before the test asks for "Trust". They keep the pace
-// of a real launch.
+// of a real launch. A sequence is its pane's own (`pane read <pane>`): the board also reads its
+// other Claude panes (services/resume-dialog.ts), and would take screens off a shared one.
 const UNPACED = { BOARD_TEST_PACE: '1' }
 const blocked = { result: { agent: { agent_session: { value: null }, agent_status: 'blocked', name: 'x' } } }
 const idle = { result: { agent: { agent_session: { value: null }, agent_status: 'idle', name: 'x' } } }
@@ -1202,7 +1211,7 @@ test('Claude asks to trust a new folder: the launch waits on its card, and on re
     ...HERDR,
     'agent start': { code: 'agent_not_ready', error: 'agent_not_ready: blocked during startup' },
     'agent get': blocked,
-    'pane read': { seq: [dialog('no'), dialog('no'), dialog('yes'), { text: 'Session renamed to: Fresh one' }] },
+    'pane read wA:p9': { seq: [dialog('no'), dialog('no'), dialog('yes'), { text: 'Session renamed to: Fresh one' }] },
   }
   box.state(state)
   const id = await started({
@@ -1236,7 +1245,7 @@ const trustedStart = (dir: string, rename: { text: string }[]) => ({
   ...HERDR,
   'agent start': { code: 'agent_not_ready', error: 'agent_not_ready: blocked during startup' },
   'agent get': idle,
-  'pane read': {
+  'pane read wA:p9': {
     seq: [
       { text: trustScreen(dir, { selected: 'no', width: 30 }) },
       { text: trustScreen(dir, { selected: 'no', width: 30 }) },
@@ -1304,6 +1313,180 @@ test('#798: without nodes a request that says trust is as before: the card asks,
   assert.deepEqual(promptsSent(box), [])
 }, 40_000)
 
+// Codex's folder question (#831): the same card, the same request, read by Codex's own words.
+const codexHeld = (dir: string, status: 'blocked' | 'idle', more: Parameters<typeof codexTrustScreen>[1] = {}) => ({
+  ...HERDR,
+  'agent start': { code: 'agent_not_ready', error: 'agent_not_ready: blocked during startup' },
+  'agent get': {
+    result: { agent: { agent: 'codex', agent_status: status, pane_id: 'wA:p9', tab_id: 'wA:t9', workspace_id: 'wA' } },
+  },
+  'pane read': { text: codexTrustScreen(dir, more) },
+  'agent read': { text: codexTrustScreen(dir, more) },
+})
+const codexReady = (dir: string) => ({
+  ...codexHeld(dir, 'idle'),
+  'pane read': { text: '› ' },
+  'agent read': { text: '› ' },
+})
+const codexStart = (cwd: string, more: Record<string, unknown> = {}) => ({
+  name: 'Codex fresh',
+  cwd,
+  category: 'acme',
+  workspace: { id: 'wA' },
+  agent: 'codex',
+  message: 'Run checks.',
+  ...more,
+})
+
+test('#831: Codex asks to trust a new folder: the card asks it, and one Enter goes only on request; herdr may call it blocked or idle', async () => {
+  for (const status of ['blocked', 'idle'] as const)
+    for (const message of ['Run checks.', '']) {
+      const { box, post, board, launched, started } = await boardServer({}, codexOnPath)
+      const dir = join(box.dir, 'a fresh project')
+      mkdirSync(dir)
+      box.state(codexHeld(dir, status, { width: 30 }))
+      const id = await started(codexStart(dir, { message }))
+      const held = await launchState(board, id, l => l?.state === 'trust', `${status}: never asked to trust`)
+      assert.equal(held.agent, 'codex')
+      // A narrow pane breaks the line at the space, which the card then lacks, as Claude's does.
+      const target = (held as { trustTarget?: { folder: string; scope: string } }).trustTarget
+      assert.equal(target?.folder.replaceAll(' ', ''), dir.replaceAll(' ', ''))
+      assert.equal(target?.scope, 'folder')
+      await sleep(200)
+      assert.deepEqual(keysSent(box), []) // not a key before the user says so
+      assert.equal((await post(`/api/launch/${id}/trust`, {})).status, 200)
+      assert.deepEqual(keysSent(box), ['wA:p9 enter'])
+      // The dialog is still drawn: nothing is typed into it.
+      await sleep(200)
+      assert.deepEqual(promptsSent(box), [])
+      box.state(codexReady(dir))
+      const l = await launched(id)
+      assert.equal(l.state, 'done', l.error)
+      assert.deepEqual(keysSent(box), ['wA:p9 enter'])
+      assert.deepEqual(promptsSent(box), message ? ['wA:p9 Run checks.'] : [])
+    }
+}, 60_000)
+
+test('#831: nothing goes to Codex when the dialog is not the one on the card any more', async () => {
+  const { box, post, board, started } = await boardServer({}, codexOnPath)
+  const dir = join(box.dir, 'unsure')
+  mkdirSync(dir)
+  const held = codexHeld(dir, 'blocked')
+  box.state(held)
+  const id = await started(codexStart(dir))
+  await launchState(board, id, l => l?.state === 'trust', 'never asked to trust')
+  for (const [what, text] of [
+    ['another folder', codexTrustScreen(join(box.dir, 'elsewhere'))],
+    ['the mark moved to Quit', codexTrustScreen(dir, { selected: 'no' })],
+    ['no mark', codexTrustScreen(dir, { selected: null })],
+    ['Claude asks', trustScreen(dir)],
+    ['a shell', '$ '],
+  ] as const) {
+    box.state({ ...held, 'pane read': { text } })
+    assert.equal((await post(`/api/launch/${id}/trust`, {})).status, 409, what)
+  }
+  assert.deepEqual(keysSent(box), [])
+  assert.deepEqual(promptsSent(box), [])
+}, 30_000)
+
+test('#831: after the folder Codex asks about its hooks: the card says it waits in herdr, and no key goes there', async () => {
+  const { box, post, board, launched, started } = await boardServer({}, codexOnPath)
+  const dir = join(box.dir, 'with hooks')
+  mkdirSync(dir)
+  box.state(codexHeld(dir, 'idle'))
+  const id = await started(codexStart(dir))
+  await launchState(board, id, l => l?.state === 'trust', 'never asked to trust')
+  assert.equal((await post(`/api/launch/${id}/trust`, {})).status, 200)
+  const text =
+    '  2 hooks need review before they can run\n\n› 1. Review hooks\n  2. Continue without trusting\n\n  Press enter to confirm'
+  box.state({ ...codexHeld(dir, 'idle'), 'pane read': { text }, 'agent read': { text } })
+  assert.equal((await launchState(board, id, l => l?.state === 'waiting', 'the hooks went unnoticed')).step, 'dialog')
+  assert.equal((await post(`/api/launch/${id}/trust`, {})).status, 409)
+  assert.deepEqual([keysSent(box), promptsSent(box)], [['wA:p9 enter'], []])
+  box.state(codexReady(dir))
+  assert.equal((await launched(id)).state, 'done')
+  assert.deepEqual([keysSent(box), promptsSent(box)], [['wA:p9 enter'], ['wA:p9 Run checks.']])
+}, 30_000)
+
+test("#1565: a Codex start has the board's own hooks trusted before it; at a question about them all the same the card waits and no key goes", async () => {
+  let home = ''
+  const { box, board, launched, started } = await boardServer({}, b => {
+    const env = codexOnPath(b)
+    home = codexHome(env.CODEX_HOME, { foreign: ['Stop'], config: '' })
+    return env
+  })
+  const dir = join(box.dir, 'our hooks')
+  mkdirSync(dir)
+  box.state(codexReady(dir))
+  assert.equal((await launched(await started(codexStart(dir)))).state, 'done')
+  const trusted = Object.keys(trustIn(home))
+  assert.equal(trusted.length, 3)
+  assert.equal(
+    trusted.some(key => key.endsWith(':stop:0:0')),
+    false,
+  )
+  // A config.toml the board cannot edit: ours alone are asked about, and the owner answers.
+  codexHome(home, { config: LOCKED_CONFIG })
+  const question = { text: hooksQuestion(3) }
+  const before = promptsSent(box)
+  for (const status of ['blocked', 'idle'] as const) {
+    box.state({ ...codexHeld(dir, status), 'pane read': question, 'agent read': question })
+    const id = await started(codexStart(dir))
+    await launchState(board, id, l => l?.state === 'waiting', `${status}: never asked the owner`)
+    await sleep(200)
+    assert.deepEqual([keysSent(box), promptsSent(box)], [[], before], status)
+  }
+}, 40_000)
+
+test('#831: a Codex herdr calls idle before its question is drawn, or whose screen cannot be read, gets no first message yet', async () => {
+  for (const [what, read] of [
+    ['nothing drawn', { text: '' }],
+    ['a read that fails', { code: 'timeout', error: 'timeout: the pane did not answer' }],
+  ] as const) {
+    const { box, post, board, launched, started } = await boardServer({}, codexOnPath)
+    const dir = join(box.dir, 'slow to draw')
+    mkdirSync(dir)
+    const state = { ...codexHeld(dir, 'idle'), 'agent start': HERDR['agent start'] }
+    box.state({ ...state, 'pane read': read, 'agent read': read })
+    const id = await started(codexStart(dir))
+    await until(() => box.calls().filter(a => a[0] === 'agent' && a[1] === 'read').length >= 2)
+    assert.deepEqual(promptsSent(box), [], what)
+    box.state(state)
+    await launchState(board, id, l => l?.state === 'trust', `${what}: never asked to trust`)
+    assert.deepEqual([keysSent(box), promptsSent(box)], [[], []], what)
+    assert.equal((await post(`/api/launch/${id}/trust`, {})).status, 200)
+    box.state(codexReady(dir))
+    const l = await launched(id)
+    assert.equal(l.state, 'done', l.error)
+    assert.deepEqual([keysSent(box), promptsSent(box)], [['wA:p9 enter'], ['wA:p9 Run checks.']], what)
+  }
+}, 40_000)
+
+test('#831: a placed Codex start with --trust is answered by the board itself, as Claude’s; without nodes the word is not taken', async () => {
+  for (const nodes of [true, false]) {
+    const { box, board, launched, started } = await boardServer(nodes ? { nodes: {} } : {}, codexOnPath)
+    const dir = join(box.dir, 'a placed project')
+    mkdirSync(dir)
+    const shown = { text: codexTrustScreen(dir) }
+    box.state({
+      ...codexReady(dir),
+      'agent start': { code: 'agent_not_ready', error: 'agent_not_ready: blocked during startup' },
+      'pane read wA:p9': nodes ? { seq: [shown, shown, { text: '› ' }] } : shown,
+      ...(!nodes && { 'agent read': shown }),
+    })
+    const id = await started(codexStart(dir, { trust: true }))
+    if (nodes) {
+      const l = await launched(id)
+      assert.equal(l.state, 'done', l.error)
+      assert.deepEqual([keysSent(box), promptsSent(box)], [['wA:p9 enter'], ['wA:p9 Run checks.']])
+    } else {
+      await launchState(board, id, l => l?.state === 'trust', 'never asked to trust')
+      await sleep(200)
+      assert.deepEqual([keysSent(box), promptsSent(box)], [[], []])
+    }
+  }
+}, 40_000)
+
 test('#898: a placed agy start with --trust passes --trust to spawn-agent, and run.ts handles agyTrustScreen on herdrLauncher', async () => {
   // 1. spawnAgentLauncher passes --trust when l.trust is true and omits it when unset.
   const builtin = await boardServer({ nodes: {}, launch: { agy: ['agy', '--dangerously-skip-permissions'] } })
@@ -1331,7 +1514,7 @@ test('#898: a placed agy start with --trust passes --trust to spawn-agent, and r
     ...HERDR,
     'pane run': { result: null },
     'pane get': { seq: [{ result: { pane: { pane_id: 'wA:p9', agent: null } } }, agyBlocked, agyReady] },
-    'pane read': { seq: [{ text: agyTrustScreen(dir1) }, { text: 'Conversation renamed to: Agy One\n' }] },
+    'pane read wA:p9': { seq: [{ text: agyTrustScreen(dir1) }, { text: 'Conversation renamed to: Agy One\n' }] },
   })
   const l1 = await builtin.launched(
     await builtin.started({
@@ -1361,7 +1544,7 @@ test('#898: a placed agy start with --trust passes --trust to spawn-agent, and r
     ...HERDR,
     'agent start': { code: 'agent_not_ready', error: 'agent_not_ready: blocked during startup' },
     'agent get': { result: { agent: { agent: 'agy', agent_status: 'idle', agent_session: { value: AGY_ID } } } },
-    'pane read': {
+    'pane read wA:p9': {
       seq: [
         { text: agyTrustScreen(dir2, { selected: 'no' }) },
         { text: agyTrustScreen(dir2, { selected: 'no' }) },
@@ -1397,7 +1580,7 @@ test('#898: a placed agy start with --trust passes --trust to spawn-agent, and r
     'pane run': { result: null },
     'pane get': { seq: [{ result: { pane: { pane_id: 'wA:p9', agent: null } } }, claudeBlocked] },
     'agent get': idle,
-    'pane read': {
+    'pane read wA:p9': {
       seq: [
         { text: trustScreen(dir3, { selected: 'yes' }) },
         { text: trustScreen(dir3, { selected: 'yes' }) },
@@ -1497,13 +1680,80 @@ test("herdr's own start, the name not taken: a dialog in its place holds the fir
   })
   const held = await launchState(board, id, l => l?.state === 'waiting', 'the dialog did not hold the start')
   assert.equal(held.step, 'dialog')
-  // herdr's start called it ready, so its name went before the board read the screen, as before.
-  assert.deepEqual(promptsSent(box), ['wA:p9 /rename Fresh one'])
+  // Zero input before the dialog is answered (#1252): neither /rename nor the first message.
+  assert.deepEqual(promptsSent(box), [])
   box.state({ ...state, 'agent read': { text: SCREEN('') }, 'pane read': { text: 'Session renamed to: Fresh one' } })
   const l = await launched(id)
   assert.equal(l.state, 'done', l.error)
-  // The name typed while the dialog was up went to the dialog: it is typed once more, then the message.
-  assert.deepEqual(promptsSent(box), ['wA:p9 /rename Fresh one', 'wA:p9 /rename Fresh one', 'wA:p9 Say hello.'])
+  // After the dialog is answered, /rename goes once, then the first message once.
+  assert.deepEqual(promptsSent(box), ['wA:p9 /rename Fresh one', 'wA:p9 Say hello.'])
+}, 30_000)
+
+test('Codex launch with reported idle + model chooser holds before brief, ignores unavailable read, then sends brief once (#1252)', async () => {
+  const { box, board, launched, started } = await boardServer({ launch: { agent: 'codex' } })
+  const dir = join(box.dir, 'codex project')
+  mkdirSync(dir)
+  const chooser = [
+    '  GPT-5.6 Sol retires on December 23, 2026.',
+    '  Switch to GPT-6.2 Sol to continue working in Codex.',
+    '',
+    '  › Switch to GPT-6.2 Sol (recommended)',
+    '    Keep current model for now',
+    '',
+    '  Enter to confirm · Esc to cancel',
+  ].join('\n')
+  const state = {
+    ...HERDR,
+    'agent start': {
+      result: {
+        agent: { agent: 'codex', pane_id: 'wA:p9', tab_id: 'wA:t9', workspace_id: 'wA', agent_status: 'idle' },
+      },
+    },
+    'agent get': {
+      result: {
+        agent: { agent: 'codex', pane_id: 'wA:p9', tab_id: 'wA:t9', workspace_id: 'wA', agent_status: 'idle' },
+      },
+    },
+    'agent read': { text: chooser },
+  }
+  box.state(state)
+  const id = await started({
+    name: 'Codex fresh',
+    cwd: dir,
+    category: 'acme',
+    workspace: { id: 'wA' },
+    message: 'Run checks.',
+  })
+  const held = await launchState(board, id, l => l?.state === 'waiting', 'the Codex chooser did not hold the start')
+  assert.equal(held.step, 'dialog')
+  assert.equal(held.pane, 'wA:p9')
+  assert.deepEqual(promptsSent(box), [])
+  // An unavailable read while the chooser was confirmed must NOT be treated as answered.
+  box.state({ ...state, 'agent read': { text: '' } })
+  await Bun.sleep(100)
+  assert.deepEqual(promptsSent(box), [])
+  // Once the composer is back, the brief is sent exactly once.
+  box.state({ ...state, 'agent read': { text: '› ' } })
+  const l = await launched(id)
+  assert.equal(l.state, 'done', l.error)
+  assert.deepEqual(promptsSent(box), ['wA:p9 Run checks.'])
+}, 30_000)
+
+test('fresh Claude launch without a brief skips /rename when Code Mode dialog is up (#1252)', async () => {
+  const { box, launched, started } = await boardServer(VIA_HERDR)
+  const dir = join(box.dir, 'no-brief')
+  mkdirSync(dir)
+  box.state({ ...HERDR, 'pane read': { text: CODE_MODE }, 'agent read': { text: CODE_MODE } })
+  const id = await started({
+    name: 'Quiet one',
+    cwd: dir,
+    category: 'acme',
+    workspace: { id: 'wA' },
+  })
+  const l = await launched(id)
+  assert.equal(l.state, 'done', l.error)
+  // Zero /rename and zero Enter sent into the open Code Mode dialog.
+  assert.deepEqual(promptsSent(box), [])
 }, 30_000)
 
 test('a dialog held at the start is dropped with its tab; a start with no first message is not held for its name (#602)', async () => {
@@ -1565,7 +1815,7 @@ test('text the owner typed is never written over: the first message is refused a
   mkdirSync(dir2)
   empty.box.state({
     ...trustedThen(dir2, SCREEN('')),
-    'pane read': {
+    'pane read wA:p9': {
       seq: [{ text: trustScreen(dir2) }, { text: trustScreen(dir2) }, { text: 'Session renamed to: Fresh one' }],
     },
   })
@@ -1720,7 +1970,7 @@ test('a launcher that gives up at the trust dialog: the launch is kept, and once
     ...HERDR,
     'agent get': blocked,
     'agent list': { result: { agents: [] } },
-    'pane read': { seq: [trusted, trusted, { text: 'Session renamed to: Will fail' }] },
+    'pane read wT:p9': { seq: [trusted, trusted, { text: 'Session renamed to: Will fail' }] },
   }
   box.state(state)
   const id = await started({
@@ -2186,6 +2436,7 @@ test('a profile that starts pi: pi with the board’s id, named with /name, brie
   await until(() => existsSync(card), 5000)
   assert.deepEqual(JSON.parse(readFileSync(card, 'utf8')), {
     key: file,
+    spawnName: 'Pi job',
     category: 'acme',
     profileWant: 'work',
     updatedAt: JSON.parse(readFileSync(card, 'utf8')).updatedAt,
@@ -2292,6 +2543,7 @@ test('Codex on PATH (#426): offered with its models; a start goes through herdr�
   box.state({
     ...HERDR,
     'agent get': { result: { agent: { agent: 'codex', agent_session: { value: S }, agent_status: 'idle' } } },
+    'agent read': { text: '› ' },
   })
   const dir = join(box.dir, 'Codex – проект 100%')
   mkdirSync(dir)
@@ -2311,6 +2563,8 @@ test('Codex on PATH (#426): offered with its models; a start goes through herdr�
     'gpt-6.1-sol',
     '-c',
     'model_reasoning_effort="high"',
+    '-c',
+    'check_for_update_on_startup=false',
   ])
   // No Claude profile: neither its env on the tab, nor its arguments, nor a session id Codex would not take.
   assert.equal(callOf(box, 'tab', 'create').includes('--env'), false)
@@ -2360,7 +2614,14 @@ test('a Codex from the window gets --no-daemon when its --help lists it, so the 
   )
   assert.equal(l.state, 'done', l.error)
   const start = callOf(box, 'agent', 'start')
-  assert.deepEqual(start.slice(start.indexOf('--')), ['--', '--model', 'gpt-6.1-sol', '--no-daemon'])
+  assert.deepEqual(start.slice(start.indexOf('--')), [
+    '--',
+    '--model',
+    'gpt-6.1-sol',
+    '--no-daemon',
+    '-c',
+    'check_for_update_on_startup=false',
+  ])
 }, 60_000)
 
 test('Codex from the window with codexHome in config.json: the tab gets CODEX_HOME; a Claude start beside it does not', async () => {
@@ -2371,6 +2632,7 @@ test('Codex from the window with codexHome in config.json: the tab gets CODEX_HO
   box.state({
     ...HERDR,
     'agent get': { result: { agent: { agent: 'codex', agent_session: { value: S }, agent_status: 'idle' } } },
+    'agent read': { text: '› ' },
   })
   const dir = join(box.dir, 'Codex – проект')
   mkdirSync(dir)
@@ -2389,6 +2651,264 @@ test('Codex from the window with codexHome in config.json: the tab gets CODEX_HO
       .filter(a => a[0] === 'tab' && a[1] === 'create')
       .at(-1) ?? []
   assert.equal(claudeTab.join(' ').includes('CODEX_HOME'), false)
+}, 60_000)
+
+test('#1571: a new Codex in a worktree or a linked workspace herdr has just opened gets codexHome in a tab of its own; without it, and for Claude, the first pane is taken as before', async () => {
+  const S = '01a1e9a1-0037-7510-b480-5ee1c3f01e5d'
+  const own = (agent: string, dedicated: boolean) => agent === 'codex' && dedicated
+  for (const [what, place, agent, dedicated] of [
+    ['worktree', 'worktree', 'codex', true],
+    ['linked workspace', 'open', 'codex', true],
+    ['no codexHome', 'worktree', 'codex', false],
+    ['no codexHome, linked workspace', 'open', 'codex', false],
+    ['Claude', 'worktree', 'claude', true],
+  ] as const) {
+    const homeIn = (box: Sandbox) => join(box.dir, 'herdr codex 100%')
+    // With launch.agent the board offers no Codex.
+    const launch = agent === 'claude' ? LINKED.launch : { linkedWorkspaces: true }
+    const cfg = (box: Sandbox) => ({ launch, ...(dedicated && { codexHome: homeIn(box) }) })
+    let usual = ''
+    const { box, started, launched } = await boardServer(cfg, b => {
+      const env = codexOnPath(b)
+      usual = codexHome(env.CODEX_HOME)
+      return { ...env, PATH: `${env.PATH}${delimiter}${process.env.PATH ?? ''}` }
+    })
+    writeConfig(box, cfg(box))
+    codexHome(homeIn(box))
+    const repo = join(box.dir, 'Repo проект')
+    mkdirSync(repo)
+    const git = (...args: string[]) =>
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], {
+        cwd: repo,
+        stdio: 'pipe',
+      })
+    git('init', '-q', '-b', 'main')
+    git('commit', '-q', '--allow-empty', '-m', 'init')
+    const opened = {
+      result: {
+        already_open: false,
+        workspace: { workspace_id: 'wN', label: 'EA-1' },
+        tab: { tab_id: 'wN:t1' },
+        root_pane: { pane_id: 'wN:p1', terminal_id: 'term-1' },
+      },
+    }
+    box.state({
+      ...HERDR,
+      'worktree create': opened,
+      'worktree open': opened,
+      'pane list': { result: { panes: [{ pane_id: 'wN:p1', agent: null, tab_id: 'wN:t1', terminal_id: 'term-1' }] } },
+      ...(agent === 'codex' && {
+        'agent get': { result: { agent: { agent, agent_session: { value: S }, agent_status: 'idle' } } },
+        'agent read': { text: '› ' },
+      }),
+    })
+    const l = await launched(
+      await started({
+        name: 'EA-1',
+        cwd: repo,
+        category: 'acme',
+        ...(agent === 'codex' && { agent }),
+        ...(place === 'worktree'
+          ? { workspace: { id: 'wA' }, worktree: { branch: 'EA-1' } }
+          : { workspace: { create: 'EA-1' } }),
+      }),
+    )
+    assert.equal(l.state, 'done', `${what}: ${l.error}`)
+    assert.equal(l.workspaceId, 'wN', what)
+    const start = callOf(box, 'agent', 'start')
+    const pane = start[start.indexOf('--pane') + 1]
+    const tabs = box.calls().filter(a => a[0] === 'tab' && a[1] === 'create')
+    const closed = box.calls().some(a => a.join(' ') === 'tab close wN:t1')
+    const renamed = box.calls().filter(a => a[0] === 'tab' && a[1] === 'rename')
+    // Only the tab the session runs in has its name (#1588): one opened for it is made with it.
+    assert.deepEqual(renamed, own(agent, dedicated) ? [] : [['tab', 'rename', 'wN:t1', 'EA-1']], what)
+    const trusted = (dir: string) => existsSync(join(dir, 'config.toml')) && Object.keys(trustIn(dir)).length === 3
+    if (own(agent, dedicated)) {
+      assert.equal(pane, 'wA:p9', what)
+      assert.equal(tabs.length, 1, what)
+      assert.equal(tabs[0]?.[tabs[0].indexOf('--workspace') + 1], 'wN', what)
+      assert.deepEqual(tabs[0]?.slice(-3), ['--env', `CODEX_HOME=${homeIn(box)}`, '--no-focus'], what)
+      // The tab it came with goes as after a profile's start: a linked workspace's only on Windows (#888).
+      assert.equal(closed, place === 'worktree' || process.platform === 'win32', what)
+    } else assert.deepEqual([pane, tabs, closed], ['wN:p1', [], false], what)
+    // Our hooks are trusted in the home the session runs in, and in no other.
+    assert.deepEqual(
+      [trusted(homeIn(box)), trusted(usual)],
+      [own(agent, dedicated), agent === 'codex' && !dedicated],
+      what,
+    )
+  }
+}, 120_000)
+
+test('#1588: a Claude start in a tab of its own leaves the name of the tab its workspace came with; one that takes that tab names it', async () => {
+  for (const [place, profile] of [
+    ['linked workspace', 'work'],
+    ['worktree that exists', 'work'],
+    ['linked workspace', 'default'],
+    ['worktree that exists', 'default'],
+  ] as const) {
+    const what = `${place}, ${profile}`
+    const { box, started, launched } = await boardServer(b => ({ ...LINKED, ...PROFILES(b) }), {
+      PATH: process.env.PATH ?? '',
+    })
+    const repo = join(box.dir, 'Repo')
+    mkdirSync(repo)
+    const git = (...args: string[]) =>
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], {
+        cwd: repo,
+        stdio: 'pipe',
+      })
+    git('init', '-q', '-b', 'main')
+    git('commit', '-q', '--allow-empty', '-m', 'init')
+    if (place !== 'linked workspace') git('worktree', 'add', '-q', '-b', 'EA-1', join(box.dir, 'Repo-wt', 'EA-1'))
+    box.state({
+      ...HERDR,
+      'worktree open': {
+        result: {
+          already_open: false,
+          workspace: { workspace_id: 'wN', label: 'EA-1' },
+          tab: { tab_id: 'wN:t1' },
+          root_pane: { pane_id: 'wN:p1', terminal_id: 'term-1' },
+        },
+      },
+      'pane list': { result: { panes: [{ pane_id: 'wN:p1', agent: null, tab_id: 'wN:t1', terminal_id: 'term-1' }] } },
+    })
+    const l = await launched(
+      await started({
+        name: 'EA-1',
+        cwd: repo,
+        category: 'acme',
+        profile,
+        ...(place === 'linked workspace'
+          ? { workspace: { create: 'EA-1' } }
+          : { workspace: { id: 'wA' }, worktree: { branch: 'EA-1' } }),
+      }),
+    )
+    assert.equal(l.state, 'done', `${what}: ${l.error}`)
+    const tabs = (verb: string) => box.calls().filter(a => a[0] === 'tab' && a[1] === verb)
+    const labels = tabs('create').map(a => a[a.indexOf('--label') + 1])
+    const own = profile === 'work'
+    assert.deepEqual([labels, tabs('rename')], own ? [['EA-1'], []] : [[], [['tab', 'rename', 'wN:t1', 'EA-1']]], what)
+    // Which one goes is as it was: a linked workspace's bare tab only on Windows (#888).
+    const goes = own && place === 'linked workspace' && process.platform === 'win32'
+    assert.deepEqual(tabs('close'), goes ? [['tab', 'close', 'wN:t1']] : [], what)
+  }
+}, 120_000)
+
+test('#1594: launch.command gets no tab from the board in a workspace herdr opens for it; the empty first one goes, one that was open stays', async () => {
+  for (const [place, profile, envFile] of [
+    ['linked workspace', 'work', false],
+    ['linked workspace', 'default', true],
+    ['linked workspace', 'default', false],
+    ['linked workspace already open', 'work', false],
+    ['worktree that exists', 'work', false],
+    ['new worktree', 'work', false],
+  ] as const) {
+    const what = `${place}, ${profile}${envFile ? ', env file' : ''}`
+    const box0 = await sandbox()
+    const record = join(box0.dir, 'launcher.json')
+    const command = [process.execPath, launcher, record, '-Name', '{name}', '-Workspace', '{workspace}']
+    const { box, started, launched } = await boardServer(
+      b => ({ launch: { command, linkedWorkspaces: true }, ...PROFILES(b) }),
+      { PATH: process.env.PATH ?? '' },
+    )
+    if (envFile) {
+      const env = join(stateFolder(box), 'node', 'env')
+      mkdirSync(env, { recursive: true })
+      writeFileSync(join(env, 'default.env'), 'DOCS=1\n')
+    }
+    const repo = join(box.dir, 'Repo')
+    mkdirSync(repo)
+    const git = (...args: string[]) =>
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], {
+        cwd: repo,
+        stdio: 'pipe',
+      })
+    git('init', '-q', '-b', 'main')
+    git('commit', '-q', '--allow-empty', '-m', 'init')
+    if (place === 'worktree that exists') git('worktree', 'add', '-q', '-b', 'EA-1', join(box.dir, 'Repo-wt', 'EA-1'))
+    const wasOpen = place === 'linked workspace already open'
+    const opened = {
+      result: {
+        already_open: wasOpen,
+        workspace: { workspace_id: 'wN', label: 'EA-1' },
+        tab: { tab_id: 'wN:t1' },
+        root_pane: { pane_id: 'wN:p1', terminal_id: 'term-1' },
+      },
+    }
+    box.state({
+      ...HERDR,
+      'worktree create': opened,
+      'worktree open': opened,
+      'pane list': { result: { panes: [{ pane_id: 'wN:p1', agent: null, tab_id: 'wN:t1', terminal_id: 'term-1' }] } },
+    })
+    const l = await launched(
+      await started({
+        name: 'EA-1',
+        cwd: repo,
+        category: 'acme',
+        profile,
+        ...(place.startsWith('linked')
+          ? { workspace: { create: 'EA-1' } }
+          : { workspace: { id: 'wA' }, worktree: { branch: 'EA-1' } }),
+      }),
+    )
+    assert.equal(l.state, 'done', `${what}: ${l.error}`)
+    assert.equal(l.pane, 'wT:p7', what)
+    // The launcher is told the workspace and the profile, as before.
+    const ran = JSON.parse(readFileSync(record, 'utf8'))
+    assert.deepEqual([ran.workspace, ran.configDir], ['wN', profile === 'work' ? workDirOf(box) : null], what)
+    const tabs = (verb: string) => box.calls().filter(a => a[0] === 'tab' && a[1] === verb)
+    assert.deepEqual([tabs('create'), tabs('rename')], [[], []], what)
+    assert.deepEqual(tabs('close'), wasOpen ? [] : [['tab', 'close', 'wN:t1']], what)
+  }
+}, 120_000)
+
+test('#1588: a Codex gets the variables of the node’s env file beside CODEX_HOME of its own home, none of a Claude profile’s, and no value reaches an error or a log', async () => {
+  const CANARY = 'Bearer c4n4ry x'
+  const S = '01a1e9a1-0037-7510-b480-5ee1c3f01e5f'
+  for (const dedicated of [true, false]) {
+    const homeIn = (box: Sandbox) => join(box.dir, 'herdr codex 100%')
+    const cfg = (box: Sandbox) => ({ ...PROFILES(box), ...(dedicated && { codexHome: homeIn(box) }) })
+    const { box, proc, board, started, launched } = await boardServer(cfg, codexOnPath)
+    writeConfig(box, cfg(box))
+    const env = join(stateFolder(box), 'node', 'env')
+    const theirs = join(box.dir, 'home in the file')
+    mkdirSync(env, { recursive: true })
+    writeFileSync(
+      join(env, 'default.env'),
+      `CODEX_HOME='${theirs}'\nMCP_DOCS_AUTHORIZATION='${CANARY}'\nCLAUDE_CONFIG_DIR=/elsewhere\n`,
+    )
+    writeFileSync(join(env, 'work.env'), 'WORK_ONLY=1\n')
+    const herdr = {
+      ...HERDR,
+      'agent get': { result: { agent: { agent: 'codex', agent_session: { value: S }, agent_status: 'idle' } } },
+      'agent read': { text: '› ' },
+    }
+    box.state(herdr)
+    const dir = join(box.dir, 'Codex')
+    mkdirSync(dir)
+    const job = { cwd: dir, category: 'acme', workspace: { id: 'wA' }, agent: 'codex', profile: 'work' }
+    const l = await launched(await started({ ...job, name: 'Codex env' }))
+    assert.equal(l.state, 'done', l.error)
+    const tab = callOf(box, 'tab', 'create')
+    const given = tab.flatMap((a, i) => (tab[i - 1] === '--env' ? [a] : [])).sort()
+    // The home is config.json's codexHome or Codex's own, never the file's: the board looks in no other (#1593).
+    const home = dedicated ? [`CODEX_HOME=${homeIn(box)}`] : []
+    assert.deepEqual(given, [...home, `MCP_DOCS_AUTHORIZATION=${CANARY}`])
+    // herdr's words that quote what it was given.
+    box.state({ ...herdr, 'tab create': { error: `bad argument MCP_DOCS_AUTHORIZATION=${CANARY}` } })
+    const failed = await launched(await started({ ...job, name: 'Codex fails' }))
+    assert.equal(failed.state, 'failed')
+    assert.match(failed.error, /bad argument MCP_DOCS_AUTHORIZATION=/)
+    const page = JSON.stringify(await board())
+    proc.kill()
+    const { stdout, stderr } = await proc.exited
+    const said = [page, stdout, stderr, JSON.stringify(proc.messages)].join('\n')
+    assert.match(said, /launch Codex fails .*bad argument/)
+    assert.match(said, /CODEX_HOME in default\.env is left out for a Codex/)
+    assert.equal(said.includes('c4n4ry') || said.includes('home in the file'), false)
+  }
 }, 60_000)
 
 test('the new-session window is told the board’s default: launch.default when the board offers that agent, else Claude Code', async () => {
@@ -2507,6 +3027,7 @@ test('a start that asks for agy writes the start card with the lane and spawn-ag
   assert.equal(card.category, 'acme')
   assert.equal(card.profileWant, 'default')
   assert.equal(card.name, undefined)
+  assert.equal(card.spawnName, 'Agy job')
   assert.deepEqual(readdirSync(box.cards), [`${AGY_ID}.json`])
 }, 40_000)
 
@@ -2952,3 +3473,60 @@ test('the new-session window is told whether the launcher takes a model: its own
     assert.equal(options.takesModel, takes, what)
   }
 }, 90_000)
+
+test('a start names its sub-lane only while sub-lanes are on (#1251)', async () => {
+  useLanguage('en')
+  const here = fileURLToPath(new URL('.', import.meta.url))
+  const on = { categories: [{ id: 'work', title: 'Work', color: 'blue', paths: [] }], subLanes: true }
+  const ask = (extra: Record<string, unknown>, subLanes?: boolean) =>
+    checkRequest(
+      { name: 'A', cwd: here, workspace: { id: 'w2' }, category: 'work', ...extra },
+      { codexFork: true, ...(subLanes !== undefined && { subLanes: subLanes ? on : null }) },
+    )
+  // Off: not looked at, the launch as before.
+  for (const off of [await ask({ subLane: 'ui' }), await ask({ subLane: 'Bad Sub' }, false)]) {
+    assert.ok(off.ok, JSON.stringify(off))
+    assert.equal('subLane' in off.launch, false)
+  }
+  const named = await ask({ subLane: ' UI ' }, true)
+  assert.ok(named.ok, JSON.stringify(named))
+  assert.equal(named.launch.subLane, 'ui')
+  // None named: the lane itself.
+  for (const none of [await ask({}, true), await ask({ subLane: '' }, true), await ask({ subLane: null }, true)]) {
+    assert.ok(none.ok, JSON.stringify(none))
+    assert.equal(none.launch.subLane, '')
+  }
+  assert.deepEqual(await ask({ subLane: 'a/b' }, true), {
+    ok: false,
+    field: 'subLane',
+    error: 'The board has no lane work/a/b',
+  })
+})
+
+test("a New session start that names no sub-lane gets its folder's, in its folder's lane only (#1251)", async () => {
+  useLanguage('en')
+  const here = fileURLToPath(new URL('.', import.meta.url))
+  const routed = {
+    categories: [{ id: 'work', title: 'Work', color: 'blue', paths: [], subLanes: [{ id: 'ui', paths: [here] }] }],
+    subLanes: true,
+  }
+  const sub = async (extra: Record<string, unknown>, subLanes: typeof routed | null = routed) => {
+    const r = await checkRequest(
+      { name: 'A', cwd: here, workspace: { id: 'w2' }, category: 'work', ...extra },
+      { codexFork: true, subLanes },
+    )
+    assert.ok(r.ok, JSON.stringify(r))
+    return r.launch.subLane
+  }
+  assert.equal(await sub({}), 'ui')
+  // Another lane picked in that folder: the lane itself.
+  assert.equal(await sub({ category: 'other' }), '')
+  // Named: as named; '' or null: the lane itself (a fork's, a handoff's of a card in the lane itself).
+  assert.equal(await sub({ subLane: 'api' }), 'api')
+  assert.equal(await sub({ subLane: '' }), '')
+  assert.equal(await sub({ subLane: null }), '')
+  // An agent's start resolved its own (spawn-agent: a bare --lane is the lane itself).
+  assert.equal(await sub({ byHand: false }), '')
+  // Off: nothing read, though config.json routes the folder.
+  assert.equal(await sub({}, null), undefined)
+})

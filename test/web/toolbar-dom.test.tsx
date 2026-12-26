@@ -250,6 +250,8 @@ function sampleData(): BoardPayload {
 async function mountToolbar(
   opts: {
     filter?: string[]
+    idleCollapsed?: boolean
+    open?: string
     query?: string
     device?: string
     devices?: BoardDevice[]
@@ -261,7 +263,13 @@ async function mountToolbar(
   const root = createRoot(host)
   const val = support.board({
     data: { ...sampleData(), ...(opts.devices && { devices: opts.devices }) },
-    ui: { filter: opts.filter ?? [], query: opts.query ?? '', ...(opts.device && { device: opts.device }) },
+    ui: {
+      filter: opts.filter ?? [],
+      query: opts.query ?? '',
+      idleCollapsed: !!opts.idleCollapsed,
+      open: opts.open ?? null,
+      ...(opts.device && { device: opts.device }),
+    },
   })
   await act(async () => {
     root.render(
@@ -279,6 +287,18 @@ async function mountToolbar(
   mounted.push(() => act(async () => root.unmount()))
   await frames()
 }
+
+test('Idle stays narrow when its session opens with sub-lanes off', async () => {
+  await mountToolbar({ idleCollapsed: true, open: 'e' })
+  expect(need('.col-head[data-col="idle"] button').getAttribute('aria-expanded')).toBe('false')
+  expect(document.documentElement.style.getPropertyValue('--cols')).toEndWith(' 0.000fr)')
+})
+
+test('search makes room for Idle results without changing the saved choice', async () => {
+  await mountToolbar({ idleCollapsed: true, query: 'atlas' })
+  expect(need('.col-head[data-col="idle"] button').getAttribute('aria-expanded')).toBe('false')
+  expect(document.documentElement.style.getPropertyValue('--cols')).toEndWith(' 1.000fr)')
+})
 
 test('scrolling down folds the lane strip and reveals #toolbar-peek with active lane; clicking peek or scrolling up restores it', async () => {
   await mountToolbar({ filter: ['core', 'web'] })
@@ -422,4 +442,29 @@ test('toolbar filter peek normalises "local" device title to the device id (#758
   const peek = need('#toolbar-peek')
   expect(peek.getAttribute('title')).toContain('server-2')
   expect(peek.getAttribute('title')).not.toMatch(/Local/i)
+})
+
+// Measuring both ends of the spring briefly gives the filters their folded height. Chromium can
+// clamp to that shorter page before the spring has moved, then report the scroll in frame two.
+test('jumping to the last card keeps the floor and the seasonal frog in view during a fold (#1215, #1223)', async () => {
+  await mountToolbar()
+  const filters = need('#toolbar-filters')
+  Object.defineProperty(filters, 'offsetHeight', {
+    get: () => (filters.hasAttribute('data-moving') ? 36 : filters.hasAttribute('data-folded') ? 0 : 36),
+  })
+  world.scroll = world.page - world.view
+  await act(async () => {
+    dom.window.dispatchEvent(new dom.window.Event('scroll'))
+  })
+  await frames(1)
+  expect(filters.hasAttribute('data-folded')).toBe(true)
+  world.scroll -= 36
+  await act(async () => {
+    dom.window.dispatchEvent(new dom.window.Event('scroll'))
+  })
+  await frames()
+  expect(filters.hasAttribute('data-folded')).toBe(true)
+  // A real upward scroll after the spring still opens it.
+  await scrollTo(world.scroll - 80)
+  expect(filters.hasAttribute('data-folded')).toBe(false)
 })

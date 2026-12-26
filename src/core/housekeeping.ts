@@ -241,6 +241,7 @@ export type ProfileKeepReason =
   | 'not-managed'
   | 'excluded'
   | 'leased'
+  | 'active-watch'
   | 'awake-session'
   | 'recent'
 
@@ -588,7 +589,9 @@ export function planMemoryGuard(input: {
       item.attention === 'decision' ||
       item.attention === 'ask' ||
       item.attention === 'question' ||
-      item.attention === 'access'
+      (item.attention === 'access' && item.lostAccess?.source !== 'agy-quota') ||
+      // A pinned card is not `access`; Claude still continues by itself once the limit resets, unless put to sleep.
+      (item.agent === 'claude' && item.lostAccess?.kind === 'limit')
     ) {
       skipped.push({ key: item.key, name, reason: 'waiting-on-owner' })
       continue
@@ -921,9 +924,11 @@ export function profileHeldByAwakeSession(
  * Plan which managed browser profiles are idle and safe to stop cleanly. Binding safe rules:
  * - Fail closed: never stop any profile when mokutab lease information is unavailable.
  * - Never stop unmanaged profiles, excluded profiles, or profiles without a known CDP port.
- * - Never stop a profile holding a mokutab lease or an awake local session.
- * - Measure idle time from non-pinned tab use, recent profile start time, and `activeAt` (last
- *   observed lease or awake user session), falling back to `profileSeenAt` when a profile has
+ * - Never stop a profile holding a mokutab lease, an active watch (when `inventorySession` is true),
+ *   or an awake local session.
+ * - Measure idle time from non-pinned tab use, recent profile start time, `activeAt` (last
+ *   observed lease, watch, or awake user session), and bridge `lastCallAt` / `lastCallSince`
+ *   (when `inventorySession` is true), falling back to `profileSeenAt` when a profile has
  *   only pinned tabs or no tabs. Note: `Browser.close` does not check `beforeunload`.
  * - Ordered longest-idle first.
  */
@@ -945,6 +950,10 @@ export function planProfileIdleClose(input: {
   startedAt?: Readonly<Record<string, number>>
   activeAt?: Readonly<Record<string, number>>
   heldProfiles?: ReadonlySet<string>
+  inventorySession?: boolean
+  lastCallAt?: Readonly<Record<string, number>>
+  lastCallSince?: number
+  activeWatches?: Readonly<Record<string, number>>
   now?: number
 }): ProfileIdlePlan {
   const now = input.now ?? Date.now()
@@ -958,6 +967,7 @@ export function planProfileIdleClose(input: {
   }
 
   const leasedProfiles = new Set(input.leases.map(l => l.profile))
+  const useBridgeActivity = input.inventorySession === true
 
   for (const p of input.profiles) {
     if (!p.managed) {
@@ -980,6 +990,12 @@ export function planProfileIdleClose(input: {
       kept.push({ profile: p.name, reason: 'leased' })
       continue
     }
+    const watchCount =
+      input.activeWatches && Object.hasOwn(input.activeWatches, p.name) ? input.activeWatches[p.name] : undefined
+    if (useBridgeActivity && typeof watchCount === 'number' && Number.isFinite(watchCount) && watchCount > 0) {
+      kept.push({ profile: p.name, reason: 'active-watch' })
+      continue
+    }
     const users = [...new Set([...(p.users ?? []), ...(input.cfg.users[p.name] ?? [])])]
     if (input.heldProfiles?.has(p.name) || profileHeldByAwakeSession(p.name, users, input.items)) {
       kept.push({ profile: p.name, reason: 'awake-session' })
@@ -989,7 +1005,12 @@ export function planProfileIdleClose(input: {
     const nonPinned = p.tabs.filter(t => !t.pinned)
     const started = input.startedAt?.[p.name] ?? 0
     const active = input.activeAt?.[p.name] ?? 0
-    let lastUsedAt = Math.max(started, active)
+    const rawCall = input.lastCallAt && Object.hasOwn(input.lastCallAt, p.name) ? input.lastCallAt[p.name] : undefined
+    const hasLastCall = typeof rawCall === 'number' && Number.isFinite(rawCall) && rawCall > 0
+    const rawSince = input.lastCallSince
+    const hasLastCallSince = typeof rawSince === 'number' && Number.isFinite(rawSince) && rawSince > 0
+    const callAt = useBridgeActivity ? (hasLastCall ? rawCall : hasLastCallSince ? rawSince : 0) : 0
+    let lastUsedAt = Math.max(started, active, callAt)
     if (nonPinned.length > 0) {
       for (const t of nonPinned) {
         const touchedAt = t.lastAccessed ?? input.seenAt[tabSeenKey(p.name, t.tabId)] ?? now

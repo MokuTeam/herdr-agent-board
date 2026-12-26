@@ -3,6 +3,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { cachedCodexModels, createCodexHome } from '../../src/adapters/codex-home.ts'
+import { parseCodexMeta } from '../../src/core/codex.ts'
 
 const ID = '01a15a8a-bd97-7701-a7f7-401e4bec3147'
 const said = (role: string, text: string) =>
@@ -100,4 +101,44 @@ test('the models of models_cache.json Codex lists, with the efforts each takes (
     'gpt-6-luna': [],
     'gpt-6-astra': ['max'],
   })
+})
+
+test('parseCodexMeta and sessionMeta distinguish root rollouts from subagents and handle Windows cwd', () => {
+  const { root, file } = fixture()
+  const cwd = 'C:\\Work\\Проект'
+  writeFileSync(file, `\uFEFF${JSON.stringify({ type: 'session_meta', payload: { id: ID, cwd, source: 'cli' } })}\r\n`)
+  const childId = '01a15a8a-bd97-7701-a7f7-401e4bec3149'
+  const childFile = join(root, 'sessions', '2026', '10', '20', `rollout-2026-10-20T09-00-00-${childId}.jsonl`)
+  writeFileSync(
+    childFile,
+    `${JSON.stringify({ type: 'session_meta', payload: { id: childId, cwd, source: { subagent: { thread_spawn: { parent_thread_id: ID } } } } })}\n`,
+  )
+  const home = createCodexHome(root)
+  expect(home.sessionMeta?.(ID)).toEqual({ id: ID, cwd, subagent: false })
+  expect(home.sessionMeta?.(childId)).toEqual({ id: childId, cwd, subagent: true })
+
+  // Growing active rollout reuses cached sessionMeta without re-reading line 1.
+  writeFileSync(
+    file,
+    `${JSON.stringify({ type: 'session_meta', payload: { id: ID, cwd: 'C:\\Changed', source: 'subagent' } })}\n${'{"type":"response_item"}\n'}`,
+  )
+  expect(home.sessionMeta?.(ID)).toEqual({ id: ID, cwd, subagent: false })
+
+  // Initially empty rollout (`null`) re-reads once a valid header is appended.
+  const lateId = '01a15a8a-bd97-7701-a7f7-401e4bec3150'
+  const lateFile = join(root, 'sessions', '2026', '10', '20', `rollout-2026-10-20T09-01-00-${lateId}.jsonl`)
+  writeFileSync(lateFile, '')
+  const lateHome = createCodexHome(root)
+  expect(lateHome.sessionMeta?.(lateId)).toBeNull()
+  writeFileSync(lateFile, `${JSON.stringify({ type: 'session_meta', payload: { id: lateId, cwd, source: 'cli' } })}\n`)
+  expect(lateHome.sessionMeta?.(lateId)).toEqual({ id: lateId, cwd, subagent: false })
+
+  expect(
+    parseCodexMeta(JSON.stringify({ type: 'session_meta', payload: { id: childId, source: 'subagent' } })),
+  ).toEqual({
+    id: childId,
+    cwd: '',
+    subagent: true,
+  })
+  expect(parseCodexMeta(JSON.stringify({ type: 'response_item', payload: {} }))).toBeNull()
 })

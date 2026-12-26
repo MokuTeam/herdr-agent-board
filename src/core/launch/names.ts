@@ -127,6 +127,14 @@ export function uniqueSlug(slug: string, taken: ReadonlySet<string>): string {
   }
 }
 
+// The launch may use ticket naming and uniqueSlug truncates the base before adding a suffix.
+export function isLaunchSlug(value: string, name: string): boolean {
+  const suffix = value.match(/-(?:[2-9]|[1-9]\d+)$/)?.[0]
+  return [slugName(name), ticketSlugName(name)].some(
+    base => value === base || (!!suffix && value === base.slice(0, 32 - suffix.length) + suffix),
+  )
+}
+
 /** A git branch name a worktree may take (a conservative subset of git's rules). */
 export function checkBranch(name: unknown): string {
   const s = String(name ?? '').trim()

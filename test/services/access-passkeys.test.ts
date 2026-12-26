@@ -325,6 +325,11 @@ test('a challenge is used once, lives 2 minutes, is for what it was made for, an
   expect(await signIn(fifty[0] ?? '')).toEqual(WRONG)
   expect((await signIn(fifty[1] ?? '')).ok).toBe(true)
   expect((await signIn(fifty[50] ?? '')).ok).toBe(true)
+
+  // A node that keeps asking for its viewer's ticket (#755) has one at a time: a sign-in under way stays.
+  const waiting = s.access.passkeyLoginOptions(RP.rpId).challenge
+  for (let i = 0; i < 60; i++) s.access.nodeTicket({ device: 'server-1', pairing: 'the node token, hashed' })
+  expect((await signIn(waiting)).ok).toBe(true)
 })
 
 test('a sign-in that does not check out is 401 wrong, recorded as a passkey one', async () => {

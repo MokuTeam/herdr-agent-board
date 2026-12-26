@@ -13,6 +13,7 @@ import { t } from '../core/lang.ts'
 import { inPane } from '../core/links.ts'
 import { lostAccessLine, lostAccessSignature } from '../core/lost-access.ts'
 import { parseNodeKey } from '../core/nodes.ts'
+import { isRunningDay } from '../core/running-day.ts'
 import type { Card, Item } from '../core/types.ts'
 
 export const lostAccessFile = (): string => join(stateDir(), 'lost-access.json')
@@ -90,7 +91,7 @@ export function createLostAccessMonitor(opts: LostAccessOptions): LostAccessMoni
       if (opts.onFailedTurn) {
         for (const item of items) {
           const at = item.lostAccess?.at || item.apiErrorAt
-          if (!at || item.sleeping) continue
+          if (!at || item.sleeping || item.lostAccess?.source === 'agy-quota') continue
           try {
             if (await opts.onFailedTurn(item, at)) scheduled = true
           } catch (err) {
@@ -125,12 +126,28 @@ export function createLostAccessMonitor(opts: LostAccessOptions): LostAccessMoni
           if (!access) continue
           active.set(item.key, lostAccessSignature(access))
           dirty = true
-          if (item.sleeping) continue
+          if (item.sleeping || (access.source === 'agy-quota' && !access.agyPicker)) continue
 
           const label = item.name || item.autoName || item.key.slice(0, 8)
           const line = item.question || lostAccessLine(access, null, t, now)
           const msg = `${label} lost access: ${line}`
           const from = { key: item.key, name: label }
+
+          // A picker can hold a worker indefinitely. Tell its project master once, falling back
+          // to the session that started it. Keep desktop, day and failed-turn retries out of this.
+          if (access.source === 'agy-quota') {
+            const masters = items.filter(i => i.projectMaster && i.category === item.category && i.key !== item.key)
+            const owner = masters.length === 1 ? masters[0] : findParent(item, items, getCards())
+            if (owner && !owner.lostAccess && !owner.projectMasterOffline) {
+              try {
+                deliverToSession(owner, msg, now, from, { noWake: true })
+                scheduled = true
+              } catch (err) {
+                opts.log(`lost access master notice: ${err instanceof Error ? err.message : String(err)}`)
+              }
+            }
+            continue
+          }
 
           try {
             await sendNotice(t('access.notifyTitle', { name: label }), line)
@@ -139,7 +156,7 @@ export function createLostAccessMonitor(opts: LostAccessOptions): LostAccessMoni
           }
 
           const notified = new Set<string>()
-          const day = items.find(i => i.day && i.key !== item.key && !i.lostAccess)
+          const day = items.find(i => isRunningDay(i) && i.key !== item.key && !i.lostAccess)
           if (day) {
             try {
               deliverToSession(day, msg, now, from)

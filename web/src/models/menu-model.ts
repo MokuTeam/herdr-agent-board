@@ -6,6 +6,7 @@
 // `reason` says why a disabled item is gray.
 
 import { TIDY_DAYS } from '../../../src/core/archive.ts'
+import { handoffBlock } from '../../../src/core/handoff-block.ts'
 import type { SwitchTargets } from '../../../src/core/payload.ts'
 import type { ItemSwitching, SwitchCandidate } from '../../../src/core/switch-block.ts'
 import type { Translator } from '../../../src/core/types.ts'
@@ -253,6 +254,8 @@ export interface MenuCategory {
   color: string
   /** In the config (the board's own lanes), so it can have a usual profile. */
   configured?: boolean | undefined
+  /** Its sub-lanes (#1251), only while sub-lanes are on and it has any. */
+  subLanes?: readonly { id: string; title: string; color: string }[] | undefined
 }
 
 /** A Claude profile as the menus show it: a shown one, its color as hex. */
@@ -270,11 +273,14 @@ export interface MenuDevice {
 }
 
 export interface CardMenuContext extends MenuContext {
+  canMarkProjectMaster?: boolean
   categories?: readonly MenuCategory[] | undefined
   /** The column the card shows in now. */
   column: string
   /** The lane the card is in now. */
   category: string
+  /** Its sub-lane in that lane now (#1251), '' for the lane itself. */
+  subLane?: string | undefined
   /** The board offers its terminal (config `terminal`). */
   terminal?: boolean | undefined
   /** The board offers the live browser viewer (config `browserView`). */
@@ -339,6 +345,7 @@ export interface MenuSession {
   /** The label of the herdr workspace it is in. */
   workspace?: string | null | undefined
   favorite?: boolean | undefined
+  projectMaster?: true | undefined
   /** A MokuPilot call agent's call (#326); absent for the others. */
   call?: object | null | undefined
   /** Its move to the other agent, under way or kept as it is (#1119); absent otherwise. */
@@ -367,17 +374,34 @@ export function statusChoices(
   return columns
 }
 
-/** The lanes a card can be moved to (`cat:<id>`), its own checked. The card's category, and the sheet's pill. */
+/**
+ * The lanes a card can be moved to (`cat:<id>`), its own checked. The card's category, and the
+ * sheet's pill. While sub-lanes are on (#1251) a lane's sub-lanes follow it (`cat:<id>/<sub>`, a
+ * dot in their color), the one the card is in checked instead of its lane.
+ */
 export function categoryChoices({
   categories,
   category,
-}: Pick<CardMenuContext, 'categories' | 'category'>): MenuEntry[] {
-  return (categories ?? []).map(c => ({
-    id: `cat:${c.id}`,
-    label: c.title,
-    checked: c.id === category,
-    swatch: c.color,
-  }))
+  subLane,
+}: Pick<CardMenuContext, 'categories' | 'category' | 'subLane'>): MenuEntry[] {
+  return (categories ?? []).flatMap(c => {
+    const subs = c.subLanes ?? []
+    const inSub = c.id === category && subs.some(s => s.id === subLane)
+    return [
+      {
+        id: `cat:${c.id}`,
+        label: c.title,
+        checked: c.id === category && !inSub,
+        swatch: c.color,
+      },
+      ...subs.map(s => ({
+        id: `cat:${c.id}/${s.id}`,
+        label: s.title,
+        checked: inSub && s.id === subLane,
+        dot: s.color,
+      })),
+    ]
+  })
 }
 
 /**
@@ -496,7 +520,12 @@ export function cardMenu(it: MenuSession, ctx: CardMenuContext): MenuEntry[] {
         claude && {
           id: 'sleep',
           label: t('card.sleep'),
-          ...pane('sleep', turn ? { disabled: true, reason: t('sheet.sleepBusy') } : {}),
+          ...pane(
+            'sleep',
+            turn && !(it.status === 'blocked' && it.agent === 'claude' && it.session)
+              ? { disabled: true, reason: t('sheet.sleepBusy') }
+              : {},
+          ),
         },
     // Waits until the session is free by itself, so a turn does not gray it; one asked for already does.
     own &&
@@ -512,6 +541,12 @@ export function cardMenu(it: MenuSession, ctx: CardMenuContext): MenuEntry[] {
     own && it.workspace && { id: 'renameWorkspace', label: t('menu.renameWorkspace'), ...herdr() },
     // Kept in sight: first in its column, whole, left out of a tidy-up (the card's, so the board's).
     { id: 'favorite', label: t(it.favorite ? 'menu.unfavorite' : 'menu.favorite'), ...edit() },
+    ctx.canMarkProjectMaster &&
+      !!it.session && {
+        id: 'projectMaster',
+        label: t(it.projectMaster ? 'menu.unmarkProjectMaster' : 'menu.markProjectMaster'),
+        ...edit(),
+      },
     // On another model than config.json's `models` expects (#429): the owner allows it here.
     !!it.modelWrong && { id: 'modelOk', label: t('menu.modelOk'), ...edit() },
     SEP,
@@ -555,12 +590,7 @@ export function cardMenu(it: MenuSession, ctx: CardMenuContext): MenuEntry[] {
       !!it.cwd && {
         id: 'handoff',
         label: t('handoff.menu'),
-        ...pane(
-          'handoff',
-          turn
-            ? { disabled: true, reason: t(it.status === 'blocked' ? 'handoff.err.dialog' : 'handoff.err.working') }
-            : undefined,
-        ),
+        ...pane('handoff', turn ? { disabled: true, reason: t(handoffBlock(it)) } : undefined),
       },
     offer && {
       id: 'switch',
@@ -645,6 +675,8 @@ export interface LaneMenuContext extends MenuContext {
   moving?: ((id: string) => number) | undefined
   /** The check that makes the profile moved to the lane's usual one too; undefined: no such check (a lane not in the config). */
   usual?: boolean | undefined
+  /** Sub-lanes are on (#1251): a lane in the config offers its sub-lanes' editor. */
+  subLanes?: boolean | undefined
 }
 
 /**
@@ -666,6 +698,12 @@ export function laneMenu(cat: MenuCategory, ctx: LaneMenuContext): MenuEntry[] {
       label: t('menu.editCat', { lane: cat.title }),
       ...(ctx.canEdit ? {} : { disabled: true, reason: t('live.off') }),
     },
+    ctx.subLanes &&
+      cat.configured && {
+        id: 'subLanes',
+        label: t('menu.subLanes'),
+        ...(ctx.canEdit ? {} : { disabled: true, reason: t('live.off') }),
+      },
     !alone && { id: 'showOnly', label: t('menu.showOnly', { lane: cat.title }) },
     picked && { id: 'showAll', label: t('menu.showAll') },
     ctx.tidyCount && SEP,

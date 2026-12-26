@@ -3,7 +3,7 @@
 // data-dock) and app.js filled the texts — run by the old code itself in a fake DOM
 // (support/panel-sides.tsx) — and what <Panel>, <SidePanels> and <App> render with
 // react-dom/server, in English and Russian.
-import { describe, expect, test } from 'bun:test'
+import { beforeAll, describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ReactNode } from 'react'
@@ -21,6 +21,7 @@ import {
   canonical,
   type Element,
   find,
+  findAll,
   hasClass,
   type Node,
   OLD_PAGE_ONLY,
@@ -29,7 +30,10 @@ import {
 } from './support/markup.ts'
 import { oldScheduleBody } from './support/old-schedule.ts'
 import { KINDS, oldSide, titleOf } from './support/panel-sides.tsx'
+import { partsHere } from './support/parts.ts'
 import { clone } from './support/react-commit.ts'
+
+beforeAll(partsHere)
 
 const VP = { w: 1600, h: 1000 }
 const IDS = ['sheet', 'cats-sheet', 'sched-sheet']
@@ -213,6 +217,10 @@ test('a single remembered card view applies to master, ordinary Claude and pi se
     const master = view(cards[0].key)
     expect(asideOf(master, 'sheet').attrs.get('data-dock')).toBe('modal')
     const ordinary = view(cards[1].key)
+    const backgrounds = (nodes: typeof ordinary) => findAll(nodes, el => el.attrs.get('class') === 'card-window-scrim')
+    const pins = (nodes: typeof ordinary) => findAll(nodes, el => el.attrs.has('data-chat-pin'))
+    expect(pins(ordinary)).toHaveLength(0)
+    expect(backgrounds(ordinary)).toHaveLength(1)
     expect(asideOf(ordinary, 'sheet').attrs.get('data-dock')).toBe('modal')
     expect(asideOf(ordinary, 'sheet').attrs.get('role')).toBe('dialog')
     expect(asideOf(ordinary, 'sheet').attrs.has('aria-modal')).toBe(false)
@@ -222,6 +230,13 @@ test('a single remembered card view applies to master, ordinary Claude and pi se
     saved.set('board.cardWindow.master', 'modal')
     saved.set('board.cardWindow.session', 'panel')
     saved.set('board.cardWindow.thread', 'modal')
+    for (const card of cards) {
+      const buttons = pins(view(card.key))
+      expect(buttons).toHaveLength(1)
+      expect(buttons[0]?.attrs.get('aria-pressed')).toBe('false')
+      expect(buttons[0]?.attrs.get('title')).toContain('Switching chats')
+    }
+    expect(backgrounds(view(cards[1].key))).toHaveLength(0)
     expect(asideOf(view(cards[0].key), 'sheet').attrs.get('data-dock')).toBe('left')
     expect(asideOf(view(cards[1].key), 'sheet').attrs.get('data-dock')).toBe('left')
     expect(asideOf(view(cards[1].key), 'threads-sheet').attrs.get('data-dock')).toBe('modal')

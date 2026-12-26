@@ -27,9 +27,11 @@ export interface SleepingSession {
 
 /**
  * `{ ok: true }`, or `{ ok: false, error }` with a message for the user. A pi session woken in
- * another pane than its own (a new tab, #178) says where.
+ * another pane than its own (a new tab, #178) says where. `wakeFailed`: the wake ran and did not bring
+ * the session back; without it wake did not begin or finish it (no answer, an HTTP error, no turn to
+ * start), which is no word on the session itself (#1389).
  */
-export type WakeResult = { ok: true; pane?: string } | { ok: false; error: string }
+export type WakeResult = { ok: true; pane?: string } | { ok: false; error: string; wakeFailed?: true }
 export type SleepResult = { ok: true } | { ok: false; error: string }
 
 export interface SleepProvider {
@@ -78,7 +80,11 @@ export function createHerdrWake(
 ): SleepProvider {
   let cache: { at: number; list: SleepingSession[]; ok: boolean } = { at: 0, list: [], ok: true }
 
-  const post = async (path: string, item: Item, timeoutMs: number): Promise<Record<string, unknown>> => {
+  const post = async (
+    path: string,
+    item: Item,
+    timeoutMs: number,
+  ): Promise<{ done: boolean; r: Record<string, unknown> }> => {
     const codex = who === 'wake' && isCodexItem(item)
     const res = await fetchFn(`${url}${path}`, {
       method: 'POST',
@@ -92,7 +98,7 @@ export function createHerdrWake(
       signal: AbortSignal.timeout(timeoutMs),
     })
     const body: unknown = await res.json()
-    return isObject(body) ? body : {}
+    return { done: res.ok, r: isObject(body) ? body : {} }
   }
 
   return {
@@ -123,9 +129,13 @@ export function createHerdrWake(
 
     async wake(item) {
       try {
-        const r = await post('/wake', item, WAKE_TIMEOUT_MS)
+        const { done, r } = await post('/wake', item, WAKE_TIMEOUT_MS)
         if (!r.ok)
-          return { ok: false, error: t('err.wake', { name: item.name, why: String(r.error ?? t('err.noAnswer')) }) }
+          return {
+            ok: false,
+            error: t('err.wake', { name: item.name, why: String(r.error ?? t('err.noAnswer')) }),
+            ...(done && r.busy !== true && { wakeFailed: true as const }),
+          }
         // Where it woke: a pi/agy session's pane, or a new tab for one whose pane was gone (#178, #204, #631).
         const pane =
           typeof r.pane === 'string' &&
@@ -141,7 +151,7 @@ export function createHerdrWake(
 
     async sleep(item) {
       try {
-        const r = await post('/sleep', item, SLEEP_TIMEOUT_MS)
+        const { r } = await post('/sleep', item, SLEEP_TIMEOUT_MS)
         if (r.ok) return { ok: true }
         return { ok: false, error: t('err.sleep', { name: item.name, why: sleepRefusal(String(r.error ?? ''), who) }) }
       } catch (err) {

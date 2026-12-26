@@ -55,6 +55,17 @@ describe('httpRelayHeaders', () => {
     expect(httpRelayHeaders({ HERDR_PANE_ID: '', HERDR_WORKSPACE_ID: 'w12' })).toEqual({
       'X-Board-Workspace': 'w12',
     })
+    expect(httpRelayHeaders({ HERDR_PANE_ID: '', CODEX_THREAD_ID: 'unconfirmed-codex' })).toEqual({})
+    expect(
+      httpRelayHeaders({ HERDR_PANE_ID: '', CODEX_THREAD_ID: 'unconfirmed-codex' }, undefined, {
+        confirmCodex: () => false,
+      }),
+    ).toEqual({})
+    expect(
+      httpRelayHeaders({ HERDR_PANE_ID: '', CODEX_THREAD_ID: 'confirmed-codex' }, undefined, {
+        confirmCodex: id => id === 'confirmed-codex',
+      }),
+    ).toEqual({ 'X-Board-Session': 'confirmed-codex' })
     expect(httpRelayHeaders({})).toEqual({})
     expect(httpRelayHeaders({ HERDR_PANE_ID: '' })).toEqual({})
   })

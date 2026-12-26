@@ -10,6 +10,7 @@ import { type FakePane, type FakeWakeHerdr, fakeWakeHerdr } from '../support/fak
 const SID = '0f3c9a7e-1b2d-4e5f-8a9b-0c1d2e3f4a5b'
 const SID2 = '6a7b8c9d-0e1f-4a2b-9c3d-4e5f6a7b8c9d'
 const NAME = 'Счёт 50% fix'
+const RESET = ":; printf '\\033[<99u\\033[>4;0m'"
 
 /** A clock that moves on at once by what is slept, with the log lines kept. */
 function fakeClock() {
@@ -151,12 +152,71 @@ describe('waking in a pane', () => {
     }
   })
 
+  test('an exited session’s POSIX shell gets its keyboard modes reset before the line (#1209)', async () => {
+    for (const [shell, key, exited, resets] of [
+      ['bash', 'ctrl+u', true, true],
+      ['zsh', 'ctrl+u', true, true],
+      ['fish', 'ctrl+u', true, true],
+      ['bash', 'ctrl+u', false, false],
+      ['pwsh', 'esc', true, false],
+      ['nu', 'ctrl+u', true, false],
+    ] as const) {
+      const pane = shellPane()
+      const io = fakeWakeHerdr({ panes: [pane], shells: { p1: shell } })
+      startsOnRun(io, pane)
+      const target = { pane: 'p1', session: SID, exited }
+      await wakeInPane(io, target, { ...fakeClock(), timeoutMs: 10_000, platform: 'linux' })
+      expect(typed(io), shell).toEqual([
+        ['pane', 'send-keys', 'p1', key],
+        ...(resets ? [['pane', 'run', 'p1', RESET]] : []),
+        ['pane', 'run', 'p1', `board resume ${SID}`],
+      ])
+    }
+  })
+
+  test('"command not found" answering the wake line is a failed wake with the reason (#1209)', async () => {
+    const line = `board resume ${SID}`
+    const failed = `$ 7;5u${line}\nbash: 7: command not found\nbash: 5uboard: command not found\n$ `
+    const error = 'command not found: its shell did not run board resume'
+    for (const [screen, outcome] of [
+      [failed, { ok: false, why: 'line', error }],
+      // An earlier attempt's answer above this one's line says nothing about this one.
+      [`${failed}${line}\n`, { ok: false, why: 'timeout', error: 'it did not start in time' }],
+    ] as const) {
+      const io = fakeWakeHerdr({ panes: [shellPane()], shells: { p1: 'bash' } })
+      io.on(is('pane', 'run', 'p1', line), () => {
+        io.screens.p1 = screen
+      })
+      const clock = fakeClock()
+      expect(await wakeInPane(io, { pane: 'p1', session: SID }, { ...clock, timeoutMs: 15_000 })).toEqual(outcome)
+      expect(clock.lines.includes(`waking ${SID} in p1 failed: ${error}`)).toBe(outcome.why === 'line')
+      // Failed that way, the modes are reset for the next try.
+      expect(typed(io).at(-1)?.[3]).toBe(outcome.why === 'line' ? RESET : line)
+    }
+  })
+
   test('a pane running another program is not typed into', async () => {
     const io = fakeWakeHerdr({ panes: [shellPane()], shells: { p1: 'bash' } })
     io.busy.add('p1')
     const out = await wakeInPane(io, { pane: 'p1', session: SID, profile: 'work' }, { ...fakeClock(), timeoutMs: 1000 })
     expect(out).toEqual({ ok: false, why: 'busy', error: 'its pane runs another program' })
-    expect(io.calls).toEqual([['pane', 'process-info', '--pane', 'p1']])
+    expect(io.calls).toEqual([
+      ['pane', 'process-info', '--pane', 'p1'],
+      ['pane', 'get', 'p1'],
+    ])
+  })
+
+  test('a pane where the session is up already is awake, nothing typed; another session there is not it', async () => {
+    for (const [session, expected] of [
+      [SID, { ok: true, already: true }],
+      [SID2, { ok: false, why: 'busy', error: 'its pane runs another program' }],
+    ] as const) {
+      const io = fakeWakeHerdr({ panes: [claudePane(session)], shells: { p1: 'bash' } })
+      io.busy.add('p1')
+      const target = { pane: 'p1', session: SID, profile: 'work' }
+      expect(await wakeInPane(io, target, { ...fakeClock(), timeoutMs: 1000 })).toEqual(expected)
+      expect(typed(io)).toEqual([])
+    }
   })
 
   test('a pane whose shell herdr does not show is not typed into either', async () => {
@@ -471,7 +531,7 @@ describe('one operation per pane', () => {
       wakeInPane(io, target, { ...fakeClock(), timeoutMs: 10_000 }),
       wakeInPane(io, target, { ...fakeClock(), timeoutMs: 10_000 }),
     ])
-    expect(outs).toEqual([{ ok: true }, { ok: false, why: 'busy', error: 'its pane runs another program' }])
+    expect(outs).toEqual([{ ok: true }, { ok: true, already: true }])
     expect(io.calls.filter(is('pane', 'run'))).toEqual([['pane', 'run', 'p1', `board resume ${SID} --profile work`]])
   })
 

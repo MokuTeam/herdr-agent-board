@@ -4,11 +4,12 @@
 // category of a session from its folder (the longest match wins) until the agent sets one
 // itself. Agents may use ids that are not listed: they get a lane too. `profiles` are the Claude
 // config folders sessions run in (core/profiles.ts), the ones found on this computer added.
-import { mkdirSync, readFileSync, statSync, watch } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, watch } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { BG_TASK_STUCK_DEFAULT_MIN, BG_TASK_STUCK_MAX_MIN } from '../core/bg-task.ts'
 import { builtinTitle, DEFAULT_CONFIG, normalizeConfig, validColor } from '../core/categories.ts'
+import { hasClosedProfile } from '../core/closed-view.ts'
 import { limitText, parseCompactLimit } from '../core/compact.ts'
 import { decisionsConfig } from '../core/decisions.ts'
 import { switched, withField } from '../core/feature-switch.ts'
@@ -34,12 +35,14 @@ import { autoUpdateConfig, isEvery, isTimeOfDay } from '../core/self-update.ts'
 import type { Admin } from '../core/server-admin.ts'
 import type { SetupCase } from '../core/server-plan.ts'
 import { editedSpawnLimits } from '../core/spawn-limits.ts'
+import { alertToOf } from '../core/stuck.ts'
+import { SUB_ID } from '../core/sub-lanes.ts'
 import { type ServiceAgent, serviceAgents } from '../core/team-services.ts'
 import { projectKey } from '../core/time.ts'
 import { isTodoMode } from '../core/todos.ts'
 import { fieldProblem, type TunnelField } from '../core/tunnel.ts'
 import type { Category, Config } from '../core/types.ts'
-import { wakeConfig } from '../core/wake/config.ts'
+import { RESUME_LARGE, wakeConfig } from '../core/wake/config.ts'
 import {
   applyVerifyPatch,
   isThreadMode,
@@ -57,6 +60,7 @@ import {
 import { allCards, writeCard } from './cards.ts'
 import { isRecord, replaceFile, withLock } from './json-store.ts'
 import { masterOwnedEdit } from './master-flags-store.ts'
+import { boardsFolder } from './own-files.ts'
 import { configDir } from './paths.ts'
 import { findProfileDirs } from './profiles.ts'
 
@@ -94,6 +98,37 @@ export const configUnreadableError = (why: string): string => t('err.configUnrea
 export const readConfigFile = (): Raw | null => {
   const state = inspectConfigFile()
   return state.kind === 'ok' ? state.raw : null
+}
+
+/** The profiles of the last config.json that read, kept while it closes one. */
+const rememberedFile = (): string => join(configDir(), 'closed-profiles.json')
+
+/**
+ * `readConfigFile` for the closed profiles rule (#1642): a config.json that does not parse, a comma
+ * too many, would turn the rule off without a word. While it does not read, the profiles are those
+ * of the last one that did and closed one.
+ */
+export function readProfilesConfig(): Raw | null {
+  const state = inspectConfigFile()
+  const kept = rememberedFile()
+  if (state.kind === 'invalid') {
+    try {
+      const raw: unknown = JSON.parse(readFileSync(kept, 'utf8'))
+      return isRecord(raw) ? raw : null
+    } catch {
+      return null
+    }
+  }
+  if (state.kind === 'missing') return null
+  try {
+    if (hasClosedProfile(state.raw)) {
+      const text = JSON.stringify({ profiles: state.raw.profiles })
+      if (!existsSync(kept) || readFileSync(kept, 'utf8') !== text) replaceFile(kept, text)
+    } else if (existsSync(kept)) unlinkSync(kept)
+  } catch {
+    // Nothing to remember it in: the rule goes by the file alone.
+  }
+  return state.raw
 }
 
 function writeRaw(raw: Raw): void {
@@ -542,7 +577,7 @@ export function editThreads(body: unknown): EditResult & { on?: boolean } {
 }
 
 /** The switches `editFeatures` takes (#596). */
-export const FEATURE_SWITCHES = ['watches', 'decisions', 'decisionsDefaults', 'journal'] as const
+export const FEATURE_SWITCHES = ['watches', 'decisions', 'decisionsDefaults', 'journal', 'subLanes'] as const
 
 /**
  * Watches (#486), decisions (#487) and the away journal (#489) from Settings (#596): { watches?,
@@ -560,7 +595,7 @@ export function editFeatures(body: unknown): EditResult {
   return editConfig(raw => {
     const owned = masterOwnedEdit(raw)
     if (owned) return owned
-    for (const key of ['watches', 'decisions', 'journal'] as const) {
+    for (const key of ['watches', 'decisions', 'journal', 'subLanes'] as const) {
       if (typeof b[key] !== 'boolean') continue
       const next = switched(raw[key], b[key])
       if (next === undefined) delete raw[key]
@@ -949,7 +984,7 @@ const wakeRefusal = (field: string, why: string): EditResult => ({
 /**
  * Change the Sleep and wake panel's switches in config.json's `wake` section (#119): { on?: boolean;
  * reaper?: { enabled?: boolean; idleMinutes?: number; exclude?: string[] }; telegram?: 'auto' |
- * 'off' }, merged into the section, its other fields (and the reaper's) kept. `"wake": true` or
+ * 'off'; resumeLarge?: 'summary' | 'full' | 'ask'; alertTo?: { key, name } | 'day' | null (nobody) }, merged into the section, its other fields (and the reaper's) kept. `"wake": true` or
  * `false`, or a section of another type, first becomes { enabled } as it reads now. A value of the
  * wrong kind refuses the whole edit, and config.json stays as it was. The running board and wake
  * pick the change up as any edit (liveConfig).
@@ -976,6 +1011,10 @@ export function editWake(body: unknown): EditResult {
   }
   if (b.telegram !== undefined && b.telegram !== 'auto' && b.telegram !== 'off')
     return wakeRefusal('wake.telegram', 'wake.why.mode')
+  if (b.resumeLarge !== undefined && !RESUME_LARGE.some(m => m === b.resumeLarge))
+    return wakeRefusal('wake.resumeLarge', 'wake.why.resumeLarge')
+  const alertTo = alertToOf(b.alertTo)
+  if (b.alertTo !== undefined && b.alertTo !== null && !alertTo) return wakeRefusal('wake.alertTo', 'wake.why.session')
 
   return editConfig(raw => {
     const section: Raw = isRecord(raw.wake)
@@ -986,6 +1025,9 @@ export function editWake(body: unknown): EditResult {
     if (typeof b.on === 'boolean') section.enabled = b.on
     if (reaper) section.reaper = { ...(isRecord(section.reaper) ? section.reaper : {}), ...reaper }
     if (b.telegram !== undefined) section.telegram = b.telegram
+    if (b.resumeLarge !== undefined) section.resumeLarge = b.resumeLarge
+    if (alertTo) section.alertTo = alertTo
+    else if (b.alertTo === null) delete section.alertTo
     raw.wake = section
     return { ok: true }
   })
@@ -1151,7 +1193,51 @@ export function categoriesEdited(raw: Raw, body: unknown): EditResult {
       if (i < 0) return { ok: false, error: t('err.cat.missing', { id: String(b.id) }) }
       cats.splice(i, 1)
       for (const card of allCards().values())
-        if (card.key && card.category === b.id) writeCard(card.key, { category: '' })
+        if (card.key && card.category === b.id)
+          writeCard(card.key, { category: '', ...(card.subLane !== undefined && { subLane: '' }) })
+      break
+    }
+    // Sub-lanes of a lane (#1251): { op, id: the lane, sub, title?, color?, paths? }.
+    case 'sub-create':
+    case 'sub-update':
+    case 'sub-delete': {
+      const cat = find(b.id)
+      if (!cat) return { ok: false, error: t('err.cat.missing', { id: String(b.id) }) }
+      const sub = String(b.sub ?? '')
+        .trim()
+        .toLowerCase()
+      if (!SUB_ID.test(sub)) return { ok: false, error: t('err.cat.id') }
+      const subs: Raw[] = Array.isArray(cat.subLanes) ? [...cat.subLanes] : []
+      const at = subs.findIndex(s => editable(s) && s.id === sub)
+      if (b.op === 'sub-create') {
+        if (at >= 0) return { ok: false, error: t('err.cat.exists', { id: sub }) }
+        subs.push({
+          id: sub,
+          title: cleanTitle(b.title) || sub,
+          ...(validColor(b.color) && { color: String(b.color) }),
+          ...(cleanPaths(b.paths)?.length && { paths: cleanPaths(b.paths) }),
+        })
+      } else if (at < 0) return { ok: false, error: t('err.cat.missing', { id: `${String(b.id)}/${sub}` }) }
+      else if (b.op === 'sub-update') {
+        const s = subs[at] as Raw
+        if (b.title !== undefined) {
+          if (!cleanTitle(b.title)) return { ok: false, error: t('err.cat.emptyTitle') }
+          s.title = cleanTitle(b.title)
+        }
+        if (b.color !== undefined && validColor(b.color)) s.color = String(b.color)
+        if (b.paths !== undefined) {
+          const paths = cleanPaths(b.paths)
+          if (paths?.length) s.paths = paths
+          else if (paths) delete s.paths
+        }
+      } else {
+        // Its cards go back to the lane itself.
+        subs.splice(at, 1)
+        for (const card of allCards().values())
+          if (card.key && card.category === cat.id && card.subLane === sub) writeCard(card.key, { subLane: '' })
+      }
+      if (subs.length) cat.subLanes = subs
+      else delete cat.subLanes
       break
     }
     case 'order': {
@@ -1252,6 +1338,9 @@ export function editProfiles(body: unknown, { home = homedir() }: { home?: strin
           entry.title = cleanTitle(b.title)
         }
         if (b.color !== undefined && validColor(b.color)) entry.color = String(b.color)
+        // Off is no field at all, as before there was one (#1642).
+        if (b.closed === true) entry.closed = true
+        else if (b.closed === false) delete entry.closed
         if (typeof b.hidden === 'boolean') {
           if (b.hidden && !p.hidden && !shownProfiles(list).some(x => x !== p))
             return { ok: false, error: t('err.profile.lastShown') }
@@ -1263,6 +1352,7 @@ export function editProfiles(body: unknown, { home = homedir() }: { home?: strin
         // A folder named relative to wherever the board runs would be another one for each start.
         const dir = resolveProfileDir(typeof b.dir === 'string' ? b.dir : '', home)
         if (!isAbsolute(dir) || !isFolder(dir)) return { ok: false, error: t('err.profile.noFolder', { path: dir }) }
+        if (boardsFolder(dir, raw)) return { ok: false, error: t('err.profile.own', { path: dir }) }
         const known = profileForDir(list, dir)
         if (known) return { ok: false, error: t('err.profile.exists', { path: dir, title: known.title }) }
         const id = profileIdOf(dir, home, new Set(list.map(p => p.id)))

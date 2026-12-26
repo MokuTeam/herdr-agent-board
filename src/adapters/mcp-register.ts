@@ -10,14 +10,24 @@
 // hooks.json has the board's hook (install.ts --codex); agy where hooks.json has the board's group
 // (install.ts --agy); pi where pi's own folder is there. Taking the entries out goes to every one
 // of those files that is there, whatever its harness's hooks say.
-import { constants, copyFileSync, existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import {
+  constants,
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+} from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import {
   BOARD_MCP,
   boardMcpOff,
   boardMcpUrl,
   claudeMcpEntry,
+  codexProjectTrust,
   hasCodexMcpEntry,
   hasJsonMcpEntry,
   planCodexToml,
@@ -29,6 +39,7 @@ import { DEFAULT_PROFILE } from '../core/profiles.ts'
 import type { LaunchSpec } from '../core/types.ts'
 import { agyHasBoardHooks, detectAgy } from './agy-hooks.ts'
 import { editJson, writeWhole } from './bundle-files.ts'
+import { withLock } from './json-store.ts'
 
 type Env = Record<string, string | undefined>
 export type Harness = 'claude' | 'codex' | 'agy' | 'pi'
@@ -137,28 +148,48 @@ export function editMcpJson(harness: Harness, file: string, entry: Record<string
   }
 }
 
+/** Serialize concurrent starts and installs through the dedicated home's config.toml link. */
+export function editCodexConfig(file: string, plan: (text: string) => string | null): boolean {
+  let target = file
+  try {
+    target = realpathSync(file)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT' || lstatSync(file, { throwIfNoEntry: false })) throw err
+    mkdirSync(dirname(file), { recursive: true })
+  }
+  return withLock(target, () => {
+    const present = existsSync(target)
+    const before = present ? readFileSync(target, 'utf8') : ''
+    const next = plan(before)
+    if (next === null || next === before) return false
+    const mode = present ? statSync(target).mode & 0o777 : 0o600
+    backUpOnce(target)
+    if ((existsSync(target) ? readFileSync(target, 'utf8') : '') !== before)
+      throw new Error(`${file} changed during the edit. Try again.`)
+    writeWhole(target, next, mode)
+    return true
+  })
+}
+
+/** Codex asks about the main checkout even when the new tab opens in a linked worktree. */
+export async function trustCodexProject(cwd: string, dir: string): Promise<void> {
+  const { repoRoot } = await import('./git.ts')
+  const project = realpathSync((await repoRoot(cwd)) ?? cwd)
+  editCodexConfig(join(dir, 'config.toml'), text => codexProjectTrust(text, project, process.platform === 'win32'))
+}
+
 /** The board's table in (or out of) Codex's config.toml; `url` null takes it out. */
 export function editCodexToml(file: string, url: string | null): McpRegistered {
   try {
-    const next = planCodexToml(readText(file), url)
-    if (next === null) return { harness: 'codex', file, action: 'same' }
-    let target = file
-    let mode: number | undefined
-    try {
-      // Through a link (a dedicated CODEX_HOME links config.toml to ~/.codex's), with its mode.
-      target = realpathSync(file)
-      mode = statSync(target).mode & 0o777
-    } catch {}
-    backUpOnce(target)
-    writeWhole(target, next, mode)
-    return { harness: 'codex', file, action: url ? 'written' : 'removed' }
+    const changed = editCodexConfig(file, text => planCodexToml(text, url))
+    return { harness: 'codex', file, action: changed ? (url ? 'written' : 'removed') : 'same' }
   } catch (err) {
     return { harness: 'codex', file, action: 'failed', error: messageOf(err) }
   }
 }
 
 /** Whether a Codex home has the board's hooks (install.ts --codex). */
-const codexHasBoardHooks = (dir: string): boolean =>
+export const codexHasBoardHooks = (dir: string): boolean =>
   /entrypoints[\\/]+codex-hook\.ts/.test(readText(join(dir, 'hooks.json')) ?? '')
 
 /** The folders each harness keeps its config in, as the board finds them elsewhere. */

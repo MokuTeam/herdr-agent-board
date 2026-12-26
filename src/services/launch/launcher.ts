@@ -24,18 +24,22 @@
 // A start on a model of its own (#380) passes it on: spawn-agent's --model, `--model <id>` to
 // herdr's Claude or pi, {model} to a launch.command that takes it. One that cannot is refused
 // before anything runs (launches.ts), and the new-session window offers no model field for it.
+
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { cleanupAgyClone, cloneAgyConversation } from '../../adapters/agy-fork.ts'
 import { defaultAgyRoot } from '../../adapters/agy-home.ts'
-import { noDaemonArgs } from '../../adapters/codex-flags.ts'
-import { codexHomeOf, createCodexHome, dedicatedCodexHome } from '../../adapters/codex-home.ts'
+import { codexStartArgs, NO_UPDATE_CHECK } from '../../adapters/codex-flags.ts'
+import { codexHomeOf, codexRoot, createCodexHome, dedicatedCodexHome } from '../../adapters/codex-home.ts'
+import { trustOwnCodexHooks } from '../../adapters/codex-hooks.ts'
+import { readProfilesConfig } from '../../adapters/config-file.ts'
 import { herdr, tabCreateRoot } from '../../adapters/herdr.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { launchDir, ROOT } from '../../adapters/paths.ts'
 import { runTree } from '../../adapters/process.ts'
 import { forgetProfilePane, recordProfilePane } from '../../adapters/profile-panes.ts'
+import { hasClosedProfile } from '../../core/closed-view.ts'
 import { CODEX_AGENT } from '../../core/codex.ts'
 import { COMPACT_WINDOW_ENV } from '../../core/compact.ts'
 import { t } from '../../core/lang.ts'
@@ -54,6 +58,8 @@ import { choosesSession, claudeCommand, LAUNCHER_CHILD, OWNER_START } from '../.
 import { envRejected } from '../../core/profiles.ts'
 import { scrub } from '../../core/secrets.ts'
 import type { LaunchFailure, LaunchSpec, LaunchStep } from '../../core/types.ts'
+import { mintStart } from '../closed-profile.ts'
+import { COMPACT_LIMIT_MS } from '../wake/resume-large.ts'
 import { takenNames } from './prompt.ts'
 
 export class LaunchError extends Error {
@@ -102,6 +108,8 @@ export interface LaunchContext {
   /** A new workspace's first pane and tab: herdr's launcher starts the agent there, not in a new tab. */
   readonly rootPane: string | null
   readonly rootTab: string | null
+  /** `rootPane` is in a tab opened for this launch under its name; `rootTab` is another, and keeps its own (#1588). */
+  readonly ownTab?: boolean
   /** As far as the board knows: it may match a pane to a launch whose launcher has not said one yet. */
   readonly sessionId: string | null
   /**
@@ -124,6 +132,8 @@ export interface LaunchContext {
   readonly trust?: boolean
   /** CLAUDE_CODE_AUTO_COMPACT_WINDOW in tokens for Claude launches, null/undefined when unset. */
   readonly compactWindow?: number | null
+  /** Aborted by launch cancellation (e.g. a handoff that timed out). */
+  readonly abort?: AbortController
 }
 
 /** What a launcher tells the board while it works, so the card can show it and go to it. */
@@ -202,21 +212,35 @@ export function withoutValues(err: unknown, vars: Readonly<Record<string, string
 
 /**
  * What a new Codex session's tab gets: CODEX_HOME of the dedicated home config.json names
- * (`codexHome`, install.ts --codex-home), when there is one. A fork stays with the home it was
- * started in (`codex fork` looks the session up there); any other agent is not asked.
+ * (`codexHome`, install.ts --codex-home), when there is one. A resumed session gets the home its
+ * rollout is in, and so does a fork (`codex fork` looks the session up there): only one from the
+ * usual home, with no node's variables beside it (#1591), keeps the env herdr gives its tab. Any
+ * other agent is not asked.
  */
-type CodexLaunch = { agent?: string; codexFork?: unknown; resume?: string | null }
+type CodexLaunch = { agent?: string; codexFork?: unknown; resume?: string | null; fork?: string | null } & Partial<
+  Pick<LaunchContext, 'nodeEnv'>
+>
 
-function codexEnv(l: CodexLaunch): Env | undefined {
-  if (l.agent !== CODEX_AGENT || l.codexFork) return undefined
-  if (l.resume) {
-    const rollout = createCodexHome().transcriptPath(l.resume)
-    if (!rollout) throw new LaunchError(t('archive.err.noTranscript', { name: l.resume }), 'launcher')
-    return { CODEX_HOME: codexHomeOf(rollout) }
+export function codexEnv(l: CodexLaunch): Env | undefined {
+  if (l.agent !== CODEX_AGENT) return undefined
+  const source = l.codexFork ? l.fork : l.resume
+  if (source) {
+    const rollout = createCodexHome().transcriptPath(source)
+    if (!rollout)
+      throw new LaunchError(
+        l.codexFork ? t('fork.err.noTranscript', { session: source }) : t('archive.err.noTranscript', { name: source }),
+        'launcher',
+      )
+    const home = codexHomeOf(rollout)
+    const vars = !!l.nodeEnv && Object.keys(l.nodeEnv).length > 0
+    return l.codexFork && !vars && home === resolve(codexRoot()) ? undefined : { CODEX_HOME: home }
   }
   const home = dedicatedCodexHome()
   return home ? { CODEX_HOME: home } : undefined
 }
+
+/** The Codex home a launch runs in: the one openInProfile gives its tab, else Codex's own. */
+const codexHomeOfLaunch = (l: CodexLaunch): string => codexEnv(l)?.CODEX_HOME || codexRoot()
 
 /**
  * Open a tab or a workspace for a launch, with its profile's env when it sets one. herdr that does
@@ -228,7 +252,8 @@ export async function openInProfile<T>(
 ): Promise<T> {
   const codex = codexEnv(l)
   try {
-    return await open(codex ?? profileEnv(l))
+    // With a home of its own a Codex gets the node's variables beside it, none of a Claude profile's (#1588).
+    return await open(codex ? { ...l.nodeEnv, ...codex } : profileEnv(l))
   } catch (err) {
     if (codex && envRejected(err))
       throw new LaunchError(t('launch.err.codexEnv', { dir: codex.CODEX_HOME ?? '' }), 'launcher')
@@ -318,12 +343,13 @@ export function herdrLauncher(spec: LaunchSpec, codexFork = false): Launcher {
         herdrCannotResume(spec, l.profileArgs)
       )
         throw new LaunchError(t('archive.err.cannotResume'), 'launcher')
+      if (l.abort?.signal.aborted) throw new LaunchError(t('launch.err.dismissed'), 'other')
       on.step('tab')
       let pane: string
       let terminal: string | null = null
       if (l.rootPane) {
         pane = l.rootPane
-        if (l.rootTab) await herdr(['tab', 'rename', l.rootTab, l.label]).catch(() => {})
+        if (l.rootTab && !l.ownTab) await herdr(['tab', 'rename', l.rootTab, l.label]).catch(() => {})
       } else {
         const opened = await openInProfile({ ...l, codexFork }, env =>
           tabCreateRoot(l.workspaceId, l.cwd, l.label, env),
@@ -333,12 +359,14 @@ export function herdrLauncher(spec: LaunchSpec, codexFork = false): Launcher {
         notePane(l, pane, opened.terminal)
       }
       on.pane(pane, terminal)
+      if (l.abort?.signal.aborted) throw new LaunchError(t('launch.err.dismissed'), 'other')
       // After launch.args and the profile's: of two --model, the last is the one taken.
       if (l.model && MODEL_AGENTS.has(kind)) args.push(...modelArgs(l.model))
       if (kind === 'codex' && l.effort) args.push('-c', `model_reasoning_effort=${JSON.stringify(l.effort)}`)
-      // The pane's env must reach a new Codex session, not the shared server's (adapters/codex-flags.ts).
-      // A fork keeps the way it was started.
-      if (kind === 'codex' && !codexFork && !args.includes('--no-daemon')) args.push(...(await noDaemonArgs([kind])))
+      // The pane's env must reach the Codex session, not the shared server's, and no update question may
+      // stop it (adapters/codex-flags.ts). A fork too: without them it runs in the server's env (#1591).
+      if (kind === 'codex')
+        args.push(...(args.includes('--no-daemon') ? NO_UPDATE_CHECK : await codexStartArgs([kind])))
       let sessionId: string | null = null
       if (l.resume) {
         sessionId = l.resume
@@ -356,6 +384,7 @@ export function herdrLauncher(spec: LaunchSpec, codexFork = false): Launcher {
         on.session(sessionId)
         args.push('--session-id', sessionId)
       }
+      if (kind === CODEX_AGENT) trustOwnCodexHooks(codexHomeOfLaunch({ ...l, codexFork }), console.error)
       const name = uniqueSlug(l.ticketNames ? ticketSlugName(l.name) : slugName(l.name), await takenNames())
       on.step('agent')
       const ms = Math.max(10, Number(spec.timeoutSec) || 120) * 1000
@@ -525,16 +554,16 @@ export function spawnAgentLauncher(spec: LaunchSpec, mark = false): Launcher {
               ...args,
               ...(messageFile ? ['--brief-file', messageFile] : []),
               ...(l.fork ? ['--fork', l.fork] : []),
-              ...(l.resume
-                ? ['--resume', l.resume]
-                : sessionId && (isAgy ? !!l.fork : true)
-                  ? ['--session-id', sessionId]
-                  : []),
+              // The id goes to spawn-agent for its start card (#663); agy is never given it: its
+              // line is built without one (test/entrypoints/agy-spawn.test.ts), and a fork's clone
+              // id goes as `--conversation` instead.
+              ...(l.resume ? ['--resume', l.resume] : sessionId ? ['--session-id', sessionId] : []),
             ],
           }),
           messageFile: true,
           step: 'agent',
-          timeout: (readySec + 60) * 1000,
+          // A resume may compact the conversation first (#1226): spawn-agent waits that out.
+          timeout: (readySec + 60) * 1000 + (l.resume || l.fork ? COMPACT_LIMIT_MS : 0),
           sessionId,
           builtin: true,
           // With `nodes` (`mark`) spawn-agent run by the board never asks the board back (#505), whatever its arguments.
@@ -580,12 +609,19 @@ async function runLauncher(l: LaunchContext, on: LaunchEvents, run: RunSpec): Pr
     delete env.HERDR_PANE_ID
     delete env.HERDR_TAB_ID
     // The owner's start (#815): spawn-agent counts none of it against a session's limits.
-    env[OWNER_START] = '1'
-    const r = await runTree(exe, args, { timeout: run.timeout, env, cwd: l.cwd })
+    env[OWNER_START] = hasClosedProfile(readProfilesConfig()) ? mintStart() : '1'
+    const r = await runTree(exe, args, { timeout: run.timeout, env, cwd: l.cwd, signal: l.abort?.signal })
     const out = parseLauncherOutput(r.stdout)
     if (out.pane) {
       pane = out.pane
       on.pane(pane)
+    }
+    if (l.abort?.signal.aborted) {
+      if (!l.pane) {
+        const e = launcherError(r.stdout, r.stderr)
+        if (e.pane) on.pane(e.pane)
+      }
+      throw new LaunchError(t('launch.err.dismissed'), 'other')
     }
     if (r.code === 0)
       return {
@@ -633,6 +669,8 @@ async function runLauncher(l: LaunchContext, on: LaunchEvents, run: RunSpec): Pr
 /** First messages a launcher never got to read (the board stopped mid-launch) do not stay on disk. */
 export function removeLeftoverMessages(): void {
   try {
-    for (const f of readdirSync(launchDir())) if (/^[0-9a-f]{8}\.txt$/.test(f)) unlinkSync(join(launchDir(), f))
+    // And the marks of starts (#1642) that never came to take them.
+    for (const f of readdirSync(launchDir()))
+      if (/^([0-9a-f]{8}\.txt|start-[0-9a-f]{32})$/.test(f)) unlinkSync(join(launchDir(), f))
   } catch {}
 }

@@ -11,7 +11,8 @@ test('every viewer’s worker is served under its own policy; the Office ones ma
   const workers = [...Object.keys(viewerEntries('web')), ...Object.keys(VIEWER_COPIES)].filter(n =>
     /worker\.js$/.test(n),
   )
-  expect(workers.sort()).toEqual(['document-worker.js', 'pdf.worker.js', 'spreadsheet-worker.js'])
+  expect(workers.sort()).toEqual(['document-worker.js', 'pdf.worker.js', 'rain-worker.js', 'spreadsheet-worker.js'])
+  expect(WORKER_POLICIES['rain-worker.js']).toBe("default-src 'none'")
   for (const name of workers) expect([name, Object.hasOwn(WORKER_POLICIES, name)]).toEqual([name, true])
   expect(WORKER_POLICIES['document-worker.js']).toBe("default-src 'none'; connect-src 'self'")
   expect(WORKER_POLICIES['spreadsheet-worker.js']).toBe("default-src 'none'; connect-src 'self'")

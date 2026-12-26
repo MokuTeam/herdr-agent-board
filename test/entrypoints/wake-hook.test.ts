@@ -148,6 +148,16 @@ test('a Default session’s ListAgents never shows a Work sleeper, nor the other
   expect(work).not.toContain('herdr-wake')
 })
 
+test('a time wake does not know is said as that, never as NaN', async () => {
+  const w = await world()
+  const all = twoProfiles(w)
+  const fake = await fakeWake({ ...all, awake: all.awake.map(s => ({ ...s, since: '' })) })
+  writeBoardConfig(w.box, wakeOnConfig(fake.port))
+  const text = contextOf(await runHook(w, 'post-list', LIST))
+  expect(text).toContain('  Api  ·  idle an unknown time')
+  expect(text).not.toContain('NaN')
+})
+
 test('SendMessage from Default to a name both profiles use wakes only Default’s, by its session id', async () => {
   const w = await world()
   const fake = await fakeWake(twoProfiles(w))
@@ -539,8 +549,8 @@ test('#251 left to Claude Code: a running session herdr does not run, a message 
 const SID_DAY = '9b0c1d2e-3f4a-4b5c-8d6e-7f8a9b0c1d2e'
 
 /** MokuPilot's day running today in the world's home, its Claude session `session` (#331). */
-function mokupilotDay(w: World, session: string, over: Record<string, unknown> = {}): void {
-  const folder = join(w.home, '.meeting-copilot', 'day', dayName(new Date()))
+function mokupilotDay(w: World, session: string, over: Record<string, unknown> = {}, date = dayName(new Date())): void {
+  const folder = join(w.home, '.meeting-copilot', 'day', date)
   mkdirSync(folder, { recursive: true })
   writeFileSync(
     join(folder, 'state.json'),
@@ -572,6 +582,23 @@ test("#331 to MokuPilot's day session from another profile: queued through the b
     replyTo: 'Centium Ops [2d3e4f5a]',
   })
   expect(entry).not.toHaveProperty('pane')
+})
+
+test('#1373 to a day session that runs past midnight: queued through the board; one MokuPilot left behind is not', async () => {
+  const w = await world()
+  const fake = await fakeWake(runningIn(w, [[w.work, 'work', SID_O, 'Centium Ops']]))
+  writeBoardConfig(w.box, wakeOnConfig(fake.port, { config: profilesConfig(w) }))
+  liveIn(w.dflt, SID_DAY, 'work-a7', 'C:\\Work')
+  mokupilotDay(w, SID_DAY, {}, '2026-11-05')
+  const app = join(w.home, '.meeting-copilot', 'app.json')
+  const work = { CLAUDE_CONFIG_DIR: w.work }
+
+  writeFileSync(app, JSON.stringify({ pid: process.pid, started: new Date(2026, 10, 6).getTime() / 1000 }))
+  passed(await runHook(w, 'pre-send', sendFrom('work-a7', 'hi', SID_O), work))
+  writeFileSync(app, JSON.stringify({ pid: process.pid, started: new Date(2026, 10, 5, 12).getTime() / 1000 }))
+  const r = denied(await runHook(w, 'pre-send', sendFrom('work-a7', 'done: case 42', SID_O), work))
+  expect(r).toStartWith('Queued for work-a7 in profile Default through the board')
+  expect(scheduled(w)).toMatchObject([{ key: SID_DAY, text: 'done: case 42' }])
 })
 
 test('#331 left to Claude Code: a session outside herdr that is not the running day, an ended day, "mokupilot": false', async () => {
@@ -983,6 +1010,19 @@ test('#628 ambiguous local agy names are refused with refs; own-profile Claude w
   expect(scheduled(w)).toMatchObject([{ key: SID_AGY2, pane: 'w5:p8' }])
 })
 
+test('SendMessage prefers an available namesake across devices but refuses an explicit no-tab ref', async () => {
+  const { w } = await nodesWorld([
+    { key: SID_AGY1, session: SID_AGY1, name: 'Pilot', agent: 'agy', status: 'no-pane', projectMasterOffline: true },
+    nodeCard('server-2', SID_N1, 'Pilot'),
+  ])
+  const exact = denied(await runHook(w, 'pre-send', sendFrom(`Pilot [${SID_AGY1.slice(0, 8)}]`, 'hi', SID_ME)))
+  expect(exact).toContain('cannot be woken')
+  expect(scheduled(w)).toEqual([])
+  const bare = denied(await runHook(w, 'pre-send', sendFrom('Pilot', 'hi', SID_ME)))
+  expect(bare).toStartWith('Queued for Pilot on node server-2')
+  expect(scheduled(w)).toMatchObject([{ key: `@server-2:${SID_N1}` }])
+})
+
 test('#628 a node session running agy shows its agent kind in ListAgents while Claude node rows stay unchanged', async () => {
   const { w } = await nodesWorld([
     nodeCard('server-2', SID_N1, 'Agent-board Master', { agent: 'claude' }),
@@ -1250,6 +1290,26 @@ test('#639 on a node this profile’s session and a local agy session of the nam
   expect(agy.calls).toEqual([])
 })
 
+test('SendMessage on a node checks the master for a bare name before refusing its local no-tab namesake', async () => {
+  const local = masterCard('Pilot', SID_AGY_NODE, {
+    agent: 'agy',
+    pane: null,
+    status: 'no-pane',
+    projectMasterOffline: true,
+  })
+  const { w, calls } = await nodeWorld(
+    c => asMaster(c, [masterCard('Pilot', SID_D), { ...local, key: `@server-2:${SID_AGY_NODE}`, device: 'server-2' }]),
+    { config: { launch: { agy: ['agy'] } }, board: { items: [local] } },
+  )
+  const exact = denied(await runHook(w, 'pre-send', sendFrom(`Pilot [${SID_AGY_NODE.slice(0, 8)}]`, 'hi', SID_ME)))
+  expect(exact).toContain('cannot be woken')
+  expect(calls).toEqual([])
+  const bare = denied(await runHook(w, 'pre-send', sendFrom('Pilot', 'hi', SID_ME)))
+  expect(bare).toStartWith('Queued through the board on its main computer')
+  expect(calls.map(c => c.cmd)).toEqual(['agents', 'send'])
+  expect(scheduled(w)).toEqual([])
+})
+
 const SID_B3 = 'c1d2e3f4-5a6b-4c7d-8e9f-0a1b2c3d4e5f'
 const SID_B4 = 'd2e3f4a5-6b7c-4d8e-9f0a-1b2c3d4e5f6a'
 /** The master's cards with another node's two sessions, one asleep, and a third node's, beside this one's. */
@@ -1294,4 +1354,22 @@ test('#639 without `node` in config.json nothing goes up: a plain board and a ma
     expect(masterPart(contextOf(await listOn(w)))).toEqual([])
     expect(calls).toEqual([])
   }
+})
+
+test('SendMessage never treats a pane or bare SID prefix as a board address', async () => {
+  const { w } = await nodesWorld([
+    { key: SID_AGY1, session: SID_AGY1, name: 'Local Demo', agent: 'agy', pane: 'w6:p1', status: 'idle' },
+    nodeCard('server-2', SID_N1, 'Remote Demo'),
+  ])
+  for (const word of ['w6:p1', SID_AGY1.slice(0, 8), 'w5:p2', SID_N1.slice(0, 8), '@server-2:w5:p2']) {
+    passed(await runHook(w, 'pre-send', sendFrom(word, 'hi', SID_ME)))
+  }
+  expect(scheduled(w)).toEqual([])
+})
+
+test('SendMessage on a node does not relay a bare SID prefix to the main board', async () => {
+  const { w, calls } = await nodeWorld(c => asMaster(c, [masterCard('Main Demo', SID_D)]))
+  passed(await runHook(w, 'pre-send', sendFrom(SID_D.slice(0, 8), 'hi', SID_ME)))
+  expect(calls.map(c => c.cmd)).toEqual(['agents'])
+  expect(scheduled(w)).toEqual([])
 })

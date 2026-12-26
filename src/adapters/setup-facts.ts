@@ -31,6 +31,7 @@ import { skillIn } from './agents-skill.ts'
 import { inspectConfigFile } from './config-file.ts'
 import { herdrHookOf, readSettings } from './hook-settings.ts'
 import { type LocalFetch, localFetch } from './local-key.ts'
+import { mastersFileState } from './node-store.ts'
 import { PLUGIN_ID, ROOT } from './paths.ts'
 import { findProfileDirs, inheritedProfileDir } from './profiles.ts'
 import { toastAppState } from './toast-app.ts'
@@ -383,6 +384,8 @@ async function wakeFacts(cfg: Partial<Config> | null | undefined, probeMs = PROB
   const router = state === 'portTaken' ? await oldRouterAt(s.port, probeMs) : null
   const wakeUrl = typeof cfg?.wakeUrl === 'string' ? cfg.wakeUrl.trim().replace(/\/+$/, '') : ''
   const takenOver = unseenWakeTakeover()
+  // Session files set aside as damaged (#1234), said with wake off too, until deleted.
+  const setAside = (readWakeStatus()?.setAside ?? []).filter(a => existsSync(a.file))
   return {
     state,
     port: s.port,
@@ -392,6 +395,7 @@ async function wakeFacts(cfg: Partial<Config> | null | undefined, probeMs = PROB
     log: wakeLogFile(),
     wakeUrlSet: wakeUrl !== '' && wakeUrl !== DEFAULT_CONFIG.wakeUrl,
     ...(takenOver && { takenOver: takenOver.summary.asleep }),
+    ...(setAside.length > 0 && { setAside }),
   }
 }
 
@@ -459,6 +463,10 @@ export async function gatherFacts(
     'config.json',
   )
   const boardCfg = inspectConfigFile(boardCfgFile)
+  // The node's masters.json (#1232), in the node folder stateDir() has for this home.
+  const nodeMasters = mastersFileState(
+    path.join(env.LOCALAPPDATA || path.join(home, '.local', 'state'), 'herdr', 'plugins', PLUGIN_ID, 'node'),
+  )
   const wakeUrl = typeof cfg?.wakeUrl === 'string' && cfg.wakeUrl ? cfg.wakeUrl : null
   const wakeNew = await wakeFacts(cfg, probeMs)
   let storage: SetupFacts['cardStore']
@@ -472,6 +480,7 @@ export async function gatherFacts(
     root,
     ...(boardCfg.kind === 'invalid' && { configFile: boardCfgFile, configError: boardCfg.error }),
     cardStore: storage,
+    ...(nodeMasters && { nodeMasters }),
     node: process.versions.node ?? '',
     binDir: pathOf(platform).join(home, '.local', 'bin'),
     path: String(env.PATH ?? env.Path ?? ''),

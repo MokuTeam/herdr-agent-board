@@ -356,9 +356,12 @@ for (const c of ['2', '3a', '3b'] as const) {
           const fetch = u.steps.find(s => s.id === 'fetch-before')?.commands.join('\n') ?? ''
           expect(fetch).toContain(`'${wantedOf(other(who)).domain}'`)
           const forget = u.steps.find(s => s.id === 'forget')
-          expect(forget?.commands[0]).toBe(
-            `sudo rm -rf ${namesOf(wantedOf(who)).record} ${namesOf(wantedOf(who)).backups} ${namesOf(wantedOf(who)).caddyDir}`,
+          const own = namesOf(wantedOf(who))
+          // its own backups, kept while a run of its own was cut short writing their Caddyfile (#1453)
+          expect(forget?.commands[0]).toStartWith(
+            `if ! sudo sh -c 'ls ${own.backups}/*/writing' >/dev/null 2>&1; then sudo rm -rf ${own.backups}; else`,
           )
+          expect(forget?.commands[1]).toBe(`sudo rm -rf ${own.record} ${own.caddyDir}`)
           // Docker is not offered for removal: the other setup's containers are in it
           if (c !== '2') expect(u.ticks).not.toContain('removeDocker')
           // and its run writes and removes only its own record

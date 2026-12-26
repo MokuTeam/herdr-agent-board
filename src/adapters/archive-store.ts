@@ -1,16 +1,15 @@
 // The archive on disk: one small JSON file per session taken off the board, in the state folder's
 // archive/, written under the same per-file lock as the cards (json-store.ts updateJson), and
-// log.jsonl beside them, what became of the latest ones (the page's toasts). What a record holds
-// and what it goes through is core/archive.ts and services/archive.ts.
-import { appendFileSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+// log.jsonl beside them, what became of the latest ones (the page's toasts). How a key's file is called
+// is key-files.ts; what a record holds and what it goes through, core/archive.ts and services/archive.ts.
+import { appendFileSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ArchiveLogEntry, ArchiveRecord } from '../core/archive.ts'
 import { removeCard } from './cards.ts'
-import { isRecord, readJson, updateJson } from './json-store.ts'
+import { isRecord } from './json-store.ts'
+import { keyFiles, plainName } from './key-files.ts'
 import { archiveDir, contextDir } from './paths.ts'
 
-const safe = (key: string): string => String(key).replace(/[^A-Za-z0-9_-]/g, '_')
-const fileOf = (key: string): string => join(archiveDir(), `${safe(key)}.json`)
 const logFile = (): string => join(archiveDir(), 'log.jsonl')
 
 const STATES: ReadonlySet<unknown> = new Set(['closing', 'archived', 'restoring'])
@@ -24,35 +23,26 @@ const isArchiveRecord = (v: unknown): v is ArchiveRecord =>
   STATES.has(v.state) &&
   (v.held === undefined || Array.isArray(v.held))
 
+const files = keyFiles(archiveDir, isArchiveRecord, r => Number(r.archivedAt) || 0)
+
 /** The record with its held entries as a list: a file written without them has none. */
 const withHeld = (r: ArchiveRecord): ArchiveRecord => (Array.isArray(r.held) ? r : { ...r, held: [] })
 
 /** The file names of the records: cheap, for the board's refresh to tell which items to look up. */
-export function archivedFiles(): Set<string> {
-  try {
-    return new Set(readdirSync(archiveDir()).filter(n => n.endsWith('.json')))
-  } catch {
-    return new Set()
-  }
-}
+export const archivedFiles = (): ReadonlySet<string> => files.names()
 
-/** Whether `files` (archivedFiles) has a record for the key. */
-export const isArchived = (files: ReadonlySet<string>, key: string): boolean => files.has(`${safe(key)}.json`)
+/** Whether `listed` (archivedFiles) has a record for the key: only a file that can be its is read. */
+export const isArchived = (listed: ReadonlySet<string>, key: string): boolean => files.has(listed, key)
 
 /** The session's record, or null. */
 export function getArchived(key: string): ArchiveRecord | null {
-  const r = readJson(fileOf(key), isArchiveRecord)
+  const r = files.read(key)
   return r && withHeld(r)
 }
 
 /** Every record, newest first. */
 export function listArchive(): ArchiveRecord[] {
-  const list: ArchiveRecord[] = []
-  for (const name of archivedFiles()) {
-    const r = readJson(join(archiveDir(), name), isArchiveRecord)
-    if (r) list.push(withHeld(r))
-  }
-  return list.sort((a, b) => (b.archivedAt ?? 0) - (a.archivedAt ?? 0))
+  return [...files.all().values()].map(withHeld).sort((a, b) => (b.archivedAt ?? 0) - (a.archivedAt ?? 0))
 }
 
 /**
@@ -63,8 +53,7 @@ export function updateArchived(
   key: string,
   change: (current: ArchiveRecord | null) => ArchiveRecord | null | undefined,
 ): ArchiveRecord | null | undefined {
-  mkdirSync(archiveDir(), { recursive: true })
-  return updateJson(fileOf(key), r => change(r && withHeld(r)), isArchiveRecord)
+  return files.update(key, r => change(r && withHeld(r)))
 }
 
 /**
@@ -74,7 +63,7 @@ export function updateArchived(
 export function removeSessionFiles(key: string): void {
   removeCard(key)
   try {
-    unlinkSync(join(contextDir(), `${safe(key)}.json`))
+    unlinkSync(join(contextDir(), plainName(key)))
   } catch {}
 }
 

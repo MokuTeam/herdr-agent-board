@@ -9,7 +9,9 @@ import { createThread, threadByKey } from '../../src/adapters/work-thread-store.
 import { TOOL_DETAIL_MAX } from '../../src/core/handoff.ts'
 import { unusedPort } from '../support/board-server.ts'
 import { nodePair, PAIR_ENV } from '../support/node-pair.ts'
+import { gitDir, pluginRepo } from '../support/plugin-tar.ts'
 import { type Child, root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
+import { agyTrustScreen, trustScreen } from '../support/trust-screen.ts'
 import { stateFolder } from '../support/tunnel-board.ts'
 
 const S = '0f8fad5b-d9cb-469f-a165-70867728950e'
@@ -150,6 +152,7 @@ function herdrHandoff(
     nextSession?: string
     sourceRead?: string
     agentRead?: string
+    state?: Record<string, unknown>
   } = {},
 ): void {
   const srcAgent = opts.sourceAgent ?? 'claude'
@@ -157,6 +160,8 @@ function herdrHandoff(
   const srcStatus = opts.sourceStatus ?? 'idle'
   const nextAgent = opts.nextAgent ?? 'agy'
   const nextSession = opts.nextSession ?? NEW_CODEX
+  // Codex gets its first message only once its input line is up (#831).
+  const agentRead = opts.agentRead ?? (nextAgent === 'codex' ? '› ' : CLAUDE_PROMPT)
   const pane = {
     pane_id: 'wP:p1',
     tab_id: 'wP:t1',
@@ -189,8 +194,8 @@ function herdrHandoff(
       result: { agent: { agent: nextAgent, agent_status: 'idle', agent_session: { value: nextSession } } },
     },
     'agent read wP:p1': { text: opts.sourceRead ?? CLAUDE_PROMPT },
-    'agent read wP:p9': { text: opts.agentRead ?? CLAUDE_PROMPT },
-    'agent read': { text: opts.agentRead ?? CLAUDE_PROMPT },
+    'agent read wP:p9': { text: agentRead },
+    'agent read': { text: agentRead },
     'pane read wP:p9': { text: opts.agentRead ?? '❯ ' },
     'pane read': { text: '❯ ' },
     'agent start': { result: null },
@@ -200,11 +205,18 @@ function herdrHandoff(
     'agent list': { result: { agents: [] } },
     'agent rename': { result: null },
     'agent prompt': { result: null },
+    'pane send-keys': { result: null },
     'pane close': { result: null },
+    ...opts.state,
   })
 }
 
-async function startBoard(box: Sandbox, cfg: Record<string, unknown> = {}, waitKey = S) {
+async function startBoard(
+  box: Sandbox,
+  cfg: Record<string, unknown> = {},
+  waitKey = S,
+  env: Record<string, string> = {},
+) {
   const port = await unusedPort()
   const proc: Child = box.run(
     'server',
@@ -221,6 +233,7 @@ async function startBoard(box: Sandbox, cfg: Record<string, unknown> = {}, waitK
       BOARD_HANDOFF_WAIT_MS: '8000',
       CODEX_HOME: join(box.env.HOME as string, '.codex'),
       PI_CODING_AGENT_DIR: join(box.env.HOME as string, '.pi', 'agent'),
+      ...env,
     },
   )
   await until(() => proc.messages.some(m => (m as { ready?: boolean }).ready), 10_000)
@@ -365,11 +378,54 @@ test('handoff moves Claude session to agy with bounded brief, moves thread/lane/
     expect(cliErr).toBe('')
     expect(cliOut).toContain('handed off')
     expect(cliOut).toContain(NEW_CODEX)
-    expect(calls(box)).toContain('agent start cli-codex --kind codex --pane wP:p9 --timeout 120000')
+    expect(calls(box)).toContain(
+      'agent start cli-codex --kind codex --pane wP:p9 --timeout 120000 -- -c check_for_update_on_startup=false',
+    )
   } finally {
     b.proc.kill()
     await b.proc.exited
   }
+}, 45_000)
+
+test('the board’s own update waits for a handoff that still looks for its new session once the launch is done (#1499)', async () => {
+  const box = await sandbox()
+  const binDir = join(box.dir, 'bin')
+  writeFakeAgentBin(binDir, 'codex')
+  box.env.PATH = [binDir, gitDir(), box.env.PATH].join(delimiter)
+  // The board's checkout, one commit behind.
+  const repo = pluginRepo(join(box.dir, 'repo'))
+  const mine = join(box.dir, 'plugin')
+  Bun.spawnSync(['git', 'clone', '-q', repo.dir, mine])
+  Bun.spawnSync(['git', '-C', mine, 'reset', '-q', '--hard', repo.a])
+
+  const dir = claudeProject(box, S, 400)
+  const { threadKey } = seedDbForSession(box, S, 'Probe card')
+  // Once the brief is typed, herdr takes its time to say what runs in the new pane.
+  const gate = join(box.dir, 'answered')
+  const pane = { pane_id: 'wP:p9', tab_id: 'wP:t9', workspace_id: 'wP', agent: 'codex', agent_status: 'idle', cwd: dir }
+  herdrHandoff(box, dir, {
+    nextAgent: 'codex',
+    state: {
+      'pane get wP:p9': {
+        until: ['agent prompt wP:p9'],
+        result: { pane },
+        // biome-ignore lint/suspicious/noThenProperty: the fake herdr's field
+        then: { waitFor: gate, result: { pane: { ...pane, agent_session: { value: NEW_CODEX } } } },
+      },
+      'agent get wP:p9': { result: { agent: { agent: 'codex', agent_status: 'idle' } } },
+    },
+  })
+  const b = await startBoard(box, { time: TIME_CFG }, S, { BOARD_TEST_PLUGIN_ROOT: mine })
+  const handoff = b.post(`/api/session/${S}/handoff`, { to: 'codex', name: 'Codex cont' })
+  await until(async () => ((await b.payload()).launches as { state: string }[])[0]?.state === 'done', 20_000)
+  const check = async () => (await b.post('/api/self-update', { op: 'check', by: 'page' })).body.result
+  expect(await check()).toMatchObject({ outcome: 'skipped', reason: 'busy' })
+  writeFileSync(gate, '')
+  expect((await handoff).body).toMatchObject({ ok: true, key: NEW_CODEX, threadsMoved: 1 })
+  const db = openDb({ path: join(stateFolder(box), 'board.db') })
+  expect(db && threadByKey(db, threadKey)?.assignee).toMatchObject({ key: NEW_CODEX })
+  db?.close()
+  expect(await check()).toMatchObject({ outcome: 'updated', restarting: true })
 }, 45_000)
 
 test('handoff refuses mid-turn working session and leaves card, archive, thread, and time untouched', async () => {
@@ -801,6 +857,7 @@ test('handoff keeps a pane-only source session open on the board', async () => {
     'agent list': { result: { agents: [] } },
     'agent rename': { result: null },
     'agent prompt': { result: null },
+    'pane send-keys': { result: null },
     'pane close': { result: null },
     'workspace list': { result: { workspaces } },
   })
@@ -813,6 +870,219 @@ test('handoff keeps a pane-only source session open on the board', async () => {
     assert.equal(res.status, 200, JSON.stringify(res.body))
     expect(res.body).toMatchObject({ ok: true, oldKey: 'pane-wP:p1', agent: 'agy', archived: false })
     expect(box.calls().some(c => c[1] === 'close')).toBe(false)
+  } finally {
+    b.proc.kill()
+    await b.proc.exited
+  }
+}, 30_000)
+
+test('handoff to agy into an untrusted folder answers agy folder-trust dialog and completes (#1287)', async () => {
+  const box = await sandbox()
+  const binDir = join(box.dir, 'bin')
+  writeFakeAgentBin(binDir, 'agy')
+  box.env.PATH = `${binDir}${delimiter}${box.env.PATH}`
+
+  const dir = claudeProject(box, S)
+  const fresh = {
+    pane_id: 'wP:p9',
+    tab_id: 'wP:t9',
+    workspace_id: 'wP',
+    agent: 'agy',
+    agent_session: { value: NEW_CODEX },
+    agent_status: 'idle',
+    cwd: dir,
+  }
+  herdrHandoff(box, dir, {
+    nextAgent: 'agy',
+    state: {
+      'pane get wP:p9': {
+        seq: [
+          { result: { pane: { ...fresh, agent: null } } },
+          { result: { pane: { ...fresh, agent_status: 'blocked' } } },
+          { result: { pane: fresh } },
+        ],
+      },
+      'pane read wP:p9': {
+        seq: [{ text: agyTrustScreen(dir) }, { text: 'Conversation renamed to: Untrusted Agy\n' }],
+      },
+    },
+  })
+
+  const b = await startBoard(box)
+  try {
+    const res = await b.post(`/api/session/${S}/handoff`, { to: 'agy', name: 'Untrusted Agy' })
+    assert.equal(res.status, 200, JSON.stringify(res.body))
+    expect(res.body).toMatchObject({ ok: true, agent: 'agy', archived: true })
+    expect(box.calls()).toContainEqual(['pane', 'send-keys', 'wP:p9', 'enter'])
+    const briefPrompt =
+      box
+        .calls()
+        .findLast(
+          c => c[0] === 'agent' && c[1] === 'prompt' && c[2] === 'wP:p9' && !c[3]?.startsWith('/rename'),
+        )?.[3] ?? ''
+    expect(briefPrompt).toContain('ship the #634 handoff flow cleanly')
+  } finally {
+    b.proc.kill()
+    await b.proc.exited
+  }
+}, 30_000)
+
+test('handoff to Claude into an untrusted folder answers Claude folder-trust dialog and completes (#1287)', async () => {
+  const box = await sandbox()
+  const binDir = join(box.dir, 'bin')
+  writeFakeAgentBin(binDir, 'claude')
+  box.env.PATH = `${binDir}${delimiter}${box.env.PATH}`
+
+  const dir = claudeProject(box, S)
+  const fresh = {
+    pane_id: 'wP:p9',
+    tab_id: 'wP:t9',
+    workspace_id: 'wP',
+    agent: 'claude',
+    agent_session: { value: NEW_CODEX },
+    agent_status: 'blocked',
+    cwd: dir,
+  }
+  herdrHandoff(box, dir, {
+    nextAgent: 'claude',
+    state: {
+      'pane get wP:p9': {
+        seq: [{ result: { pane: { ...fresh, agent: null } } }, { result: { pane: fresh } }],
+      },
+      'agent get wP:p9': {
+        seq: [
+          { result: { agent: { agent: 'claude', agent_status: 'blocked', agent_session: { value: NEW_CODEX } } } },
+          { result: { agent: { agent: 'claude', agent_status: 'idle', agent_session: { value: NEW_CODEX } } } },
+        ],
+      },
+      'pane read wP:p9': {
+        seq: [
+          { text: trustScreen(dir, { selected: 'no' }) },
+          { text: trustScreen(dir, { selected: 'no' }) },
+          { text: trustScreen(dir, { selected: 'yes' }) },
+          { text: 'Session renamed to: Untrusted Claude' },
+        ],
+      },
+    },
+  })
+
+  const b = await startBoard(box)
+  try {
+    const res = await b.post(`/api/session/${S}/handoff`, { to: 'claude', name: 'Untrusted Claude' })
+    assert.equal(res.status, 200, JSON.stringify(res.body))
+    expect(res.body).toMatchObject({ ok: true, agent: 'claude', archived: true })
+    expect(box.calls()).toContainEqual(['pane', 'send-keys', 'wP:p9', 'down'])
+    expect(box.calls()).toContainEqual(['pane', 'send-keys', 'wP:p9', 'enter'])
+    const briefPrompt =
+      box
+        .calls()
+        .findLast(
+          c => c[0] === 'agent' && c[1] === 'prompt' && c[2] === 'wP:p9' && !c[3]?.startsWith('/rename'),
+        )?.[3] ?? ''
+    expect(briefPrompt).toContain('ship the #634 handoff flow cleanly')
+  } finally {
+    b.proc.kill()
+    await b.proc.exited
+  }
+}, 30_000)
+
+test('timed-out handoff while waiting on a dialog cancels launch, closes tab, removes card, and never types brief (#1287)', async () => {
+  const box = await sandbox()
+  const binDir = join(box.dir, 'bin')
+  writeFakeAgentBin(binDir, 'agy')
+  box.env.PATH = `${binDir}${delimiter}${box.env.PATH}`
+
+  const dir = claudeProject(box, S)
+  const blockedPane = {
+    pane_id: 'wP:p9',
+    tab_id: 'wP:t9',
+    terminal_id: 'term-9',
+    workspace_id: 'wP',
+    agent: 'agy',
+    agent_session: { value: NEW_CODEX },
+    agent_status: 'blocked',
+    cwd: dir,
+  }
+  const baseBlockedState = {
+    'pane get wP:p9': {
+      seq: [{ result: { pane: { ...blockedPane, agent: null } } }, { result: { pane: blockedPane } }],
+    },
+    'agent get wP:p9': {
+      result: { agent: { agent: 'agy', agent_status: 'blocked', agent_session: { value: NEW_CODEX } } },
+    },
+    'pane read wP:p9': { text: 'Allow MCP servers? [y/N]' },
+    'tab close': { result: null },
+  }
+  herdrHandoff(box, dir, {
+    nextAgent: 'agy',
+    state: baseBlockedState,
+  })
+
+  const b = await startBoard(box, {}, S, { BOARD_HANDOFF_WAIT_MS: '600' })
+  try {
+    const res = await b.post(`/api/session/${S}/handoff`, { to: 'agy', name: 'Stuck Dialog' })
+    expect(res.body).toMatchObject({ ok: false, why: 'handoff.err.timeout' })
+    expect(box.calls()).toContainEqual(['tab', 'close', 'wP:t9'])
+    expect((await b.payload()).launches).toEqual([])
+    expect(archiveOf(box, S)).toBeNull()
+
+    // Even if the pane later becomes idle, the cancelled launch must not rename, brief, or leave a card.
+    herdrHandoff(box, dir, {
+      nextAgent: 'agy',
+      state: {
+        ...baseBlockedState,
+        'agent get wP:p9': {
+          result: { agent: { agent: 'agy', agent_status: 'idle', agent_session: { value: NEW_CODEX } } },
+        },
+      },
+    })
+    await new Promise(resolve => setTimeout(resolve, 300))
+    expect(box.calls().filter(c => c[0] === 'agent' && c[1] === 'prompt' && c[2] === 'wP:p9')).toEqual([])
+    expect(cardOf(box, NEW_CODEX)).toBeNull()
+  } finally {
+    b.proc.kill()
+    await b.proc.exited
+  }
+}, 30_000)
+
+test('timed-out handoff during herdrLauncher agent start aborts launch, closes tab, and never types brief if agent starts later (#1287)', async () => {
+  const box = await sandbox()
+  const binDir = join(box.dir, 'bin')
+  writeFakeAgentBin(binDir, 'codex')
+  box.env.PATH = `${binDir}${delimiter}${box.env.PATH}`
+
+  const dir = claudeProject(box, S)
+  const gate = join(box.dir, 'agent-start-gate')
+  const codexPane = {
+    pane_id: 'wP:p9',
+    tab_id: 'wP:t9',
+    terminal_id: 'term-9',
+    workspace_id: 'wP',
+    agent: 'codex',
+    agent_session: { value: NEW_CODEX },
+    agent_status: 'idle',
+    cwd: dir,
+  }
+  herdrHandoff(box, dir, {
+    nextAgent: 'codex',
+    state: {
+      'pane get wP:p9': { result: { pane: codexPane } },
+      'agent start': { result: { type: 'ok' }, waitFor: gate },
+      'tab close': { result: null },
+    },
+  })
+
+  const b = await startBoard(box, {}, S, { BOARD_HANDOFF_WAIT_MS: '600' })
+  try {
+    const res = await b.post(`/api/session/${S}/handoff`, { to: 'codex', name: 'Late Codex' })
+    expect(res.body).toMatchObject({ ok: false, why: 'handoff.err.timeout' })
+    expect(box.calls()).toContainEqual(['tab', 'close', 'wP:t9'])
+    expect((await b.payload()).launches).toEqual([])
+
+    writeFileSync(gate, '')
+    await new Promise(resolve => setTimeout(resolve, 300))
+    expect(box.calls().filter(c => c[0] === 'agent' && c[1] === 'prompt' && c[2] === 'wP:p9')).toEqual([])
+    expect(cardOf(box, NEW_CODEX)).toBeNull()
   } finally {
     b.proc.kill()
     await b.proc.exited

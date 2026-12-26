@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto'
 import { closeSync, lstatSync, openSync, readdirSync, readFileSync, readSync, type Stats, statSync } from 'node:fs'
 import { lstat, open, readdir, realpath, stat } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
-import { basename, dirname, isAbsolute, join, relative } from 'node:path'
+import { basename, dirname, isAbsolute, join, posix, relative, win32 } from 'node:path'
 import { onLanguage } from '../core/lang.ts'
 import { normDir, sameDir } from '../core/launch/names.ts'
 import { type Limits, parseLimits } from '../core/limits.ts'
@@ -39,6 +39,13 @@ export interface LiveSession {
   status?: string
   [extra: string]: unknown
 }
+
+/**
+ * Whether a session runs, and in a terminal: `claude -p` is in the registry too while it answers, but
+ * has none, so no herdr pane is its own (#1496).
+ */
+export const runsInTerminal = (s: LiveSession | undefined): boolean =>
+  !!s && !String(s.entrypoint ?? '').startsWith('sdk-')
 
 export interface HistoryHit {
   session: string
@@ -381,13 +388,25 @@ const matchesProject = (cwd: string, under: string, platform: string = process.p
   return !!encoded && (platform === 'win32' ? encoded.toLowerCase() === under.toLowerCase() : encoded === under)
 }
 
+/** `cwd`, or the folder above it, whose project folder is `under` (a turn may run in a subfolder, #1448); '' when none is. */
+const projectAt = (cwd: string, under: string, platform: string): string => {
+  const { dirname: above } = platform === 'win32' ? win32 : posix
+  for (let dir = cwd; dir; ) {
+    if (matchesProject(dir, under, platform)) return dir
+    const up = above(dir)
+    if (up === dir) break
+    dir = up
+  }
+  return ''
+}
+
 /**
  * The folder Claude resumes or forks a session from: the one whose project folder holds
  * `transcript`. For a session that never moved, its transcript's first "cwd" already lies under
  * that project folder and is returned immediately with no extra reads. For a moved session (#621),
  * the first "cwd" names the source device's folder, so `fallback` (the card's or archive record's
- * cwd) and then the transcript's last "cwd" are checked against that project folder before falling
- * back to an existing recorded folder.
+ * cwd) and then the transcript's last "cwd", each with the folders above it, are checked against
+ * that project folder before falling back to an existing recorded folder.
  */
 export async function transcriptCwd(
   transcript: string | null | undefined,
@@ -405,15 +424,16 @@ export async function transcriptCwd(
   // this transcript and exists on disk. Card/record cwd first covers a freshly moved session before
   // any new turn writes a local cwd; lastCwdOf covers a moved session whose shell cd'd away or
   // whose fallback cwd is empty.
-  if (fb && matchesProject(fb, under, platform) && isDir(fb)) return fb
+  const fbProject = projectAt(fb, under, platform)
+  if (fbProject && isDir(fbProject)) return fbProject
   const last = (await lastCwdOf(transcript)) ?? ''
-  if (last && matchesProject(last, under, platform) && isDir(last)) return last
+  const lastProject = projectAt(last, under, platform)
+  if (lastProject && isDir(lastProject)) return lastProject
   // None matches and exists: if a candidate matches the project folder (for example, deleted on
   // this device), return it so launch validation reports the missing local path rather than a
   // foreign source-device path.
   if (first && matchesProject(first, under, platform)) return first
-  if (fb && matchesProject(fb, under, platform)) return fb
-  if (last && matchesProject(last, under, platform)) return last
+  if (fbProject || lastProject) return fbProject || lastProject
   // Transcript not under a matching project folder name (legacy or custom layout): prefer an
   // existing local folder, else preserve the original (await cwdOf(transcript)) || fallback order.
   if (first && isDir(first)) return first
@@ -421,6 +441,12 @@ export async function transcriptCwd(
   if (fb && isDir(fb)) return fb
   return first || fb
 }
+
+/**
+ * transcriptCwd by the project folder's name alone, no folder looked for on disk (#689): for a list of
+ * sessions, whose folders may be on a drive that does not answer.
+ */
+export const projectCwd = (transcript: string): Promise<string> => transcriptCwd(transcript, '', { isDir: () => true })
 
 const normCwd = (s: string): string =>
   /^[a-z]:/i.test(s) ? s.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() : s.replace(/\/+$/, '')
@@ -625,7 +651,7 @@ export function createClaudeHome(root: string, tempDir: string = tmpdir()): Clau
           const newest = (await Promise.all(files.map(async f => ({ f, m: await mtime(join(dir, f)) })))).sort(
             (a, b) => b.m - a.m,
           )[0]
-          return { cwd: newest ? await cwdOf(join(dir, newest.f)) : null, at: m }
+          return { cwd: newest ? await projectCwd(join(dir, newest.f)) : null, at: m }
         }),
       )
       for (const { cwd, at } of cwds) {

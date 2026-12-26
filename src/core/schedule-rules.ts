@@ -1,7 +1,9 @@
 // The rules of the schedule that need no files: what an entry may hold, what the session is told
 // when one is due, and which session an entry is for. Storage is src/adapters/schedule-store.ts, sending is
 // src/services/scheduler.ts.
+
 import { CALL_END_KIND, CALL_START_KIND, CALL_START_UPDATE_KIND } from './call-start.ts'
+import { DECISIONS_FROM, SERVICE_TAG } from './decisions.ts'
 import { t } from './lang.ts'
 import { parseNodeKey } from './node-key.ts'
 import { CALL_NOTE, CALL_START_NOTE } from './notices.ts'
@@ -13,6 +15,8 @@ import { longWhen, span } from './when-format.ts'
 
 // Enough for any real use; an agent stuck in a loop cannot fill the disk.
 export const MAX_PER_SESSION = 30
+/** The same for what waits for a MokuPilot day that is away (#1498): reports for it pass 30 in a few hours. */
+export const MAX_FOR_AWAY_DAY = 1000
 export const MAX_TEXT = 2000
 // A call's results (kind 'call') are a short report, not a one-line reminder.
 export const MAX_REPORT = 16_000
@@ -20,7 +24,24 @@ export const MAX_REPORT = 16_000
 const LATE_MS = 2 * 60_000
 /** Why a master entry for a node session is held without expiring (#695). */
 export const NODE_OFFLINE_WHY = 'node-offline'
+/** An entry's `why` while Claude waits for its usage limit to reset: that time is not counted as waiting. */
+export const LIMIT_WHY = 'limit'
 export const CODEX_DELIVERY_UNKNOWN = 'delivery-unknown'
+/** Why an entry for a MokuPilot day that does not run now is held without expiring (#1498). */
+export const DAY_AWAY_WHY = 'day-away'
+/**
+ * How long the same unsent text must sit in a session's input box, with entries waiting behind it,
+ * before the board says so (#1327): the card shows it and the senders are told.
+ */
+export const HELD_PROMPT_MS = 5 * 60_000
+
+/**
+ * How many entries of `key` an input box with unsent text holds back: waiting on it (`why` 'draft')
+ * and flagged `held` by the scheduler, which does that once the same text had been there for
+ * HELD_PROMPT_MS (services/scheduler.ts).
+ */
+export const heldByPrompt = (entries: readonly { key: string; why?: unknown; held?: unknown }[], key: string): number =>
+  entries.filter(e => e.key === key && e.why === 'draft' && e.held === true).length
 
 /** Master schedule entries held while each device is offline (#695), keyed by device id. */
 export function heldByDevice(entries: readonly { key: string; why?: unknown }[]): Record<string, number> {
@@ -54,6 +75,8 @@ export type ScheduleEntry = {
   created?: number
   by?: string
   from?: SessionRef
+  /** A sleep or a restart somebody other than the user asked for: held while the session waits for its usage limit. */
+  keepLimit?: boolean
   movedFrom?: SessionRef
   /**
    * 'call': a MokuPilot call's results (`board call-report`); 'restart': the session restarted
@@ -83,6 +106,18 @@ export type ScheduleEntry = {
   replyBy?: 'board'
   fromDevice?: string
   /**
+   * For a Codex that had no session id when it was queued: which one it was (core/codex.ts codexRunOf, #1342).
+   * It goes into that one only; its key alone, the pane's, would fit whichever Codex is there later.
+   */
+  codexRun?: string
+  /** An owner service's answer (#1402): the ids of the question it answers. */
+  asked?: string[]
+  /**
+   * A thread's line for a session that goes by its pane (#1446): the terminal the pane held. It goes into
+   * no other one, and to the session's id once it has one (services/pane-threads.ts).
+   */
+  terminal?: string
+  /**
    * A sleeping session is not woken for it: it waits until the session is awake (a thread's event,
    * services/work-threads.ts; services/scheduler.ts).
    */
@@ -94,6 +129,13 @@ export type ScheduleEntry = {
    * scheduler records a private system notice on each named thread so it never passes silently.
    */
   ownerPosts?: { thread: string; key: string; target: SessionRef; seq?: number }[]
+  /** In a thread event: the entries (their seq) that are an assignee's news, and that it holds nothing else (#1314). */
+  threadsNews?: number[]
+  threadsOnlyNews?: boolean
+  /** In a thread event: the entries (their seq) that sent the session's held done back to it, whatever its key was then (#1365). */
+  threadsBack?: number[]
+  /** The thread (its id) whose verdict this notice leaves to the session that made it (#1189): missed, the owner is asked. */
+  verdictOf?: string
   /** Telegram messages held for an offline node (#701), formatted with queued_at on delivery. */
   telegramItems?: RouteItem[]
   [extra: string]: unknown
@@ -153,6 +195,14 @@ export function promptOf(entry: ScheduleEntry, now: number): string {
     return entry.text
   }
   if (entry.kind === 'restart') return restartPrompt(entry)
+  // An owner service's answer that waited (#1402): under its own tag, which names its question.
+  // `by` as well: a session can give its own entry that `from`.
+  const decided = entry.by === 'decisions' && entry.from?.key === DECISIONS_FROM.key
+  if (decided && entry.text.startsWith('answer to question ')) {
+    // Moved to the session that took this one's place (/clear): it did not ask, and is told so.
+    const moved = entry.movedFrom ? ' (asked before /clear: not an answer to you, ask again before acting on it)' : ''
+    return `${SERVICE_TAG} ${entry.text}${moved}`
+  }
   const notes: string[] = []
   if (entry.cron) {
     const runs = countRuns(entry.cron, entry.next, now)
@@ -218,6 +268,13 @@ const folder = (p: unknown): string =>
     .replace(/\/$/, '')
     .toLowerCase()
 
+/** A card that goes by a sleeper's id only because it has the sleeper's pane, as the pane's session `entry` is for. */
+function inPane(item: Item, entry: ScheduleEntry): Item {
+  if (!item.unnamed || item.terminal !== entry.terminal) return item
+  const { unnamed, ...rest } = item
+  return { ...rest, key: entry.key, session: null }
+}
+
 /**
  * The session an entry is for (`item`): by its id, else the Claude session now in its pane and
  * folder, when that one runs in the profile the entry's session ran in (`profileOf`: a session's
@@ -227,17 +284,29 @@ const folder = (p: unknown): string =>
  * be reminded in the wrong account): it comes back as `other`, so the entry waits saying why.
  * Neither when there is none (as before the port). A retry-safe call report (`receipt`), a
  * turn-resume continue (`turn-resume`), a restart or a sleep never follows: the session after
- * /clear, or another one started in that pane, is not the one it was asked for.
+ * /clear, or another one started in that pane, is not the one it was asked for. An entry bound to one Codex
+ * (`codexRun`) follows it to the session id its first prompt gave it: whether the Codex now in that pane is
+ * the same one is the scheduler's to ask before anything is typed (#1342). One for a session in a
+ * terminal (`terminal`) is for none in another (#1446), and for the one there while its card goes by the
+ * id of the sleeper that had the pane (`unnamed`): a Codex has no id of its own before its first prompt.
  */
 export function targetOf(
   entry: ScheduleEntry,
-  items: Item[],
+  all: Item[],
   profileOf: (key: string) => string | undefined,
 ): { item?: Item; other?: Item } {
+  const items = entry.terminal
+    ? all.filter(i => !i.terminal || i.terminal === entry.terminal).map(i => inPane(i, entry))
+    : all
   const own = items.find(i => i.key === entry.key)
   if (own) return { item: own }
+  if (entry.codexRun) {
+    const named = items.find(i => i.pane === entry.pane && i.agent === 'codex' && i.session && !i.sleeping)
+    return named ? { item: named } : {}
+  }
   if (
     entry.receipt ||
+    parseNodeKey(entry.key) ||
     entry.kind === 'restart' ||
     entry.kind === 'sleep' ||
     entry.kind === TURN_RESUME_KIND ||

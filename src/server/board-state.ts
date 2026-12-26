@@ -1,11 +1,14 @@
 // The board as the web page sees it: the latest items, whether they are fresh, and the payload
 // GET /api/board answers with and the event stream pushes.
+
 import { existsSync, statSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { localAgyLimits } from '../adapters/agy-limits.ts'
 import { readArchiveLog } from '../adapters/archive-store.ts'
-import { allCards } from '../adapters/cards.ts'
+import { shownCards } from '../adapters/cards.ts'
 import { readUsageFile } from '../adapters/claude-home.ts'
+import { codeOf } from '../adapters/closed-store.ts'
+import { createCodexLimits } from '../adapters/codex-limits.ts'
 import { createEdgeLog, type EdgeLog } from '../adapters/edge-log.ts'
 import { FILE_TOKEN } from '../adapters/files.ts'
 import { notify } from '../adapters/herdr.ts'
@@ -18,10 +21,16 @@ import { readStartTickets, startGateDir } from '../adapters/start-gate.ts'
 import { isAgyItem } from '../core/agy.ts'
 import { type BoardAgyLimits, pickAgyLimits } from '../core/agy-limits.ts'
 import { COLUMNS } from '../core/board.ts'
-import { type BoardSlices, lanesWithMaster, slicesOf } from '../core/board-slices.ts'
+import {
+  type BoardSlices,
+  lanesWithMaster,
+  type NodeSlicesView,
+  slicesOf,
+  withTeamMasters,
+} from '../core/board-slices.ts'
 import { browserViewOn } from '../core/browser-view.ts'
 import { besideParents } from '../core/call-agent.ts'
-import { categoryInfo, colorHex, laneRank, PALETTE } from '../core/categories.ts'
+import { categoryInfo, colorHex, laneRank, PALETTE, subLanesIn, validColor } from '../core/categories.ts'
 import { isCodexItem } from '../core/codex.ts'
 import { compactDefaultText } from '../core/compact.ts'
 import type { DecisionsPayload } from '../core/decisions.ts'
@@ -44,6 +53,7 @@ import type {
   BoardLimits,
   BoardPayload,
   BoardProfile,
+  BoardSubLane,
   CalendarPayload,
   JournalPayload,
   MasterFlagsPayload,
@@ -61,7 +71,8 @@ import type { MoveView } from '../core/session-switch.ts'
 import type { SetupSummary } from '../core/setup.ts'
 import { spawnLimitsOf } from '../core/spawn-limits.ts'
 import type { StartWait } from '../core/start-gate.ts'
-import type { ItemSwitchEnd } from '../core/switch-block.ts'
+import { subLanesOn } from '../core/sub-lanes.ts'
+import { type ItemSwitchEnd, SWITCH_END_MS } from '../core/switch-block.ts'
 import { teamConfig } from '../core/team.ts'
 import { todosConfig } from '../core/todos.ts'
 import { turnResumeConfig } from '../core/turn-resume.ts'
@@ -72,8 +83,9 @@ import type { WorkdeskPayload } from '../core/workdesk.ts'
 import type { DialogStatus } from '../core/workdesk-dialog.ts'
 import type { BoardObservation } from '../core/workdesk-topology.ts'
 import { threadTurn, threadTurnsEnabled } from '../entrypoints/thread-turn-hook.ts'
-import { collect } from '../services/board.ts'
+import { type CollectOptions, collect } from '../services/board.ts'
 import type { BrowserViewService } from '../services/browser-view.ts'
+import { heldThere } from '../services/closed-veil.ts'
 import type { Deps } from '../services/deps.ts'
 import type { Desktops } from '../services/desktop.ts'
 import { canAgyFork, canCodexFork, canFork } from '../services/launch/fork.ts'
@@ -81,6 +93,8 @@ import type { Launches } from '../services/launch/launches.ts'
 import { createLostAccessMonitor } from '../services/lost-access.ts'
 import type { NodeAggregate } from '../services/nodes/aggregate.ts'
 import { hooksInPlace } from '../services/profiles.ts'
+import { resumeLargeObserver } from '../services/resume-dialog.ts'
+import { teachObserver } from '../services/teach-dialog.ts'
 import { type Terminals, terminalOn } from '../services/terminals.ts'
 import type { TurnResumeService } from '../services/turn-resume.ts'
 
@@ -95,6 +109,8 @@ export interface BoardState {
   shownItems(): readonly Item[]
   /** The latest payload's lanes (#923, for a node's page). */
   shownCategories(): readonly BoardCategory[]
+  /** The latest payload's starts and schedule entries (#1574, for a node's page). */
+  shownWork(): Pick<BoardPayload, 'launches' | 'schedules'>
   items(): Item[]
   observation(): BoardObservation | null
   find(key: string): Item | undefined
@@ -174,6 +190,8 @@ interface Options {
   nodeDecisions?: (items: readonly Item[]) => Item[]
   workdesk?: () => WorkdeskPayload | null
   workdeskDialog?: () => DialogStatus | null
+  /** How a refresh asks herdr (CollectOptions). */
+  snapshot?: NonNullable<CollectOptions['snapshot']>
   observeSessions?: NonNullable<Parameters<typeof collect>[1]>['observed']
   /** The away journal (#489, services/journal.ts): fed each refresh's items; its part of the payload, null while off. */
   journal?: { observe(items: readonly Item[]): void; view(): JournalPayload | null }
@@ -207,7 +225,7 @@ interface Options {
    * A node's master-run parts of the payload (time, calendar, journal, presence) as its master last
    * gave them (#780); null elsewhere. They stand for the node's own, which its config.json no longer has.
    */
-  masterSlices?: () => Partial<BoardPayload> | null
+  masterSlices?: () => NodeSlicesView | null
   /**
    * A node's decisions as its master holds them (#784, core/node-decisions.ts withMasterDecisions):
    * its own cards' and its queue; null elsewhere, and on a node before its master gave them.
@@ -278,6 +296,7 @@ function boardProfiles(deps: Deps, items: readonly Item[]): BoardProfile[] {
     sessions: items.filter(i => i.profile === p.id).length,
     limits: profileLimits(deps, p),
     command: commandText(p.command),
+    ...(p.closed === true && { closed: true }),
   }))
 }
 
@@ -353,6 +372,17 @@ function nodeMasterOf(nodeMaster: Options['nodeMaster']): { nodeMaster?: NodeMas
   return view ? { nodeMaster: view } : {}
 }
 
+/**
+ * Another device's card without how its move ended once its ten minutes are over by this board's
+ * clock (#1171): the device drops it itself, but its copy here stays while it is offline. This
+ * board's own go at each refresh (server/routes/switch.ts createSwitchEnds).
+ */
+function endInTime(item: Item): Item {
+  if (!item.switchEnd || Date.now() - item.switchEnd.at < SWITCH_END_MS) return item
+  const { switchEnd: _, ...rest } = item
+  return rest
+}
+
 export function createBoardState({
   deps,
   launches,
@@ -382,6 +412,7 @@ export function createBoardState({
   nodeDecisions: decideNodes,
   workdesk,
   workdeskDialog,
+  snapshot,
   observeSessions,
   observeFailure,
   nodes,
@@ -398,6 +429,11 @@ export function createBoardState({
   masterDecisions,
 }: Options): BoardState {
   const { cfg, log } = deps
+  const observeTeach = teachObserver(deps)
+  const observeResumeLarge = resumeLargeObserver(deps, {
+    launchBusy: pane => launches.list().some(l => l.pane === pane && l.state !== 'done' && l.state !== 'failed'),
+  })
+  const readCodexLimits = createCodexLimits(deps.codex)
   /** Nodes' cards as this board shows their decisions (#781); as they came without the option. */
   const nodeDecisions = <T extends Item>(list: T[] | undefined): T[] | undefined =>
     list && decideNodes ? (decideNodes(list) as T[]) : list
@@ -431,6 +467,7 @@ export function createBoardState({
       : ''
     const shown = others ? dropMovedCards([...items, ...others.items], masterId) : items
     const ids = [...new Set([...cfg.categories.map(c => c.id), ...shown.map(i => i.category)])]
+    const subsOn = subLanesOn(cfg)
     const workdeskLine = workdesk?.()
     const dialogLine = workdeskDialog?.()
     const categories = ids
@@ -448,6 +485,7 @@ export function createBoardState({
           fallback: id === 'other',
           // The lane's usual profile, when the config gives it one.
           ...(typeof c.profile === 'string' && c.profile !== '' ? { profile: c.profile } : {}),
+          ...(subsOn && subLanesView(cfg, id, colorHex(c.color), shown)),
         }
       })
     // What the page has no use for stays here: file paths (the Claude folder included), the Claude
@@ -458,6 +496,8 @@ export function createBoardState({
     // A sleeper whose wake waits for its turn to start (#1207): its card says why. Read only where the
     // board has the gate (its server, the TUI): a board built without one reads no folder for it.
     const queued = deps.startGate ? queuedWakes() : null
+    // With a closed profile anywhere (#1642), each card carries the code that profile is told for it.
+    const coded = deps.profiles().list.some(p => p.closed) || !!others?.items.some(i => i.closed)
     const mine = items.map(
       ({
         transcript,
@@ -465,6 +505,7 @@ export function createBoardState({
         alive,
         since,
         paneStartedAt: _p,
+        trustAsk: _t,
         pipe,
         apiError,
         apiErrorAt,
@@ -478,6 +519,7 @@ export function createBoardState({
           ...(todos && own && { todos: own }),
           ...(browser && { browser }),
           ...(turn && { queued: turn }),
+          ...(coded && { code: codeOf(rest.key) }),
         })
       },
     )
@@ -499,15 +541,16 @@ export function createBoardState({
     const fromMaster = masterDecisions?.() ?? null
     const list = fromMaster ? fromMaster.items(mine) : mine
     // The owner's Team directory marks node cards in the master's card store.
-    const teamCards = others && teamConfig(cfg.team) ? allCards() : null
+    const teamCards = others && teamConfig(cfg.team) ? shownCards() : null
     // Another device's cards carry their tasks only while this board's config turns them on, as its own.
     const theirs = nodeDecisions(
-      others?.items.map(({ todos: own, ...rest }) => {
+      others?.items.map(endInTime).map(({ todos: own, ...rest }) => {
         if (teamCards) {
           if (teamCards.get(rest.key)?.teamMaster === true) rest.teamMaster = true
           else delete rest.teamMaster
         }
-        return todos && own ? { ...rest, todos: own } : rest
+        const card = todos && own ? { ...rest, todos: own } : rest
+        return coded ? { ...card, code: codeOf(card.key) } : card
       }),
     )
     // A call agent started for a cross-device session (#618, #700) has call.parent naming that
@@ -544,8 +587,12 @@ export function createBoardState({
         }
         if (!parent) return it
         hasCallParent = true
+        // Its parent's lane brings the parent's sub-lane with it (#1251).
+        const { subLane: ownSub, ...rest } = it
+        const subLane = it.categorySet ? ownSub : parent.subLane
         return {
-          ...it,
+          ...rest,
+          ...(subLane && { subLane }),
           ...(normalizedParentKey !== parentKey && { call: { ...it.call, parent: normalizedParentKey } }),
           name: it.name === t('call.alone') ? t('call.of', { name: parent.name }) : it.name,
           category: !it.categorySet ? parent.category : it.category,
@@ -556,19 +603,45 @@ export function createBoardState({
       return hasCallParent ? besideParents(merged) : merged
     })()
     // The schedule without the scheduler's bookkeeping; the log is what was sent or missed lately.
-    const schedules = listEntries().map(({ claim, tried, waited, ...entry }) => entry)
+    const schedules = listEntries().map(({ claim, tried, waited, stuckFor, stuckTold, codexTyped, ...entry }) => entry)
     // Watches (#486): while config.json turns them on; off, the ones still set, marked as not checked (#596).
     schedules.push(...watchesFor())
     // The usage the pill shows: the board's own profile's (the default one's when its env points to
     // none), as before profiles.
     const profiles = boardProfiles(deps, items)
+    if (profiles.some(p => p.closed)) {
+      // Computers that do not hold the closed profile themselves (#1642): an older board, or one whose
+      // own config.json leaves it open.
+      const master = masterFlags?.() ?? null
+      const known = nodesConfig(cfg.nodes, hostname())?.devices
+      for (const p of profiles) {
+        if (!p.closed) continue
+        const notYet = [
+          ...(others?.devices ?? [])
+            .filter(d => d.id !== LOCAL && !d.revoked && !heldThere(d.status, known?.[d.id]?.profiles ?? {}, p.id))
+            .map(d => d.id),
+          ...(master && !master.closedRule ? [master.master] : []),
+        ]
+        if (notYet.length) p.notYet = notYet
+      }
+    }
     const own = profiles.find(p => p.inherited) ?? profiles.find(p => p.id === DEFAULT_PROFILE)
     // Antigravity (Gemini) usage (#647): omitted when agy is not installed locally or on any active remote node.
     const localAgy = readAgyLimits ? readAgyLimits() : localAgyLimits(cfg.launch)
     const remoteAgy = others?.devices.filter(d => d.id !== LOCAL && !d.revoked).map(d => d.status?.agyLimits) ?? []
     const agyLimits = pickAgyLimits([localAgy, ...remoteAgy])
+    const codexLimits = readCodexLimits(items)
     const held = others ? heldByDevice(schedules) : null
-    const { items: relayedItems, categories: relayedLanes, ...fromSlices } = masterSlices?.() ?? {}
+    const {
+      items: relayedItems,
+      categories: relayedLanes,
+      launches: relayedLaunches,
+      schedules: relayedEntries,
+      teamMasters,
+      ...fromSlices
+    } = masterSlices?.() ?? {}
+    // With Team on at a node's master, its own cards show the marks the master has of them (#1579).
+    const cards = teamMasters ? withTeamMasters(combined, teamMasters) : combined
     // This board's own lanes (#923): its config's and its own cards', not those only another device's
     // cards bring; its row in `devices` carries them, and a node's payload for its master.
     const ownLanes =
@@ -581,7 +654,7 @@ export function createBoardState({
     const localAgyFork = list.some(isAgyItem) && canAgyFork(cfg)
     // board switch's targets here (#1119): agy where its usage reading above found it installed;
     // Claude Code looked for on PATH only where an agy card could move to it.
-    const switchTo = switchTargets(localAgy !== undefined, list.some(isAgyItem) && claudeOnPath())
+    const switchTo = switchTargets(localAgy !== undefined, list.some(isAgyItem) && claudeOnPath(), true)
     const devices = others
       ? others.devices.map(d => {
           if (d.id === LOCAL)
@@ -607,14 +680,24 @@ export function createBoardState({
       stale,
       limits: own?.limits ?? null,
       ...(agyLimits !== undefined && { agyLimits }),
-      items: combined,
-      launches: others ? [...launches.list(), ...others.launches] : launches.list(),
+      ...(codexLimits.length > 0 && { codexLimits }),
+      items: cards,
+      // On a node its master's and the other nodes' too (#1574): one its master sent here is its own by now.
+      launches: [
+        ...launches.shown(),
+        ...(others?.launches ?? []),
+        ...(relayedLaunches ?? []).filter(l => !launches.took(l.id)),
+      ],
       // A node's page draws its master's lanes, then its own the master does not have (#923).
       categories: relayedLanes?.length ? lanesWithMaster(relayedLanes, categories) : categories,
       ...(relayedLanes?.length && { ownLanes }),
       swatches: SWATCHES,
       columns: COLUMNS.map(({ id, title }) => ({ id, title })),
-      schedules: others ? [...schedules, ...others.schedules] : schedules,
+      // Everything the panel groups by day, in one order, the soonest first (#1596): the entries and the
+      // watches of this board, on a master its nodes', on a node its master's and the other nodes' (#1574).
+      schedules: [...schedules, ...(others?.schedules ?? []), ...(relayedEntries ?? [])].sort(
+        (a, b) => a.next - b.next,
+      ),
       scheduleLog: readLog(20),
       // terminal: whether the board offers one (config `terminal`); shells: sessions it opened one for.
       terminal: terminalOn(cfg),
@@ -676,6 +759,8 @@ export function createBoardState({
       ...calendarOf(calendar),
       // watches: only while config.json turns them on, for Settings' switch (#596)
       ...(watchesConfig(cfg.watches) && { watches: true as const }),
+      // sub-lanes: only while config.json turns them on (#1251)
+      ...(subLanesOn(cfg) && { subLanes: true as const }),
       // threads: only while config.json turns them on (#379)
       ...threadsOf(threads),
       // journal: only while config.json turns it on (#489)
@@ -718,17 +803,19 @@ export function createBoardState({
       // The master's time, calendar, journal and presence: only on a node whose master gave them (#780).
       ...fromSlices,
       // The other machines' sessions beside this computer's (#904): only on a node whose master gave them.
-      ...(relayedItems?.length ? { items: [...combined, ...relayedItems] } : {}),
+      ...(relayedItems?.length ? { items: [...cards, ...relayedItems.map(endInTime)] } : {}),
     }
   }
 
   // GET always answers with the latest payload. Live clients get it again only when the board
   // changed (stale included): a refresh time that moves every few seconds alone is no news.
-  let sent = ''
+  let sent = { rest: '', schedules: '' }
   let lastSlices: BoardSlices = {}
   let lastItems: readonly Item[] = []
   let lastCategories: readonly BoardCategory[] = []
   let lastDecisions: DecisionsPayload | null = null
+  let lastWork: Pick<BoardPayload, 'launches' | 'schedules'> = { launches: [], schedules: [] }
+  const schedulesText = listText()
   function publish(): void {
     // Turned off in config.json: no pane stays on show.
     if (!terminalOn(cfg)) terminals?.stopAll()
@@ -738,10 +825,14 @@ export function createBoardState({
     lastItems = next.items
     lastCategories = next.categories
     lastDecisions = next.decisions ?? null
-    const key = JSON.stringify(next)
-    payload = JSON.stringify({ ...next, lastSuccessfulRefreshAt })
-    if (key === sent) return
-    sent = key
+    lastWork = { launches: next.launches, schedules: next.schedules }
+    const { schedules: list, ...others } = next
+    const rest = JSON.stringify(others)
+    const schedules = schedulesText(list)
+    // The same with the refresh's time as its last field: made from the text, not from every card again.
+    payload = `${rest.slice(0, -1)},"schedules":${schedules},"lastSuccessfulRefreshAt":${JSON.stringify(lastSuccessfulRefreshAt)}}`
+    if (rest === sent.rest && schedules === sent.schedules) return
+    sent = { rest, schedules }
     push(payload)
   }
 
@@ -832,7 +923,9 @@ export function createBoardState({
       // The panes the board opened in a profile that herdr no longer has, or gave to another
       // terminal, are forgotten; one opened while herdr was being asked is not in its answer yet.
       const asked = Date.now()
+      let herdrPanes: ReadonlyMap<string, string | null> | undefined
       const seen = (panes: ReadonlyMap<string, string | null>): void => {
+        herdrPanes = panes
         try {
           forgetProfilePanes(panes, asked)
         } catch (err) {
@@ -850,9 +943,16 @@ export function createBoardState({
         helpers: true,
         links,
         seen,
+        startupDialogs: true,
         onBgChange: () => void refresh(),
-        ...(observeSessions && { observed: observeSessions }),
+        observed(snap, local, live, startupResume) {
+          observeSessions?.(snap, local, live)
+          observeTeach(snap, local, live)
+          observeResumeLarge(snap, local, live, startupResume)
+        },
         ...(moving && moving.length > 0 && { moves: moving }),
+        ...(snapshot && { snapshot }),
+        cards: shownCards,
       })
       // How a move asked here ended (#1119): on its card for ten minutes.
       const ends = switchEnds?.()
@@ -862,7 +962,7 @@ export function createBoardState({
           return end ? { ...it, switchEnd: end } : it
         })
       logEdges()
-      launches.observe(items)
+      launches.observe(items, herdrPanes)
       desktops?.observe(items)
       journal?.observe(items)
       try {
@@ -907,6 +1007,7 @@ export function createBoardState({
     slices: () => lastSlices,
     shownItems: () => lastItems,
     shownCategories: () => lastCategories,
+    shownWork: () => lastWork,
     decisions: () => lastDecisions,
     items: () => items,
     observation: () => (lastSuccessfulRefreshAt && !isStale() ? { items, observedAt: lastSuccessfulRefreshAt } : null),
@@ -939,7 +1040,52 @@ export function createBoardState({
   }
 }
 
+/**
+ * JSON.stringify for a list that seldom changes, made again only when a field of an entry did (#1463):
+ * the schedule, with whole briefs in it, is most of the payload's text. A field that is an object
+ * counts as changed unless it is the very same one: what is inside a stored record nobody writes
+ * into (adapters/folder-records.ts).
+ */
+export function listText(): (list: readonly object[]) => string {
+  let had: [string, unknown][][] = []
+  let text = '[]'
+  return list => {
+    const now = list.map(entry => Object.entries(entry))
+    const same = (a: [string, unknown][], b: [string, unknown][] | undefined): boolean =>
+      a.length === b?.length && a.every(([key, value], i) => b[i]?.[0] === key && b[i]?.[1] === value)
+    if (now.length !== had.length || !now.every((entry, i) => same(entry, had[i]))) text = JSON.stringify(list)
+    had = now
+    return text
+  }
+}
+
 /** The payload's `deviceMarker` (#789): none while the marker is today's corner, so such a board's payload stays as it was. */
 function deviceMarkerPart(marker: DeviceMarker | undefined): { deviceMarker?: DeviceMarker } {
   return marker && !isDefaultMarker(marker) ? { deviceMarker: marker } : {}
+}
+
+/**
+ * A lane's sub-lanes for the page (#1251): the configured ones in their order, then those only its
+ * shown cards name; nothing when it has none, so a lane without them keeps its old shape.
+ */
+function subLanesView(
+  cfg: Parameters<typeof categoryInfo>[0],
+  lane: string,
+  laneHex: string,
+  shown: readonly { category: string; subLane?: string }[],
+): { subLanes?: BoardSubLane[] } {
+  const configured = subLanesIn(categoryInfo(cfg, lane))
+  const list: BoardSubLane[] = configured.map(s => ({
+    id: s.id,
+    title: (typeof s.title === 'string' && s.title) || s.id,
+    color: validColor(s.color) ? colorHex(String(s.color)) : laneHex,
+    colorName: validColor(s.color) ? String(s.color) : '',
+    paths: Array.isArray(s.paths) ? s.paths.filter((p): p is string => typeof p === 'string') : [],
+    configured: true,
+  }))
+  const used = [...new Set(shown.filter(i => i.category === lane && i.subLane).map(i => i.subLane as string))]
+  for (const id of used.sort())
+    if (!list.some(s => s.id === id))
+      list.push({ id, title: id, color: laneHex, colorName: '', paths: [], configured: false })
+  return list.length ? { subLanes: list } : {}
 }

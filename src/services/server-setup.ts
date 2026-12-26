@@ -99,7 +99,6 @@ import type { Config } from '../core/types.ts'
 export interface ServerSetupDeps {
   /** The live config (liveConfig). */
   cfg: Config
-  webPort: number
   /** The ssh binary (adapters/ssh.ts sshBin); null when there is none. */
   ssh(): string | null
   /** That binary's `ssh -V` line (adapters/ssh.ts sshVersion): asked only for a login by password. */
@@ -669,14 +668,16 @@ export function createServerSetup(d: ServerSetupDeps): ServerSetup {
     key: string | null,
     password: boolean,
   ): Answer {
+    // a run goes on there: a plan made now would only meet its lock
+    if (f.lockHeld) return stopLook('busy', null)
     const w = wanted(c, key)
     const record = f.record === null || f.record === undefined ? null : setupRecord(f.record)
     const ours = record && whose(record, w) !== 'other' ? record : null
     // set up from another PC or before a reinstall: the panel's summary from the server's record,
-    // and case 4's public port with it when the panel has none (Test connection looks for the port
-    // only while there is no summary)
-    if (ours?.state === 'applied' && !setupOf()) {
-      writeSetup({ case: ours.case, address: ours.address, at: ours.at })
+    // and case 4's public port when the panel has none, with a summary too (a board that ended in the
+    // middle of the two; Test connection looks for the port only while there is no summary)
+    if (ours?.state === 'applied') {
+      if (!setupOf()) writeSetup({ case: ours.case, address: ours.address, at: ours.at })
       if (ours.publicPort !== null && c.publicPort === null && whose(ours, w) === 'same')
         writePublicPort(ours.publicPort)
     }
@@ -999,16 +1000,19 @@ export function createServerSetup(d: ServerSetupDeps): ServerSetup {
     }
   }
 
-  /** Test connection after Apply, every 10 s until the domain answers, 2 minutes at most (its certificate). */
-  async function testAfterApply(): Promise<void> {
+  /** Test connection after Apply, every 10 s until the domain answers, 2 minutes at most (its certificate), or Cancel. */
+  async function testAfterApply(gone: () => boolean): Promise<void> {
     const start = d.now()
     for (;;) {
+      let steps: TestStep[]
       try {
-        testAfter = await d.test()
+        steps = await d.test()
       } catch (err) {
         d.log(`server setup: Test connection: ${messageOf(err)}`)
         return
       }
+      if (gone()) return
+      testAfter = steps
       changed()
       if (testAfter.some(s => s.id === 'domain' && s.ok === true)) {
         await d.tunnel?.(true)
@@ -1016,6 +1020,7 @@ export function createServerSetup(d: ServerSetupDeps): ServerSetup {
       }
       if (d.now() - start + TEST_EVERY_MS > TEST_MOST_MS) return
       await new Promise(resolve => setTimeout(resolve, TEST_EVERY_MS))
+      if (gone()) return
     }
   }
 
@@ -1050,8 +1055,13 @@ export function createServerSetup(d: ServerSetupDeps): ServerSetup {
             changed()
             return
           }
+          // the run is over: what is left is a wait for the domain, which Cancel ends
+          phase = 'testing'
           changed()
-          await testAfterApply()
+          const gen = generation
+          const gone = (): boolean => gen !== generation
+          await testAfterApply(gone)
+          if (gone()) return
         }
         phase = 'done'
       } else {
@@ -1305,6 +1315,12 @@ export function createServerSetup(d: ServerSetupDeps): ServerSetup {
       current?.kill()
       current = null
       busy = false
+      // the server is set up: only the wait for its domain ends
+      if (phase === 'testing') {
+        phase = 'done'
+        changed()
+        return ok()
+      }
       phase = 'idle'
       facts = null
       choice = null

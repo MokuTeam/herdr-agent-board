@@ -653,6 +653,17 @@ export function nodeKey(device: string, key: string): string {
   return `@${device}:${key}`
 }
 
+/**
+ * A session's key as this board has it, as node `device`'s page names it (#904, #1574): the node's own
+ * bare, this board's own under its id (`master`), any other machine's as it is. Null: a key no machine's
+ * prefix can carry, or a board that knows no id of its own.
+ */
+export function keyForNode(key: string, device: string, master: string): string | null {
+  const at = parseNodeKey(key)
+  if (at) return at.device === device ? at.key : key
+  return key && isDevice(master) && master !== device ? nodeKey(master, key) : null
+}
+
 /** A node's error code (the master's door or the node's own answer) put into words; any other as it is. */
 export function nodeErrorLine(raw: string, device: string): string {
   if (raw === 'node-offline') return `node "${device}" is not reachable now`
@@ -682,7 +693,7 @@ export function statusShown(s: NodeStatus | null): string {
     s.sessions.asleep,
     s.memAvailableMb === null ? null : Math.round(s.memAvailableMb / 100),
     load === undefined ? null : Math.round(load * 10),
-    s.profiles.map(p => [p.id, p.loggedIn, p.bundle?.seq ?? null]),
+    s.profiles.map(p => [p.id, p.loggedIn, p.bundle?.seq ?? null, ...(p.closed ? ['closed'] : [])]),
     s.commit,
     s.version,
     s.memTotalMb,
@@ -711,6 +722,8 @@ export function statusShown(s: NodeStatus | null): string {
     ...(s.updates ? [s.updates] : []),
     // Only from a node with its own profiles (#802): a status without it keys as before.
     ...(s.ownProfiles ? ['own-profiles'] : []),
+    // Only while it runs a call (#1454): the call's end is told, a status without one keys as before.
+    ...(s.calls ? [['calls', s.calls]] : []),
   ])
 }
 
@@ -730,10 +743,12 @@ export interface NodeStatus {
   sessions: { awake: number; working: number; asleep: number }
   /** Launches still on their way (starting, waiting, a trust dialog). */
   launches: number
+  /** MokuPilot calls whose agent its board runs (#1454): a restart kills it. Absent from a node of an older board. */
+  calls?: number
   /** null when the folder, or every folder above it, cannot be read. */
   workRootFreeMb: number | null
   /** loggedIn: null where a folder cannot tell (macOS keeps Claude's login in the Keychain). bundle: the applied one, null before the first. */
-  profiles: { id: string; loggedIn: boolean | null; bundle: { seq: number; hash: string } | null }[]
+  profiles: { id: string; loggedIn: boolean | null; bundle: { seq: number; hash: string } | null; closed?: true }[]
   /** The agents a start may name here, by the board's own rule (core/launch/agents.ts). */
   agents: string[]
   /** Which of core/bundle.ts NODE_PROGRAMS the node has (#603); absent from a node of an older board. */
@@ -751,11 +766,19 @@ export interface NodeStatus {
   updates?: 'git' | 'archive'
   /** The node keeps its own profiles and takes no bundle (#802, `node.ownProfiles`); absent: it takes them. */
   ownProfiles?: true
+  /** Its board holds a closed profile to its own (#1642); absent from a node of an older board. */
+  closedRule?: true
   /**
    * A stamp of its MokuTab functions folder (#864, services/node/fn-sync.ts): another one than at the
    * last sync asks the master for one. Absent without the folder, and from a node of an older board.
    */
   functions?: string
+  /** Its hooks know an owner service's answer by its question (#1402); absent: an older board. */
+  answers?: true
+  /** Its `ask` knows --service-confirm (#1402). */
+  confirms?: true
+  /** Maximum days in one spend report (#1324). Older nodes omit the limit. */
+  spendMaxDays?: number
   at: number
 }
 
@@ -816,6 +839,7 @@ export function nodeStatusOf(raw: unknown): NodeStatus | null {
     isNumber(s.at)
   if (!ok) return null
   const counts = sessions as Record<string, number>
+  const days = s.spendMaxDays
   return {
     api: s.api as number,
     id: s.id as string,
@@ -829,11 +853,13 @@ export function nodeStatusOf(raw: unknown): NodeStatus | null {
     load: s.load === null ? null : ([...(s.load as number[])] as [number, number, number]),
     sessions: { awake: counts.awake as number, working: counts.working as number, asleep: counts.asleep as number },
     launches: s.launches as number,
+    ...(isCount(s.calls) && { calls: s.calls as number }),
     workRootFreeMb: s.workRootFreeMb as number | null,
     profiles: (s.profiles as Record<string, unknown>[]).map(p => ({
       id: p.id as string,
       loggedIn: p.loggedIn as boolean | null,
       bundle: bundleOf(p.bundle),
+      ...(p.closed === true && { closed: true as const }),
     })),
     agents: [...(s.agents as string[])],
     ...(Array.isArray(s.programs) &&
@@ -847,7 +873,11 @@ export function nodeStatusOf(raw: unknown): NodeStatus | null {
       }),
     ...((s.updates === 'git' || s.updates === 'archive') && { updates: s.updates }),
     ...(s.ownProfiles === true && { ownProfiles: true as const }),
+    ...(s.closedRule === true && { closedRule: true as const }),
+    ...(s.answers === true && { answers: true as const }),
+    ...(s.confirms === true && { confirms: true as const }),
     ...(typeof s.functions === 'string' && /^[0-9a-f]{64}$/.test(s.functions) && { functions: s.functions }),
+    ...(isNumber(days) && Number.isSafeInteger(days) && days > 0 && { spendMaxDays: days }),
     at: s.at as number,
   }
 }
@@ -890,9 +920,10 @@ export type LinkState = 'connecting' | 'online' | 'offline' | 'refused'
  * `node.api` is not this board's), `device` (the door is another device's), `host-key` (the
  * node's ssh host key is not the pinned one), `cert` (the door answered with another TLS
  * certificate, or none is pinned), `ssh` (another lasting ssh error: the key refused, its rights,
- * a passphrase), `key` (no link or relay key yet), `not-built` (a link kind not built yet).
+ * a passphrase), `key` (no link or relay key yet), `not-built` (a link kind not built yet), `masters`
+ * (the node's masters.json does not read and is not put back from its good copy, #1232).
  */
-export type LinkReason = 'token' | 'api' | 'device' | 'host-key' | 'cert' | 'ssh' | 'key' | 'not-built'
+export type LinkReason = 'token' | 'api' | 'device' | 'host-key' | 'cert' | 'ssh' | 'key' | 'not-built' | 'masters'
 
 export interface LinkStatus {
   state: LinkState
@@ -935,6 +966,8 @@ export interface DeviceView {
   revoked?: { told: boolean; kept: boolean }
   /** Only while this board's commit is on its way to the node, or the last try failed (#590). */
   update?: DeviceUpdate
+  /** Only while this board's commit waits to go to the node by itself (#1454). */
+  updateWaits?: UpdateWait
 }
 
 /**
@@ -950,6 +983,32 @@ export interface DeviceUpdate {
   error?: string
   detail?: string
   at: number
+}
+
+/**
+ * What an update waits for before it goes by itself (#1454): how many of the node's own sessions are
+ * in a turn, the names of the first few ("…" when there are more), how many starts are on their way
+ * there, a MokuPilot call its restart would break, a session on the move to or from it. A wait with
+ * none of these is a newer master's: it reads as "something else", not as nothing. A field of its own
+ * and no `state` of DeviceUpdate: a node's `board nodes update` waits on while its master names one
+ * it does not know (entrypoints/node-remote-cli.ts verifyUpdateOnNode).
+ */
+export interface UpdateWait {
+  turns: number
+  names: string[]
+  starts: number
+  call?: true
+  move?: true
+}
+
+/** An update's wait in plain English, for the log and `board nodes`. */
+export function updateWaitWords(w: UpdateWait): string {
+  const parts: string[] = []
+  if (w.turns) parts.push(`${w.turns} ${w.turns === 1 ? 'session' : 'sessions'} in a turn (${w.names.join(', ')})`)
+  if (w.starts) parts.push(`${w.starts} ${w.starts === 1 ? 'start' : 'starts'} on the way there`)
+  if (w.call) parts.push('a MokuPilot call')
+  if (w.move) parts.push('a session on the move to or from it')
+  return (parts.join(', ') || 'something else').replace(/\p{Cc}+/gu, ' ')
 }
 
 // ---------------------------------------------------------------- the panel's edits (#510)

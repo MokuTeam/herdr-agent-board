@@ -39,7 +39,7 @@ describe('--device on the command line', () => {
       )
   })
 
-  test('--trust goes with a placed Claude or Antigravity start (#798, #898); with pi or codex it is refused', () => {
+  test('--trust goes with a placed Claude or Antigravity start (#798, #898), and a Codex one (#831); with pi it is refused', () => {
     expect(parsed('--device', 'server-2', '--trust').trust).toBe(true)
     expect(parsed('--device', 'server-2', '--trust', '--agent', 'agy')).toMatchObject({
       device: 'server-2',
@@ -49,9 +49,11 @@ describe('--device on the command line', () => {
     expect(() => parsed('--device', 'server-2', '--trust', '--agent', 'pi')).toThrow(
       /--device places a new session: give it no --trust/,
     )
-    expect(() => parsed('--device', 'server-2', '--trust', '--agent', 'codex')).toThrow(
-      /--agent codex starts a new Codex session: give it no --trust/,
-    )
+    expect(parsed('--device', 'server-2', '--trust', '--agent', 'codex')).toMatchObject({
+      device: 'server-2',
+      agent: 'codex',
+      trust: true,
+    })
   })
 
   test('promptHint prefixes MSYS_NO_PATHCONV=1 only on Windows under Git Bash (MSYSTEM) (#898)', () => {
@@ -133,6 +135,11 @@ describe('the call a node sends its master', () => {
     const away = { ...call, facts: null }
     expect(spawnCallOf(spawnCallArgv(away))).toEqual(away)
   })
+  test('how deep the start is and from where goes along (#829); an older node sends none, a wrong one is as none', () => {
+    const spawned = { id: '0f8fad5b-d9cb-469f-a165-70867728950e', depth: 2, root: '@laptop:atlas-sid' }
+    expect(spawnCallOf(spawnCallArgv({ ...call, spawned }))).toEqual({ ...call, spawned })
+    expect(spawnCallOf([JSON.stringify({ ...call, spawned: { ...spawned, depth: 'x' } })])).toEqual(call)
+  })
   test('anything else is no call', () => {
     const word = (v: unknown) => [JSON.stringify(v)]
     expect(spawnCallOf([])).toBeNull()
@@ -145,6 +152,15 @@ describe('the call a node sends its master', () => {
     expect(spawnCallOf(word({ ...call, facts: { ...call.facts, checkout: { clean: 'yes' } } }))).toBeNull()
     expect(spawnCallOf(word({ ...call, facts: { ...call.facts, identity: { name: 'x' } } }))).toBeNull()
     expect(spawnCallOf(word({ ...call, cwd: 'a\u0007b' }))).toBeNull()
+  })
+  test('--lane lane/sub (#1251): the sub-lane goes with its lane, and only a sub-lane id', () => {
+    const word = (v: unknown) => [JSON.stringify(v)]
+    const sub = { ...call, lane: 'atlas', subLane: 'ui' }
+    expect(spawnCallOf(spawnCallArgv(sub))).toEqual(sub)
+    expect(spawnCallOf(spawnCallArgv({ ...call, lane: 'atlas' }))).not.toHaveProperty('subLane')
+    expect(spawnCallOf(word({ ...call, subLane: 'ui' }))).toBeNull()
+    expect(spawnCallOf(word({ ...call, lane: 'atlas', subLane: 'Bad Sub' }))).toBeNull()
+    expect(spawnCallOf(word({ ...call, lane: 'atlas', subLane: 7 }))).toBeNull()
   })
   test('the master takes it, and a call sent again is the same start', () => {
     expect(UPLINK_COMMANDS.has('spawn')).toBe(true)
@@ -160,6 +176,10 @@ describe('the call a node sends its master', () => {
         names,
       ),
     ).toBe(`pane=w2:p4 name=Atlas worker agent=atlas-worker device=laptop session=${sid}`)
+    // An Antigravity whose id did not show in time (#1560).
+    expect(nodeSideLine('pane=@laptop:w2:p4 name=Atlas worker device=laptop', 'laptop', names)).toBe(
+      'pane=w2:p4 name=Atlas worker agent=atlas-worker device=laptop',
+    )
     const there = `pane=@server-1:w9:p1 name=Atlas worker agent=@server-1:${sid} device=server-1 session=${sid}`
     expect(nodeSideLine(there, 'laptop', names)).toBe(there)
     expect(nodeSideLine('queued=abcd1234 name=Atlas worker waiting=server-1:sessions', 'laptop', names)).toBe(

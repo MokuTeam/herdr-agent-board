@@ -408,6 +408,15 @@ test('turned off in config.json while it runs: its API closes and it ends with 0
   expect(await listening(wake.url)).toBe(false)
 })
 
+test('wake.port changed in config.json: it ends with 75, for its supervisor to start it on the new one', async () => {
+  const box = await wakeSandbox()
+  idleAndAsleep(box)
+  const wake = await startWakeProcess(box, { port: await unusedPort() })
+  writeBoardConfig(box, wakeOnConfig(await unusedPort()))
+  expect(await exitWithin(wake.proc, 10_000)).toBe(75)
+  expect(await listening(wake.url)).toBe(false)
+})
+
 test('the reaper’s switch is followed live: its loop starts and stops without a restart', async () => {
   const box = await wakeSandbox()
   idleAndAsleep(box)
@@ -494,6 +503,40 @@ test('--reap-dry lists agy panes alongside Claude panes with sleep/keep verdicts
   expect(box.calls()).toEqual([['api', 'snapshot']])
 })
 
+test('--reap-dry lists Codex panes too, idle since their last write (#1617)', async () => {
+  const box = await wakeSandbox()
+  const codexHome = join(box.dir, 'codex-home')
+  const [due, fresh] = ['509dfc37-b58e-4851-9988-a8c7befe9f0d', '18fb0773-7c19-4e3d-8e9b-ceadaef29211']
+  const day = join(codexHome, 'sessions', '2026', '01', '02')
+  mkdirSync(day, { recursive: true })
+  for (const id of [due, fresh]) {
+    const file = join(day, `rollout-2026-01-02T03-04-05-${id}.jsonl`)
+    writeFileSync(file, `${JSON.stringify({ type: 'session_meta', payload: { id, cwd: PROJECT } })}\n`)
+    const last = new Date(Date.now() - (id === due ? 2 * HOUR : 0))
+    utimesSync(file, last, last)
+  }
+  const codexPane = (pane_id: string, id: string, title: string) => ({
+    pane_id,
+    tab_id: 't4',
+    workspace_id: 'w1',
+    cwd: PROJECT,
+    agent: 'codex',
+    agent_status: 'idle',
+    agent_session: { value: id },
+    terminal_title_stripped: title,
+  })
+  const bin = withBoard(box)
+  herdrShows(box, [codexPane('w1:p4', due, 'Codex Due'), codexPane('w1:p5', fresh, 'Codex Fresh')])
+  writeBoardConfig(box, wakeOnConfig(await unusedPort(), { wake: { reaper: { enabled: true, idleMinutes: 5 } } }))
+  const { proc, output } = spawnWake(box, ['--reap-dry'], { PATH: bin, CODEX_HOME: codexHome })
+  expect(await exitWithin(proc, 10_000)).toBe(0)
+  const lines = output().stdout.trimEnd().split('\n')
+  expect(lines).toHaveLength(2)
+  expect(lines[0]).toMatch(new RegExp(`^SLEEP  w1:p4   ${'Codex Due'.padEnd(34)} idle \\d+ min$`))
+  expect(lines[1]).toBe(`keep   w1:p5   ${'Codex Fresh'.padEnd(34)} idle 0 min`)
+  expect(box.calls()).toEqual([['api', 'snapshot']])
+})
+
 test('--reap-dry only looks: a session file that does not read is neither set aside nor written', async () => {
   const box = await wakeSandbox()
   runningSession(claudeDir(box), { id: SID, name: 'Billing', cwd: PROJECT })
@@ -552,6 +595,24 @@ test('turned off while the reaper’s sleep is under way: it keeps its port and 
   writeFileSync(gate, '')
   expect(await exitWithin(wake.proc, 10_000)).toBe(0)
   expect(paneGets(box)).toEqual(['w1:p1'])
+})
+
+test('turned off and on again while a sleep is under way: it ends with 75 once that one is done, not 0', async () => {
+  const box = await wakeSandbox()
+  const gate = join(box.dir, 'gate')
+  runningSession(claudeDir(box), { id: SID, name: 'Billing', cwd: PROJECT })
+  herdrShows(box, [claudePane('w1:p1', SID)], {
+    'pane get': { waitFor: gate, result: { pane: claudePane('w1:p1', SID, 'working') } },
+  })
+  const port = await unusedPort()
+  const reaper = { enabled: true, idleMinutes: 1 }
+  const wake = await startWakeProcess(box, { port, wake: { reaper }, env: { PATH: withBoard(box) } })
+  await until(() => paneGets(box).includes('w1:p1'), 10_000)
+  writeBoardConfig(box, wakeOnConfig(port, { wake: { enabled: false, reaper } }))
+  await until(() => wakeLogText(box).includes(' wake turned off in config.json'))
+  writeBoardConfig(box, wakeOnConfig(port, { wake: { reaper } }))
+  writeFileSync(gate, '')
+  expect(await exitWithin(wake.proc, 10_000)).toBe(75)
 })
 
 test('asked to restart (a code change): new sleeps and wakes get 503, the sleep under way finishes, no other starts, then it ends with 75', async () => {
@@ -700,8 +761,8 @@ test('on the board’s own server: only with the board’s local key, which its 
       expect([path, res.status, await res.json()]).toEqual([path, 403, refused])
     }
   }
-  // the supervisor's health check needs none
-  expect(await (await fetch(`${url}/alive`)).json()).toEqual({ pid: wake.proc.pid })
+  // the supervisor's health check needs none (with what it can hold for a move, #1181)
+  expect(await (await fetch(`${url}/alive`)).json()).toEqual({ pid: wake.proc.pid, hold: 2 })
   // with the key
   const sleeping = await fetch(`${url}/sleeping`, { headers: { 'x-board-key': key } })
   expect(sleeping.status).toBe(200)
@@ -741,7 +802,8 @@ test('GET /alive answers its pid at once while herdr hangs (the supervisor’s h
   const alive = await fetch(`${wake.url}/alive`, { signal: AbortSignal.timeout(1000) })
   expect(Date.now() - started).toBeLessThan(1000)
   expect(alive.status).toBe(200)
-  expect(await alive.json()).toEqual({ pid: wake.proc.pid })
+  // And what it can hold for a move to the other agent (#1181).
+  expect(await alive.json()).toEqual({ pid: wake.proc.pid, hold: 2 })
   expect((await fetch(`${wake.url}/alive`, { headers: { origin: wake.url } })).status).toBe(403)
   expect((await fetch(`${wake.url}/alive`, { headers: { host: `evil.example:${port}` } })).status).toBe(403)
 })

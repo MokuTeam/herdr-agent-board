@@ -9,6 +9,7 @@ export const PROFILE_STRINGS: Record<Lang, Record<string, string | string[]>> = 
     'err.profile.title': 'A profile needs a name',
     'err.profile.lastShown': 'At least one profile stays shown',
     'err.profile.noFolder': 'There is no folder {path}',
+    'err.profile.own': '{path} is one of the board’s own folders: a profile needs a folder of its own',
     'err.profile.exists': '{path} is the profile {title} already',
     // a profile's start command, refused by the Profiles panel's edit, a launch from the board and
     // spawn-agent (core/launch/spawn-args.ts profileCommand)
@@ -51,6 +52,9 @@ export const PROFILE_STRINGS: Record<Lang, Record<string, string | string[]>> = 
     // a MokuPilot call by link (the viewer's MokuPilot, over ssh) from a session in another profile than the board's (services/mokupilot.ts)
     'mokupilot.err.profile':
       'A call by link runs its fork over ssh in the board’s profile, {board}: a call from {profile} would run in the wrong account; start it at the board’s computer',
+    // the same on a board with nodes: a node's MokuPilot runs it in the right profile (#700), its login marked by its own board (#755)
+    'mokupilot.err.profileNode':
+      'A call by link runs its fork over ssh in the board’s profile, {board}: a call from {profile} would run in the wrong account; start it at the board’s computer, or on a node: close the board’s window there first (an open one is only brought to the front), then open it with the web action of the agent-board there',
     // a MokuPilot call from a session in another profile than the board's whose folder is not known (services/mokupilot.ts)
     'mokupilot.err.profileUnknown':
       'The folder of this session’s profile is not known ({profile}): a call could run in the wrong account',
@@ -119,6 +123,11 @@ export const PROFILE_STRINGS: Record<Lang, Record<string, string | string[]>> = 
     'prof.sessions': ['{n} session now', '{n} sessions now'],
     'prof.shown': 'Shown',
     'prof.hidden': 'Hidden',
+    'prof.closed': 'Closed profile',
+    'prof.closedWarn': '{title} is a closed profile: the whole conversation goes there, with everything already in it.',
+    'prof.closedNotYet': 'Not yet in force on {devices}: update the board there, or close the profile there too.',
+    'prof.closedHint':
+      'The board shows its sessions only their own lane, profile and threads. It does not hide files on disk from them.',
     'prof.missing': 'Folder not found',
     'prof.command': 'Start command',
     'prof.commandHint':
@@ -147,6 +156,7 @@ export const PROFILE_STRINGS: Record<Lang, Record<string, string | string[]>> = 
     'err.profile.title': 'Профилю нужно название',
     'err.profile.lastShown': 'Хотя бы один профиль остаётся показанным',
     'err.profile.noFolder': 'Нет папки {path}',
+    'err.profile.own': '{path}: это папка самой доски, профилю нужна своя',
     'err.profile.exists': '{path} — это уже профиль {title}',
     // a profile's start command, refused by the Profiles panel's edit, a launch from the board and
     // spawn-agent (core/launch/spawn-args.ts profileCommand)
@@ -189,6 +199,9 @@ export const PROFILE_STRINGS: Record<Lang, Record<string, string | string[]>> = 
     // a MokuPilot call by link (the viewer's MokuPilot, over ssh) from a session in another profile than the board's (services/mokupilot.ts)
     'mokupilot.err.profile':
       'Звонок по ссылке запускает форк по ssh в профиле доски, {board}: звонок из {profile} пошёл бы не в том аккаунте; начни его за компьютером доски',
+    // the same on a board with nodes: a node's MokuPilot runs it in the right profile (#700), its login marked by its own board (#755)
+    'mokupilot.err.profileNode':
+      'Звонок по ссылке запускает форк по ssh в профиле доски, {board}: звонок из {profile} пошёл бы не в том аккаунте; начни его за компьютером доски или на узле: сначала закрой там окно доски (открытое только выйдет вперёд), потом открой его действием web той agent-board',
     // a MokuPilot call from a session in another profile than the board's whose folder is not known (services/mokupilot.ts)
     'mokupilot.err.profileUnknown':
       'Папка профиля этой сессии неизвестна ({profile}): звонок мог бы пойти не в том аккаунте',
@@ -261,6 +274,11 @@ export const PROFILE_STRINGS: Record<Lang, Record<string, string | string[]>> = 
     'prof.sessions': ['{n} сессия сейчас', '{n} сессии сейчас', '{n} сессий сейчас'],
     'prof.shown': 'Показан',
     'prof.hidden': 'Скрыт',
+    'prof.closed': 'Закрытый профиль',
+    'prof.closedWarn': '{title} — закрытый профиль: беседа уедет туда целиком, со всем, что в ней уже есть.',
+    'prof.closedNotYet': 'На {devices} ещё не действует: обнови там Борду или закрой этот профиль и там.',
+    'prof.closedHint':
+      'Борда показывает его сессиям только их раздел, профиль и треды. Файлы на диске от них это не скрывает.',
     'prof.missing': 'Папка не найдена',
     'prof.command': 'Команда запуска',
     'prof.commandHint':

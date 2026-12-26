@@ -90,10 +90,11 @@ Waits meant for a real Claude cost a test against the fake herdr seconds for not
 test sets `BOARD_TEST_PACE` (`src/adapters/pacing.ts`): the board's polls and pauses run at that
 fraction (`0.02` in the tests), its deadlines as written. What a test waits out on purpose (a lock
 that stays held, a wake that stays slow) has a knob of its own: `BOARD_LOCK_TIMEOUT_MS`,
-`BOARD_WAKE_ANSWER_MS`, `BOARD_NAMED_WAIT_MS`, `BOARD_TEAM_JOIN_MS`,
+`BOARD_WAKE_ANSWER_MS`, `BOARD_CONFIRM_TTL_MS`, `BOARD_NAMED_WAIT_MS`, `BOARD_TEAM_JOIN_MS`,
 `BOARD_WAKE_START_DEADLINE_MS`, `BOARD_WAKE_ROUND_MS`, `BOARD_NODE_KEPT_MS`, `BOARD_NODE_READ_MS`,
 `BOARD_DIALOG_WAIT_MS`, `BOARD_NODE_GUARD_MS`, `BOARD_NODE_SPAWN_MS`, `BOARD_NODE_SLICES_MS`,
-`BOARD_REVEAL_UP_MS`, `BOARD_NODE_SEND_MS`, `BOARD_HANDOFF_WAIT_MS`, `BOARD_NODE_SPEND_MS`,
-`BOARD_CARD_REKEY_RETRY_MS`, `BOARD_SWITCH_STOP_MS`, `BOARD_SWITCH_READY_MS`, `BOARD_SWITCH_RUN_MS`, `BOARD_SWITCH_LOOK_MS`.
+`BOARD_REVEAL_UP_MS`, `BOARD_NODE_SEND_MS`, `BOARD_HANDOFF_WAIT_MS`, `BOARD_NODE_SPEND_MS`, `BOARD_NODE_ARCHIVE_MS`,
+`BOARD_CARD_REKEY_RETRY_MS`, `BOARD_SWITCH_STOP_MS`, `BOARD_SWITCH_READY_MS`, `BOARD_SWITCH_RUN_MS`, `BOARD_SWITCH_LOOK_MS`, `BOARD_HELD_PROMPT_MS`, `BOARD_STUCK_MS`,
+`BOARD_STARTUP_DIALOG_MS`, `BOARD_UPDATE_RECOVER_MS`, `BOARD_CODEX_SETTLE_MS`.
 Unset in production; set them only in tests.
 The test-only variables of a new wait go through `adapters/pacing.ts` (`pause`, `knobMs`).

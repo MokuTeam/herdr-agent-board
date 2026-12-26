@@ -3,9 +3,10 @@
 // the tunnel key's folder, but for the state folder's uploads and thread-files; the web board on
 // 127.0.0.1 reads them as before. Files planted there hold a marker, and no route in the table gives it away.
 import { beforeAll, describe, expect, test } from 'bun:test'
+import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { delimiter, dirname, join, relative, sep } from 'node:path'
 import { desktopOnly } from '../../src/core/remote.ts'
 import { HTML_CSP } from '../../src/server/routes/fs.ts'
 import { sharedSandbox } from '../support/board-server.ts'
@@ -63,6 +64,7 @@ describe('the board’s own files through the tunnel', () => {
   let tunnel = ''
   let state = ''
   let config = ''
+  let checkout = ''
   let proc: Awaited<ReturnType<typeof startTunnelBoard>>['proc']
   let me: ReturnType<typeof viaCaddy>
   let fsToken = ''
@@ -145,20 +147,24 @@ describe('the board’s own files through the tunnel', () => {
       agent_status: 'idle',
       cwd,
     })
-    const panes = [pane('s1', state), pane('s2', box.dir)]
+    // s3 in a folder of a checkout around the config folder.
+    checkout = join(config, '..', '..')
+    mkdirSync(join(checkout, 'notes'), { recursive: true })
+    const panes = [pane('s1', state), pane('s2', box.dir), pane('s3', join(checkout, 'notes'))]
     box.state({ 'api snapshot': { result: { snapshot: { panes, tabs: [], workspaces: [] } } } })
     await seedAccess(box, { logins: [{ token: SEEDED }] })
     ;({ url, tunnel, proc } = await startTunnelBoard(
       box,
       { tunnel: { key: join(keys, 'k') } },
-      { TEST_ROUTE_TABLE: '1' },
+      // git for the changes of s3's checkout
+      { TEST_ROUTE_TABLE: '1', PATH: [box.env.PATH, dirname(Bun.which('git') ?? '')].join(delimiter) },
     ))
     me = viaCaddy(tunnel, `${COOKIE}=${SEEDED}`)
-    // s1 and s2 on the board before a test asks for them (#430): the board may answer before its
+    // They are on the board before a test asks for them (#430): the board may answer before its
     // first refresh has read herdr, and a session it does not have yet is "no longer on the board".
     for (const end = Date.now() + 10_000; ; ) {
       const items = ((await (await local('GET', '/api/board')).json()) as { items: { key: string }[] }).items
-      if (['s1', 's2'].every(id => items.some(i => i.key === id))) break
+      if (['s1', 's2', 's3'].every(id => items.some(i => i.key === id))) break
       if (Date.now() > end) throw new Error(`not on the board: ${JSON.stringify(items.map(i => i.key))}`)
       proc.send('refresh')
       await Bun.sleep(50)
@@ -214,6 +220,34 @@ describe('the board’s own files through the tunnel', () => {
     // Spelled another way it is no route of the session's.
     expect((await remote('GET', '/api/session/s1/%63hanges')).status).toBe(404)
     expect(await answer(remote('GET', '/api/session/s2/changes'))).toEqual([200, { available: false }])
+  })
+
+  test('the changes of a checkout around them: refused while a file of theirs is among them, else as on 127.0.0.1', async () => {
+    const git = (...args: string[]) => execFileSync('git', ['-c', 'commit.gpgsign=false', '-C', checkout, ...args])
+    const own = join(config, 'marker.txt')
+    const todo = join(checkout, 'notes', 'todo 100%.txt')
+    try {
+      writeFileSync(todo, 'one\n')
+      git('init', '--quiet')
+      git('add', todo, own)
+      git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'fixture')
+      // the board's other files there are not in the checkout, nor named by it
+      writeFileSync(
+        join(checkout, '.git', 'info', 'exclude'),
+        `/${relative(checkout, config).split(sep).join('/')}/*\n`,
+      )
+      writeFileSync(todo, 'two\n')
+      const changes = '/api/session/s3/changes'
+      const [status, shown] = (await answer(remote('GET', changes))) as [number, { available: boolean; diff: string }]
+      expect([status, shown.available, shown.diff.includes('+two')]).toEqual([200, true, true])
+      writeFileSync(own, `${MARKER}\nmore\n`)
+      expect(await answer(remote('GET', changes))).toEqual([403, { error: OWN }])
+      const here = (await answer(local('GET', changes))) as [number, { diff: string }]
+      expect([here[0], here[1].diff.includes(MARKER)]).toEqual([200, true])
+    } finally {
+      writeFileSync(own, `${MARKER}\n`)
+      rmSync(join(checkout, '.git'), { recursive: true, force: true })
+    }
   })
 
   test('an upload stays readable: its URL, its quick look and its preview', async () => {

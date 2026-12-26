@@ -13,6 +13,7 @@ import {
   isWakeView,
   minutesEdited,
   noteShown,
+  noteText,
   settledPending,
   stateLine,
   telegramLine,
@@ -38,6 +39,7 @@ const view = (fields: Partial<WakeView> = {}): WakeView => ({
 const SETTINGS: WakeSettingsView = {
   reaper: { enabled: false, idleMinutes: 60, exclude: [], maxPerRound: 3 },
   telegram: 'off',
+  resumeLarge: 'summary',
   found: null,
   lastError: null,
   log: 'C:\\Users\\Иван Петров\\AppData\\Local\\herdr\\plugins\\agent-board\\wake.log',
@@ -187,6 +189,15 @@ test('a switch shows as sent until the board says the same', () => {
   expect(
     settledPending(view({ on: false, state: 'off' }), { ...later, reaper: { ...later.reaper, idleMinutes: 45 } }, sent),
   ).toEqual({})
+  // The session told of the stuck ones (#1389): null takes the board's away until it says the same.
+  const told = { ...SETTINGS, alertTo: { key: 's1', name: 'Atlas' } }
+  expect(withPending(view(), told, {}).settings?.alertTo).toEqual({ key: 's1', name: 'Atlas' })
+  expect(withPending(view(), told, { alertTo: null }).settings).toEqual(SETTINGS)
+  expect(withPending(view(), SETTINGS, { alertTo: told.alertTo }).settings).toEqual(told)
+  expect(settledPending(view(), told, { alertTo: null })).toEqual({ alertTo: null })
+  expect(settledPending(view(), SETTINGS, { alertTo: null })).toEqual({})
+  expect(settledPending(view(), told, { alertTo: told.alertTo })).toEqual({})
+  expect(settledPending(view(), null, { alertTo: null })).toEqual({ alertTo: null })
   // Not read yet: nothing settles.
   expect(settledPending(view(), null, { reaper: { exclude: ['a'] } })).toEqual({ reaper: { exclude: ['a'] } })
 })
@@ -200,4 +211,27 @@ test('the guards: the payload’s state line and GET /api/wake’s answer', () =
   expect(isWakeReply({ view: view(), settings: SETTINGS })).toBe(true)
   expect(isWakeReply({ view: view(), settings: { ...SETTINGS, hooks: 'none' } })).toBe(false)
   expect(isWakeReply({ view: view() })).toBe(false)
+})
+
+test('a crashed wake with a next try says when, in the state line and the note (#1632)', () => {
+  const view = (more: Partial<WakeView>): WakeView => ({
+    on: true,
+    state: 'crashed',
+    since: null,
+    asleep: 0,
+    port: 12421,
+    crashes: 5,
+    error: 'no answer to 3 health checks in a row',
+    ...more,
+  })
+  const t = translator('en')
+  const now = Date.UTC(2026, 11, 26, 12, 0)
+  const retryAt = now + 600_000
+  const time = shortWhen(retryAt, t, now)
+  expect(isWakeView(view({ retryAt }))).toBe(true)
+  expect(stateLine(view({ retryAt }), t, now)).toBe(
+    `Crashed: stopped after 5 crashes in 10 minutes. no answer to 3 health checks in a row. Next try at ${time}`,
+  )
+  expect(noteText(view({ retryAt }), t, now)).toBe(`Wake stopped, next try at ${time}`)
+  expect(noteText(view({}), t, now)).toBe('Wake stopped')
 })

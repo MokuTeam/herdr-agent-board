@@ -29,6 +29,14 @@ const entry = (fields: Partial<ScheduleEntry>): ScheduleEntry => ({
 const item = (fields: Partial<Item>): Item =>
   ({ key: 's0', session: 's0', pane: 'p1', cwd: 'C:\\Proj', ...fields }) as Item
 
+test('an owner service answer that moved past /clear says it was not asked by that session (#1402)', () => {
+  const from = { key: 'decisions', name: 'decisions' }
+  const answer = { text: 'answer to question a-1: yes', from, by: 'decisions' }
+  const now = entry({}).next
+  assert.equal(promptOf(entry(answer), now), '[board reminder: owner service] answer to question a-1: yes')
+  assert.match(promptOf(entry({ ...answer, movedFrom: { key: 'k', name: 'n' } }), now), /asked before \/clear/)
+})
+
 test('limits per session and text', () => {
   assert.equal(MAX_PER_SESSION, 30)
   assert.equal(MAX_TEXT, 2000)
@@ -152,6 +160,44 @@ test('target: a retry-safe call report stays with its own session, never the one
   )
 })
 
+test('target: a message for one Codex follows it to the session its first prompt gave it, and no other agent in its pane (#1342)', () => {
+  const bound = entry({ key: 'pane-p1', pane: 'p1', cwd: 'C:\\Proj', codexRun: '11@term_1' })
+  const at = (more: Partial<Item>) => item({ key: 's1', session: 's1', pane: 'p1', cwd: 'C:\\Other', ...more })
+  const same = (): string => 'default'
+  const named = at({ agent: 'codex' })
+  assert.deepEqual(targetOf(bound, [named], same), { item: named })
+  const fresh = at({ agent: 'codex', key: 'pane-p1', session: null })
+  assert.deepEqual(targetOf(bound, [named, fresh], same), { item: fresh })
+  for (const more of [{ agent: 'claude' }, { agent: 'codex', sleeping: true }, { agent: 'codex', pane: 'p2' }])
+    assert.deepEqual(targetOf(bound, [at(more)], same), {})
+})
+
+test('target: a line for the session of a terminal is for no other one in its pane, whatever its key (#1446)', () => {
+  const bound = entry({ key: 'pane-p1', pane: 'p1', cwd: 'C:\\Proj', terminal: 't1' })
+  const same = (): string => 'default'
+  const at = (terminal?: string) => item({ key: 'pane-p1', session: null, ...(terminal && { terminal }) })
+  const own = at('t1')
+  assert.deepEqual(targetOf(bound, [own], same), { item: own })
+  assert.deepEqual(targetOf(bound, [at('t2')], same), {})
+  assert.deepEqual(targetOf(bound, [item({ key: 's1', session: 's1', terminal: 't2' })], same), {})
+  // A herdr or a node that does not say its terminals: by the key, as before.
+  const silent = at()
+  assert.deepEqual(targetOf(bound, [silent], same), { item: silent })
+  assert.deepEqual(targetOf(entry({ key: 'pane-p1' }), [at('t2')], same), { item: at('t2') })
+})
+
+test('target: a line for a terminal goes into the session there while its card goes by a sleeper’s id (#1446)', () => {
+  const same = (): string => 'default'
+  const there = item({ key: 's1', session: 's1', pane: 'p1', terminal: 't1', agent: 'codex', unnamed: true })
+  const got = targetOf(entry({ key: 'pane-p1', terminal: 't1' }), [there], same).item
+  const { unnamed, ...rest } = there
+  assert.deepEqual(got, { ...rest, key: 'pane-p1', session: null })
+  assert.deepEqual(targetOf(entry({ key: 'pane-p1', terminal: 't2' }), [there], same), {})
+  // What is for the sleeper, or says no terminal, goes as before.
+  assert.deepEqual(targetOf(entry({ key: 's1' }), [there], same), { item: there })
+  assert.deepEqual(targetOf(entry({ key: 'pane-p1' }), [there], same), {})
+})
+
 test('entries from before kinds existed are reminders as ever', () => {
   const at = Date.now()
   assert.equal(promptOf({ id: 'eeee01', key: 's1', text: 'old one', next: at }, at), '[board reminder] old one')
@@ -196,4 +242,22 @@ test('prompt: a restart says how it went as upstream’s promptOf at #51 does, i
       useLanguage('en')
     }
   }
+})
+
+test('a queued reminder stays bound to its no-tab master and never falls back from a device key to a local pane', () => {
+  const local = item({ key: 'local-master', name: 'pilot', pane: null, status: 'no-pane', projectMasterOffline: true })
+  const remote = { ...local, key: '@server-1:remote-master', device: 'server-1' }
+  const namesake = item({ key: 'namesake', session: 'namesake', name: 'pilot' })
+  for (const master of [local, remote]) {
+    const queued = entry({ key: master.key, name: 'pilot', pane: 'p1', cwd: 'C:/Proj' })
+    assert.deepEqual(
+      targetOf(queued, [namesake, master], () => 'default'),
+      { item: master },
+    )
+  }
+  const queued = entry({ key: remote.key, name: 'pilot', pane: 'p1', cwd: 'C:/Proj' })
+  assert.deepEqual(
+    targetOf(queued, [namesake], () => 'default'),
+    {},
+  )
 })

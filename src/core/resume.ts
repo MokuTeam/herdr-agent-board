@@ -17,8 +17,10 @@
 // Pure: the hook and `board resume` read the env, the card and the files, and hand them in.
 import { COMPACT_WINDOW_ENV, compactWindowTokens } from './compact.ts'
 import { commandsOf } from './install-plan.ts'
+import { modelProblem } from './launch/model.ts'
 import { sameDir } from './launch/names.ts'
 import { choosesSession, claudeCommand } from './launch/spawn-args.ts'
+import { modelFamily } from './model-check.ts'
 import {
   absoluteProfileDir,
   DEFAULT_PROFILE,
@@ -33,8 +35,8 @@ type Env = Record<string, string | undefined>
 
 /** A Claude session id. */
 export const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-// A word herdr takes as a command's first word, and types as it is.
-const PLAIN = /^[A-Za-z0-9_.-]+$/
+// A word herdr takes as a command's first word, and types as it is; a profile id the wake line carries (core/wake/rules.ts).
+export const PLAIN = /^[A-Za-z0-9_.-]+$/
 // A model name a resume line may carry (#1117): typed into a pane as one word, so letters, digits,
 // `.`, `_`, `:` and `-` only, and not a dash first, which would read as an option.
 const MODEL = /^[A-Za-z0-9][A-Za-z0-9_.:-]*$/
@@ -111,6 +113,15 @@ export function resumeCommand(f: ResumeFacts): string[] | null {
   return ['board', 'resume', f.session, ...(id && PLAIN.test(id) ? ['--profile', id] : [])]
 }
 
+/**
+ * The --seq of a report made at `at` (ms). herdr takes a report for a pane only when its seq is greater
+ * than the last one's from the same source, and says nothing when it is not, so the board counts as
+ * herdr's own hooks (Claude's, agy's) do there: nanoseconds in their sh (Linux, macOS), milliseconds in
+ * their PowerShell (#1511).
+ */
+export const reportSeq = (at: number = Date.now(), platform: string = process.platform): number =>
+  platform === 'win32' ? at : at * 1_000_000
+
 /** The herdr command that reports a Claude session id for `pane` (when herdr's own hook has not). */
 export function sessionReportArgs(pane: string, session: string, seq: number): string[] {
   return [
@@ -126,6 +137,17 @@ export function sessionReportArgs(pane: string, session: string, seq: number): s
     '--agent-session-id',
     session,
   ]
+}
+
+/**
+ * The herdr command that gives `pane` back to the session that runs in it, after another one's start
+ * took it (#1496). herdr changes the session of a pane whose Claude goes on only for a start by
+ * `resume`, `clear` or `compact`. `at`: when herdr was asked who is there, so a session that started
+ * in the pane since then keeps it (#1511). No command goes with it: herdr holds the pane's own beside
+ * the session and drops it when Claude ends there or another agent comes, not when the session changes.
+ */
+export function giveBackArgs(pane: string, session: string, at: number, platform: string = process.platform): string[] {
+  return [...sessionReportArgs(pane, session, reportSeq(at, platform)), '--session-start-source', 'resume']
 }
 
 /** The herdr command that reports `command` as the pane's resume command for the session. */
@@ -180,10 +202,12 @@ export interface ResumeInput {
   session: string
   /** The profile the report named. */
   profile?: string
-  /** The model to resume with (#1117, `--model`), a plainModel; none: what Claude would pick. */
+  /** Explicit --model (#1117), a plainModel. Only this one goes through the pane's shell. */
   model?: string
-  /** The session's card: the folder its hooks reported decides, and its compact limit. */
-  card: Pick<Card, 'profileDir' | 'compactAt'> | null
+  /** The last status line or transcript model, and the session profile's settings.json model. */
+  runningModel?: string | null
+  profileModel?: unknown
+  card: Pick<Card, 'profileDir' | 'compactAt' | 'modelWant'> | null
   profiles: readonly Profile[]
   launch: LaunchSpec | undefined
   /** config.json `compact`: default CLAUDE_CODE_AUTO_COMPACT_WINDOW when the card has none. */
@@ -194,6 +218,44 @@ export interface ResumeInput {
   platform?: string
 }
 
+// modelFamily recognises a family even inside another provider's name. Only take Claude ids
+// (including Bedrock's anthropic.claude-...), bare aliases and Claude's status line labels.
+const CLAUDE_ID = /^(?:(?:[\w-]+\.)?anthropic\.)?claude-(?:\d+-)*/i
+
+function claudeFamily(name: string): string | null {
+  const family = modelFamily(name)
+  if (!family) return null
+  const lower = name.toLowerCase()
+  if (CLAUDE_ID.test(lower)) return lower.replace(CLAUDE_ID, '').startsWith(`${family}-`) ? family : null
+  const first = lower.replace(/^claude /, '').split(' ', 1)[0]
+  return first === family || first === `${family}[1m]` ? family : null
+}
+
+/** A full Claude name pinned by a launch or a switch, as opposed to a family alias. */
+export const pinnedClaudeModel = (name: unknown): name is string =>
+  typeof name === 'string' && !modelProblem(name) && CLAUDE_ID.test(name) && !!claudeFamily(name)
+
+/** A model from a local file goes straight into argv, so [1m] never has to survive shell globbing. */
+function resumeModel(
+  o: Pick<ResumeInput, 'model' | 'runningModel'> & { card: Pick<Card, 'modelWant'> | null },
+  setting: unknown,
+): string | undefined {
+  if (o.model !== undefined) {
+    if (!plainModel(o.model)) throw new Error(`"${o.model}" is not a model name`)
+    return o.model
+  }
+  const want = o.card?.modelWant
+  if (pinnedClaudeModel(want)) return want
+  const running = o.runningModel
+  if (!running) return undefined
+  const family = claudeFamily(running)
+  if (!family) return undefined
+  if (setting === 'opusplan' && (family === 'opus' || family === 'sonnet')) return setting
+  if (typeof setting === 'string' && !modelProblem(setting) && claudeFamily(setting) === family) return setting
+  // Plain aliases can report a million tokens too. Only the name identifies the variant.
+  return /\b1m\b/i.test(running) ? `${family}[1m]` : family
+}
+
 /**
  * How `board resume` runs Claude: `argv`, and the env, with CLAUDE_CONFIG_DIR for the session's
  * folder. The folder is the one the card says the session ran in, else the folder of the profile
@@ -201,19 +263,18 @@ export interface ResumeInput {
  * env points to already leaves it as it is (`~/.claude` as the owner's shell spells it); the
  * default folder otherwise unsets it, any other sets it, spelled as its profile has it. Claude is
  * what the board starts sessions with (`launch.claude`, default `claude`) and the profile's `args`,
- * then `--model <name>` when one is given (in place of a `--model` those had), then `--resume <id>`; the profile's own start command is not run, as it may be an alias that
+ * then the explicit model, a pinned name or the session's family (#1353) in place of any --model,
+ * then `--resume <id>`. The profile's own start command is not run, as it may be an alias that
  * only a shell knows, and its folder is the one set here. Throws when `launch.claude` is not valid
- * or picks its own session, and when the model is not a plainModel.
+ * or picks its own session, and when an explicit model is not a plainModel.
  */
 export function resumePlan(o: ResumeInput): { argv: string[]; env: Env; dir: string | null } {
   const platform = o.platform ?? process.platform
-  const { profile, carded } = resumeProfileOf(o, platform)
-  const dir = profile?.dir ?? carded
+  const { profile, dir } = resumeProfileOf(o)
   const program = [...claudeCommand(o.launch?.claude, o.launch?.args), ...(profile?.args ?? [])]
   if (choosesSession(program))
     throw new Error(`launch.claude picks its own session (${program.join(' ')}), so it cannot resume ${o.session}`)
-  if (o.model !== undefined && !plainModel(o.model)) throw new Error(`"${o.model}" is not a model name`)
-  const argv = [...(o.model === undefined ? program : withModel(program, o.model)), '--resume', o.session]
+  const argv = [...withResumeModel(program, o), '--resume', o.session]
   const compactTokens = compactWindowTokens(o.card, o.compact)
   const dropCompact = compactTokens === null && Object.hasOwn(o.env, COMPACT_WINDOW_ENV)
   const dirChanged = !!dir && !sameDir(resolveProfileDir(o.env.CLAUDE_CONFIG_DIR, o.home, platform), dir)
@@ -230,22 +291,62 @@ export function resumePlan(o: ResumeInput): { argv: string[]; env: Env; dir: str
   return { argv, env, dir }
 }
 
-/** `program` with `--model <model>` last, and without a `--model` it had (#1117). */
-function withModel(program: readonly string[], model: string): string[] {
+/** Claude takes the last --model (profile args after launch args) ahead of settings.json: it, and the words without any. */
+function splitModel(program: readonly string[], profileModel: unknown): { kept: string[]; setting: unknown } {
+  let setting = profileModel
   const kept: string[] = []
   for (let i = 0; i < program.length; i++) {
     const word = String(program[i])
-    if (word === '--model') i++
-    else if (!word.startsWith('--model=')) kept.push(word)
+    if (word === '--model') setting = program[++i]
+    else if (word.startsWith('--model=')) setting = word.slice('--model='.length)
+    else kept.push(word)
   }
-  return [...kept, '--model', model]
+  return { kept, setting }
+}
+
+function withResumeModel(program: readonly string[], o: ResumeInput): readonly string[] {
+  const { kept, setting } = splitModel(program, o.profileModel)
+  const model = resumeModel(o, setting)
+  return model === undefined ? program : [...kept, '--model', model]
+}
+
+/** A model name that asks for the 1M window by its `[1m]`. */
+const asks1M = (name: string | undefined): boolean => /\[1m\]$/i.test(name ?? '')
+
+/**
+ * The model a session that moves back to Claude Code starts on when none is asked for (#1178), by the
+ * rule a wake follows (resumeModel): the full name its card pins (`want`), else the family of `ran`,
+ * the model of its last Claude Code turn, as the profile sets it or by its alias, which names the
+ * family's current model. `model`: what its line names. `pin`: `want` when a pane's shell could take
+ * it apart (`[1m]`): not on the line, `board resume` reads it from the move's record. Neither: the
+ * profile (`program`'s --model, else `profileModel`) starts it, with `setting` its own model.
+ * `last`: the model it does not go back to, for the owner to pick. A profile set to a `[1m]` model is
+ * not left for one without it unless the conversation `fits` any window: an alias can name a model
+ * with 200k tokens (`haiku` on Bedrock).
+ */
+export function modelBack(o: {
+  program: readonly string[]
+  profileModel: unknown
+  want: string | undefined
+  ran: string | undefined
+  fits: boolean
+}): { model?: string; pin?: string; setting?: string; last?: string } {
+  const { setting } = splitModel(o.program, o.profileModel)
+  const own = typeof setting === 'string' && !modelProblem(setting) ? setting : undefined
+  const model = resumeModel({ card: o.want ? { modelWant: o.want } : null, runningModel: o.ran ?? null }, own)
+  const stay = own !== undefined ? { setting: own } : {}
+  if (model === undefined || model === own) return stay
+  if (asks1M(own) && !asks1M(model) && !o.fits) return { ...stay, last: model }
+  if (plainModel(model)) return { model }
+  return model === o.want ? { pin: model } : { ...stay, last: model }
 }
 
 /** The profile a resume runs in, and the folder the card names: the card decides, else the profile named. */
-function resumeProfileOf(o: ResumeInput, platform: string): { profile: Profile | null; carded: string | null } {
-  const carded = absoluteProfileDir(o.card?.profileDir, o.home, platform)
+export function resumeProfileOf(o: ResumeInput): { profile: Profile | null; dir: string | null } {
+  const carded = absoluteProfileDir(o.card?.profileDir, o.home, o.platform)
   const named = o.profile === undefined ? null : (o.profiles.find(p => p.id === o.profile) ?? null)
-  return { profile: carded ? profileForDir(o.profiles, carded) : named, carded }
+  const profile = carded ? profileForDir(o.profiles, carded) : named
+  return { profile, dir: profile?.dir ?? carded }
 }
 
 /**
@@ -255,7 +356,7 @@ function resumeProfileOf(o: ResumeInput, platform: string): { profile: Profile |
  */
 export function resumeProfileId(o: ResumeInput): string {
   const platform = o.platform ?? process.platform
-  const { profile } = resumeProfileOf(o, platform)
+  const { profile } = resumeProfileOf(o)
   if (profile) return profile.id
   const inherited = profileForDir(o.profiles, resolveProfileDir(o.env.CLAUDE_CONFIG_DIR, o.home, platform))
   return inherited?.id ?? DEFAULT_PROFILE
@@ -268,11 +369,15 @@ export function resumeProfileId(o: ResumeInput): string {
 export const withNodeEnv = (env: Env, vars: Readonly<Record<string, string>> | null): Env =>
   vars && Object.keys(vars).length ? { ...env, ...vars } : env
 
+/** The root of a disk: its separator is the folder's own name, not a trailing one. */
+const ROOT_DIR = /^(?:[A-Za-z]:)?[\\/]$/
+
 /**
  * The folder Claude keeps a project's transcripts in under projects/: the cwd without trailing
- * separators, every other character than A-Z a-z 0-9 a dash.
+ * separators, every other character than A-Z a-z 0-9 a dash; a root keeps its own (`/` is `-`, `C:\` is `C--`).
  */
-export const projectFolderName = (cwd: string): string => cwd.replace(/[\\/]+$/, '').replace(/[^a-zA-Z0-9]/g, '-')
+export const projectFolderName = (cwd: string): string =>
+  (ROOT_DIR.test(cwd) ? cwd : cwd.replace(/[\\/]+$/, '')).replace(/[^a-zA-Z0-9]/g, '-')
 
 /** Where `board resume` looks for the project folder to resume the session in. */
 export interface ResumeDirFacts {

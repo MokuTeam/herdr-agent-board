@@ -37,7 +37,7 @@ import {
   removeSessionFiles,
   updateArchived,
 } from '../adapters/archive-store.ts'
-import { readCard } from '../adapters/cards.ts'
+import { isProjectMaster, readCard } from '../adapters/cards.ts'
 import { transcriptCwd } from '../adapters/claude-home.ts'
 import { liveClaudeSessions, removeSessionTempDir, resolveClaudeTempRoots } from '../adapters/claude-tmp.ts'
 import { agentGet, herdr, herdrText, workspaceList } from '../adapters/herdr.ts'
@@ -45,6 +45,7 @@ import { isRecord } from '../adapters/json-store.ts'
 import { pause } from '../adapters/pacing.ts'
 import { type MemRow, memoryTable, nothingUnder } from '../adapters/pane-facts.ts'
 import { listEntries, removeEntry, restoreEntry } from '../adapters/schedule-store.ts'
+import { markOf } from '../adapters/service-answers.ts'
 import { switchUnderWay } from '../adapters/switch-records.ts'
 import { AGY_AGENT } from '../core/agy.ts'
 import { type ArchiveRecord, type ArchiveReturning, archiveBlock } from '../core/archive.ts'
@@ -57,9 +58,11 @@ import { inputDraft } from '../core/dialogs/input-box.ts'
 import { parentProfile } from '../core/item-profile.ts'
 import { t } from '../core/lang.ts'
 import { sameDir, sessionWorkspace, UNSAFE_CHARS } from '../core/launch/names.ts'
+import { heldMove } from '../core/move-device.ts'
 import { launchTarget, type ProfileSet, sessionProfile } from '../core/profiles.ts'
 import { SESSION_ID } from '../core/resume.ts'
 import { cleanName, type ScheduleEntry, type SessionRef } from '../core/schedule-rules.ts'
+import { withoutStretch } from '../core/stuck.ts'
 import { TURN_RESUME_KIND } from '../core/turn-resume.ts'
 import type { Config, Item, Translator } from '../core/types.ts'
 import { sleepLabels } from '../core/wake/sessions.ts'
@@ -67,6 +70,7 @@ import { nextRun, scheduleZone } from '../core/when.ts'
 import { readyToSleep } from './actions.ts'
 import type { Deps } from './deps.ts'
 import type { Launches } from './launch/launches.ts'
+import { cancelTeachDialog } from './teach-dialog.ts'
 
 export { archivedFiles, getArchived, isArchived, listArchive }
 
@@ -153,6 +157,7 @@ const WHY: Record<string, string> = {
   dialog: 'archive.why.dialog',
   draft: 'archive.why.draft',
   tasks: 'archive.why.tasks',
+  limit: 'archive.why.limit',
   gone: 'archive.why.gone',
 }
 
@@ -247,6 +252,7 @@ export async function freeToClose(
   tr: Translator = t,
   processTable?: (() => Promise<readonly MemRow[] | null>) | null,
   platform: string = process.platform,
+  keepLimit = false,
 ): Promise<FreeToClose> {
   const table = processTable === undefined ? (platform === 'win32' ? memoryTable : null) : processTable
   const isAgy = item.agent === AGY_AGENT
@@ -309,7 +315,7 @@ export async function freeToClose(
     const ready = await freePaneOnlyAgent(target, isCodex)
     return ready.ok ? { ok: true, pane } : ready
   }
-  const ready = await readyToSleep(deps, item)
+  const ready = await readyToSleep(deps, item, { keepLimit })
   if (ready.ok) return { ok: true, pane }
   if (ready.profile)
     return { ok: false, why: 'archive.why.profile', detail: profileDoubt(item, deps.profiles(), tr) ?? '' }
@@ -341,7 +347,12 @@ export async function askArchive(
     now = Date.now(),
     tr = t,
     handoffTo,
+    explicit = false,
+    // Somebody other than the user asks: a session waiting for its usage limit stays (readyToSleep).
+    keepLimit = !!from,
   }: {
+    explicit?: boolean
+    keepLimit?: boolean
     by?: 'user' | 'agent'
     from?: SessionRef | null
     grace?: number
@@ -350,17 +361,43 @@ export async function askArchive(
     handoffTo?: ArchiveRecord['handoffTo']
   } = {},
 ): Promise<AskArchive> {
-  const block = archiveBlock(item, listEntries())
-  if (block) return { ok: false, why: block }
+  const block = (status = item.status) =>
+    archiveBlock(
+      {
+        ...item,
+        status,
+        projectMaster: isProjectMaster(item.key),
+        movingTo: heldMove(readCard(item.key))?.to,
+      },
+      listEntries(),
+    )
+  const blocked = block()
+  const teach = explicit && item.agent === 'claude' && !!item.session
+  if (blocked && !(teach && blocked === 'archive.why.dialog')) return { ok: false, why: blocked }
   if (switchUnderWay(item.key)) return { ok: false, why: 'archive.why.moving' }
-  const free = await freeToClose(deps, item, tr)
+  let free = await freeToClose(deps, item, tr, undefined, undefined, keepLimit)
+  if (teach && !free.ok && free.why === 'archive.why.dialog' && !block('idle')) {
+    const samePane = await cancelTeachDialog(deps, item)
+    if (samePane) {
+      const again = block('idle')
+      if (again) return { ok: false, why: again }
+      if (switchUnderWay(item.key)) return { ok: false, why: 'archive.why.moving' }
+      free = await freeToClose(deps, item, tr, undefined, undefined, keepLimit)
+      // A pane that disappeared after Escape is not the pane the user asked to archive.
+      if (free.ok && (!free.pane || !(await samePane()))) return { ok: false, why: 'archive.why.gone' }
+    }
+  } else if (blocked) {
+    return { ok: false, why: blocked }
+  }
   if (!free.ok) return free
+  if (isProjectMaster(item.key)) return { ok: false, why: 'archive.why.projectMaster' }
   const record: ArchiveRecord = {
     key: item.key,
     session: item.session ?? '',
     name: item.name,
     autoName: item.autoName ?? '',
     category: item.category,
+    ...(item.subLane && { subLane: item.subLane }),
     cwd: item.cwd ?? '',
     workspace: item.workspace ?? '',
     workspaceId: free.pane?.workspace ?? '',
@@ -399,12 +436,15 @@ export async function askArchive(
 export function holdEntries(key: string): number {
   let dropped = 0
   for (const e of listEntries().filter(x => x.key === key && !x.receipt)) {
-    if (e.kind === 'restart' || e.kind === 'sleep' || e.kind === TURN_RESUME_KIND) {
+    // A confirmation not typed yet (#1647) does not wait in the archive: it is recorded as not delivered.
+    const confirmation = e.asked?.some(id => markOf(id)?.mark === 'confirm')
+    if (e.kind === 'restart' || e.kind === 'sleep' || e.kind === TURN_RESUME_KIND || confirmation) {
       removeEntry(e.id)
       dropped++
       continue
     }
-    const { claim, tried, waited, pendingSince, why, retryAt, attempts, ...entry } = e
+    const { claim, tried, waited, pendingSince, why, retryAt, attempts, ...rest } = e
+    const entry = withoutStretch(rest)
     if (update(key, r => ({ ...r, held: [...r.held.filter(x => x.id !== e.id), entry] }))) removeEntry(e.id)
   }
   return dropped
@@ -466,25 +506,30 @@ export async function closeOne(deps: Deps, key: string, log: Log): Promise<'clos
   const r = claim(key, Date.now())
   if (!r) return null
   const zone = scheduleZone(deps.cfg.time)
+  if (isProjectMaster(key)) return keep(r, 'archive.why.projectMaster', '', log, zone)
   // Entries set for it while it was on its way wait in the record too; a MokuPilot report that
   // came for it meanwhile keeps it on the board, to be delivered.
   holdEntries(key)
   if (listEntries().some(e => e.key === key && e.receipt)) return keep(r, 'archive.why.report', '', log, zone)
   // A move to the other agent began in the undo window (#1117): the pane is the move's, the card stays.
   if (switchUnderWay(key)) return keep(r, 'archive.why.moving', '', log, zone)
-  const free = await freeToClose(deps, r)
+  // Nor did one to another device (#1582), which has it asleep by now.
+  if (heldMove(readCard(key))) return keep(r, 'archive.why.leaving', '', log, zone)
+  const free = await freeToClose(deps, r, t, undefined, undefined, !!r.from)
   if (!free.ok) {
     // herdr not answering is tried again; the session itself not being free calls it off.
     if (free.why === 'archive.why.herdr') return retry(r, free.detail ?? '', log, zone)
     return keep(r, free.why, free.detail ?? '', log, zone)
   }
   const pane = free.pane
+  if (isProjectMaster(key)) return keep(r, 'archive.why.projectMaster', '', log, zone)
   if (pane) {
     try {
       // The tab goes when nothing else is in it, else the pane alone. Another plugin's panel beside
       // it (herdr-sidebar's: no agent, the plugin's own metadata tokens) is nothing else; an agent
       // or a plain shell (a server, the user's own) is.
       const others = (await tabPanes(pane.workspace, pane.tab)).filter(p => p.pane !== r.pane && (p.agent || !p.plugin))
+      if (isProjectMaster(key)) return keep(r, 'archive.why.projectMaster', '', log, zone)
       if (!others.length && pane.tab) await herdr(['tab', 'close', pane.tab])
       else await herdr(['pane', 'close', r.pane])
     } catch (err) {
@@ -751,17 +796,23 @@ export function markReturning(key: string, launch: string | null): void {
 
 /**
  * The session is on the board again, in another pane than the one archived: resumed by Return or
- * by hand. Its entries go back with its pane and folder now, the record goes. Also finishes a
- * record a board left `restoring` when it stopped. Returns whether the record is gone.
+ * by hand. Its entries go back with its pane and folder now, the record goes. One that only
+ * `started` there and does not run in the pane keeps its record, and Return with it (#1496): herdr
+ * names a session from its start hooks on. Also finishes a record a board left `restoring` when it
+ * stopped. Returns whether the record is gone.
  */
-export function settleReturned(item: Pick<Item, 'key' | 'pane' | 'cwd' | 'sleeping'>, zone?: string): boolean {
+export function settleReturned(
+  item: Pick<Item, 'key' | 'pane' | 'cwd' | 'sleeping'>,
+  zone?: string,
+  started = false,
+): boolean {
   const seen: { r: ArchiveRecord | null; fresh: boolean } = { r: null, fresh: false }
   update(item.key, rec => {
     if (rec.state === 'restoring') {
       seen.r = rec
       return undefined
     }
-    if (rec.state !== 'archived' || archivedPane(rec, item)) return undefined
+    if (rec.state !== 'archived' || archivedPane(rec, item) || started) return undefined
     const moved: ArchiveRecord = { ...rec, state: 'restoring', moved: true }
     seen.r = moved
     seen.fresh = true
@@ -773,7 +824,11 @@ export function settleReturned(item: Pick<Item, 'key' | 'pane' | 'cwd' | 'sleepi
   return putBack(item.key, r.moved ? { pane: item.pane, cwd: item.cwd } : {}, zone)
 }
 
-export type Forget = { ok: true; record: ArchiveRecord } | { ok: false; gone: true } | { ok: false; closing: true }
+export type Forget =
+  | { ok: true; record: ArchiveRecord }
+  | { ok: false; gone: true }
+  | { ok: false; closing: true }
+  | { ok: false; projectMaster: true }
 
 /**
  * "Remove from archive": the record and the session's card go (and the context fill the status
@@ -781,6 +836,7 @@ export type Forget = { ok: true; record: ArchiveRecord } | { ok: false; gone: tr
  * are. A record whose pane is still to close, or that is being put back, is not removed.
  */
 export function forgetArchived(key: string): Forget {
+  if (isProjectMaster(key)) return { ok: false, projectMaster: true }
   const seen: { out: Forget } = { out: { ok: false, gone: true } }
   update(key, rec => {
     if (rec.state === 'closing') {
@@ -907,6 +963,8 @@ export async function bringBack(deps: Deps, app: ReturnApp, key: string): Promis
       name,
       cwd,
       category,
+      // Its sub-lane, with the lane it had (#1251); read by the start only while sub-lanes are on.
+      ...(category === rec.category && typeof rec.subLane === 'string' && rec.subLane && { subLane: rec.subLane }),
       workspace,
       ...profileBody,
       ...(isAgy && { agent: AGY_AGENT }),

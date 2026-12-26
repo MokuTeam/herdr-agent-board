@@ -265,6 +265,87 @@ test('modified queue session identity cannot use an original receipt to dispatch
   assert.equal(firstRecord(b)?.state, 'queued')
 })
 
+test('a report goes on to the next conversation of its day only with its receipt, and only while queued (#1537)', async () => {
+  const b = await setup()
+  const NEXT = 'bbbbbbbb-cccc-dddd-eeee-ffffffffffff'
+  const sent = result(await submit(b))
+  const run = async (code: string): Promise<unknown> => {
+    const out = await moduleRun(
+      b,
+      `import { listEntries, updateEntry } from './src/adapters/schedule-store.ts'
+import { beginReport, deferReport, followReport, verifyReport } from './src/adapters/call-receipts.ts'
+const [e] = listEntries()
+const refused = fn => { try { fn(); return false } catch (err) { return /refusing dispatch/.test(err.message) } }
+${code}`,
+    )
+    assert.equal(out.code, 0, out.stderr)
+    return JSON.parse(out.stdout)
+  }
+  // Interrupted between the receipt and the entry, then moved again; the day goes on twice.
+  assert.deepEqual(
+    await run(`const first = followReport(e, '${OTHER}')
+const still = verifyReport(e).state
+const again = followReport(e, '${OTHER}')
+const moved = updateEntry(e.id, x => ({ ...x, key: '${OTHER}' }))
+console.log(JSON.stringify([first, still, again, followReport(moved, '${NEXT}'), refused(() => beginReport({ ...e, key: '${sent.entryId}' }))]))`),
+    ['goes', 'queued', 'goes', 'goes', true],
+  )
+  assert.deepEqual(firstRecord(b)?.went, [OTHER, NEXT])
+  for (const session of [SID, OTHER, NEXT]) {
+    const again = result(await submit(b, 'call-1', session))
+    assert.deepEqual(again, { ...sent, reused: true, followedTo: NEXT })
+  }
+  assert.equal(entries(b).length, 1)
+  if (process.platform !== 'win32')
+    assert.equal(statSync(join(state(b), 'schedule', `${sent.entryId}.json`)).mode & 0o777, 0o600)
+  // On its way it stays where it is; busy after all, it may go on again.
+  assert.deepEqual(
+    await run(`const at = { ...e, key: '${NEXT}' }
+console.log(JSON.stringify([beginReport(at), followReport(at, '${SID}'), deferReport(at), followReport(at, '${OTHER}')]))`),
+    ['dispatching', null, 'queued', 'goes'],
+  )
+})
+
+test('a report its sender sent to the next conversation as well ends there, also when it is interrupted (#1537)', async () => {
+  const b = await setup()
+  const older = result(await submit(b))
+  const newer = result(await submit(b, 'call-1', OTHER))
+  const out = await moduleRun(
+    b,
+    `import { getEntry } from './src/adapters/schedule-store.ts'
+import { followReport, verifyReport } from './src/adapters/call-receipts.ts'
+const e = getEntry('${older.entryId}')
+console.log(JSON.stringify([followReport(e, '${OTHER}'), followReport(e, '${OTHER}'), verifyReport(e).state]))`,
+  )
+  assert.deepEqual(JSON.parse(out.stdout), ['there', null, 'cancelled'], out.stderr)
+  const asked = async (session: string): Promise<Receipt> =>
+    result(await cli(b, ['call-report', '--session', session, '--report-id', 'call-1', '--status']))
+  assert.deepEqual(await asked(SID), { ...newer, session: SID, followedTo: OTHER })
+  // Its entry is still there: it is taken out, not sent, and the other one goes.
+  const p = await scheduler(b, OTHER)
+  await until(() => entries(b).length === 0)
+  assert.equal(prompts(b).length, 1)
+  assert.deepEqual(await asked(SID), { ...newer, session: SID, state: 'sent', followedTo: OTHER })
+  p.kill()
+  await p.exited
+})
+
+test('a report cancelled at the next conversation of its day does not take the older one with it (#1537)', async () => {
+  const b = await setup()
+  const older = result(await submit(b))
+  const newer = result(await submit(b, 'call-1', OTHER))
+  assert.equal((await cli(b, ['unschedule', newer.entryId])).code, 0)
+  const out = await moduleRun(
+    b,
+    `import { getEntry } from './src/adapters/schedule-store.ts'
+import { followReport } from './src/adapters/call-receipts.ts'
+console.log(followReport(getEntry('${older.entryId}'), '${OTHER}'))`,
+  )
+  assert.equal(out.stdout.trim(), 'goes', out.stderr)
+  const told = result(await cli(b, ['call-report', '--session', SID, '--report-id', 'call-1', '--status']))
+  assert.deepEqual(told, { ...older, followedTo: OTHER })
+})
+
 test('a known unsent draft defers receipt rather than turning it into unknown delivery', async () => {
   const b = await setup()
   result(await submit(b))

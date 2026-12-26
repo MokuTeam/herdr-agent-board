@@ -1,0 +1,9 @@
+  Ask  Size ✔   Toppings ✔   When ✔   Submit
+
+  Size:      Small
+  Toppings:  Cheese
+  When:      Now
+
+  ❯ 1. Submit answers
+ ↑ 1 more line
+  enter to select · esc to cancel

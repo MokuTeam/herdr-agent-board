@@ -72,17 +72,19 @@ export function matchesAny(patterns: readonly string[], values: readonly (string
 }
 
 /**
- * Panes whose Claude session the user exited (/exit, Ctrl+C): wake saw the session there within
- * `windowMs`, the pane has no agent any more and Claude's registry no longer lists the session
- * as running. From then on they count as asleep, so SendMessage and Telegram wake them like the
- * reaper's. The window keeps panes whose Claude ended long ago, now plain shells, out of it.
+ * Panes whose Claude session ended without wake putting it to sleep (/exit, Ctrl+C, killed): wake
+ * saw the session there within `windowMs` of its last look, the pane has no agent any more and
+ * Claude's registry no longer lists the session as running. From then on they count as asleep, so
+ * SendMessage and Telegram wake them like the reaper's. The window keeps panes whose Claude ended
+ * long ago, now plain shells, out of it. It is measured from `lookedAt`, when wake last looked
+ * before this look, not from now: a stall or a restart of wake does not run it out (#1209).
  * `known` is wake's session file, `live` the running sessions by id.
  */
 export function exitedPanes(
   snap: { panes: readonly ReapPane[] },
   known: Readonly<Record<string, { session?: string; seen_at?: number; slept_at?: number }>>,
   live: ReadonlyMap<string, unknown>,
-  now: number = Date.now(),
+  lookedAt: number = Date.now(),
   windowMs: number = EXITED_WINDOW_MS,
 ): string[] {
   return snap.panes
@@ -94,7 +96,7 @@ export function exitedPanes(
         !p.agent &&
         !live.has(k.session) &&
         typeof k.seen_at === 'number' &&
-        now - k.seen_at < windowMs
+        lookedAt - k.seen_at < windowMs
       )
     })
     .map(p => p.pane_id)

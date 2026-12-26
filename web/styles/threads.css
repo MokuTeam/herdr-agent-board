@@ -117,6 +117,7 @@ button.wt-who:active { transform: scale(0.96); }
 
 .wt-scroll { position: relative; display: flex; flex: 1; flex-direction: column; gap: 4px; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 6px 18px 10px; mask-image: linear-gradient(transparent, #000 8px, #000 calc(100% - 10px), transparent); }
 .wt-scroll > :first-child { margin-top: auto; }
+.wt-scroll > .team-day-group { gap: 4px; }
 .wt-empty { display: flex; flex-direction: column; gap: 4px; margin: auto 0; text-align: center; }
 .wt-notice { display: flex; align-items: flex-start; gap: 7px; padding: 4px 8px; color: var(--label-2); font-size: 12px; line-height: 1.4; }
 .wt-notice-mark { flex: none; width: 8px; height: 8px; margin-top: 4px; border-radius: 50%; background: var(--c, var(--gray)); }

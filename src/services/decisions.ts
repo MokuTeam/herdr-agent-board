@@ -7,7 +7,7 @@ import { randomBytes } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { readCard, updateCard, writeCard } from '../adapters/cards.ts'
-import type { BoardDb } from '../adapters/db.ts'
+import { type BoardDb, sinceWritten } from '../adapters/db.ts'
 import {
   type AnsweredBy,
   closeDecision,
@@ -24,6 +24,7 @@ import { isRecord, readJson, replaceFile } from '../adapters/json-store.ts'
 import { knobMs } from '../adapters/pacing.ts'
 import { stateDir } from '../adapters/paths.ts'
 import { addEntry, getEntry, readLog, removeEntry } from '../adapters/schedule-store.ts'
+import { noteAsk } from '../adapters/service-answers.ts'
 import { entriesOf, getThread } from '../adapters/work-thread-store.ts'
 import {
   type AskSpec,
@@ -146,7 +147,7 @@ export const releaseDecision = (r: ReservedDecision, schedule: DecisionSchedule 
  * card's id with no row yet, which it leaves alone). A node's session (#781) asks through its
  * node's uplink: the card written here is the master's copy for the prefixed key.
  */
-export function askDecision(db: BoardDb, a: AskInput): { id: string; defaultAt: number | null } {
+export function askDecision(db: BoardDb, a: AskInput): { id: string; defaultAt: number | null; hint?: boolean } {
   const schedule = a.schedule ?? fileSchedule
   const by = a.by ?? 'agent'
   const { id, entry, defaultAt } = a.reserved ?? reserveDecision(a)
@@ -197,7 +198,12 @@ export function askDecision(db: BoardDb, a: AskInput): { id: string; defaultAt: 
     })
     throw err
   }
-  return { id, defaultAt }
+  // Which of them an owner service may answer (#1402). A mark not written leaves it board-only.
+  let granted = false
+  try {
+    granted = noteAsk([id, a.thread?.ask], spec.service, a.now)
+  } catch {}
+  return { id, defaultAt, ...(granted && !spec.service && { hint: true }) }
 }
 
 /** Closes a row and takes its default back; whether this call closed it. */
@@ -495,7 +501,7 @@ const LEFT_MS = 86_400_000
  * left as it is until its move ends: its row is under one key, the card that carries it under the other.
  */
 function settleLeftOvers(db: BoardDb, cards: ReadonlyMap<string, Card>, now: number): void {
-  for (const row of openDecisions(db)) {
+  for (const row of openNow(db)) {
     if (now - row.askedAt < SETTLE_MS || cardMoving(row.session)) continue
     const card = cards.get(row.session)
     // A card written a moment ago may be the hook's on its way to closing the row itself; one not
@@ -527,6 +533,9 @@ function settleLeftOvers(db: BoardDb, cards: ReadonlyMap<string, Card>, now: num
       }
       continue
     }
+    // Not on the word of cards that may miss the last write (adapters/cards.ts shownCards).
+    const saved = readCard(row.session)
+    if (saved?.ask && cardDecisionOf(saved.decision)?.id === row.id) continue
     try {
       closeDecision(db, row.id, { answer: null, answeredBy: 'withdrawn', via: 'cleared', at: now }, 'board')
       removeQuietly(fileSchedule, row.entry)
@@ -556,6 +565,7 @@ export function settleNodeDecisions(
     const askedAt = typeof card.askSince === 'number' ? card.askSince : 0
     const item = byKey.get(key)
     if (nodeDecisionState(item, cd.id, askedAt, now) !== 'gone' || answeringOf(card, now)) continue
+    if (answeringOf(readCard(key), now)) continue // since the cards were read
     const typed = decisionAnswerOf(item?.decisionAnswer)
     const owner = typed?.id === cd.id
     try {
@@ -610,14 +620,19 @@ function viewOf(key: string, who: string, card: Card | undefined, question: stri
 }
 
 const defaultedOf = (db: BoardDb, since: number): DefaultedView[] =>
-  closedDecisions(db, { by: 'default', since, limit: 20 }).map(r => ({
-    id: r.id,
-    key: r.session,
-    who: r.name || r.session.slice(0, 8),
-    question: r.question,
-    answer: r.answer ?? '',
-    at: r.answeredAt ?? 0,
-  }))
+  sinceWritten(db, `defaulted since ${since}`, () =>
+    closedDecisions(db, { by: 'default', since, limit: 20 }).map(r => ({
+      id: r.id,
+      key: r.session,
+      who: r.name || r.session.slice(0, 8),
+      question: r.question,
+      answer: r.answer ?? '',
+      at: r.answeredAt ?? 0,
+    })),
+  )
+
+/** The open rows, for the web board's refresh. */
+const openNow = (db: BoardDb): readonly DecisionRow[] => sinceWritten(db, 'open decisions', () => openDecisions(db))
 
 /**
  * Withdraws open decisions for `threadId` (optionally scoped to `o.session`), cancels their
@@ -695,8 +710,10 @@ export function settleStaleThreadDecisions(
   schedule: DecisionSchedule = fileSchedule,
 ): Set<string> {
   const settled = new Set<string>()
-  for (const row of openDecisions(db)) {
+  for (const row of openNow(db)) {
     if (!row.thread || cardMoving(row.session) || !threadAskSettled(db, row, cards.get(row.session), now)) continue
+    // The card may have been written since the cards were read: an answer on its way, another ask.
+    if (!threadAskSettled(db, row, readCard(row.session) ?? undefined, now)) continue
     try {
       closeCardDecision(
         db,
@@ -743,8 +760,12 @@ export function decisionsPayload(
   return { items: items_, defaulted, defaults: o.defaults }
 }
 
-/** `board decisions`: the same from the cards alone (no herdr), for a day assistant. */
-export function decisionsFromCards(cards: ReadonlyMap<string, Card>, now = Date.now()): DecisionView[] {
+/** `board decisions`: the same from the cards, with display names when the node has them. */
+export function decisionsFromCards(
+  cards: ReadonlyMap<string, Card>,
+  now = Date.now(),
+  itemNames?: ReadonlyMap<string, string>,
+): DecisionView[] {
   // A session's name as its open question's row has it (the card keeps only a name the owner gave).
   const { names, settledIds } = readDecisionsDb(
     db => {
@@ -760,7 +781,11 @@ export function decisionsFromCards(cards: ReadonlyMap<string, Card>, now = Date.
     if (typeof card.ask !== 'string' || !card.ask.trim()) continue
     const cd = cardDecisionOf(card.decision)
     if (cd && settledIds.has(cd.id)) continue
-    const who = (typeof card.name === 'string' && card.name) || names.get(key) || key.slice(0, 8)
+    const who =
+      (typeof card.name === 'string' && card.name) ||
+      names.get(key) ||
+      itemNames?.get(key) ||
+      (parseNodeKey(key)?.key ?? key).slice(0, 8)
     list.push(viewOf(key, who, card, card.ask.trim()))
   }
   return orderQueue(list)

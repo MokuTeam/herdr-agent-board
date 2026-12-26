@@ -1,5 +1,6 @@
 // `t(key, vars)` for one language, and the choice of the language from the config / the system.
 import type { Lang, Translator, Vars } from '../types.ts'
+import { fill } from './fill.ts'
 import { STRINGS } from './strings.ts'
 
 export type { Lang, Translator, Vars }
@@ -7,15 +8,6 @@ export type { Lang, Translator, Vars }
 export const LANGUAGES: Record<Lang, string> = { en: 'English', ru: 'Русский' }
 /** The language's name in English, for the agents' brief. */
 export const LANGUAGE_NAMES: Record<Lang, string> = { en: 'English', ru: 'Russian' }
-
-const PLURAL: Record<Lang, (n: number) => number> = {
-  en: n => (n === 1 ? 0 : 1),
-  ru: n => {
-    const m10 = n % 10
-    const m100 = n % 100
-    return m10 === 1 && m100 !== 11 ? 0 : m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? 1 : 2
-  },
-}
 
 function isLang(code: string | undefined): code is Lang {
   return code !== undefined && Object.hasOwn(STRINGS, code)
@@ -42,9 +34,7 @@ export function translator(lang: string): Translator {
   const t = (key: string, vars: Vars = {}): string => {
     const own = STRINGS[code][key]
     const from: Lang = own !== undefined ? code : 'en'
-    let s = own ?? STRINGS.en[key] ?? key
-    if (Array.isArray(s)) s = s[PLURAL[from](Number(vars.n) || 0)] ?? s.at(-1) ?? key
-    return s.replace(/\{(\w+)\}/g, (m, k: string) => (k in vars ? String(vars[k]) : m))
+    return fill(own ?? STRINGS.en[key] ?? key, from, vars)
   }
   return Object.assign(t, { lang: code })
 }

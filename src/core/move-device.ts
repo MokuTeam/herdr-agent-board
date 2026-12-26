@@ -19,7 +19,10 @@ import { MOVE_USAGE } from './move.ts'
 import { DEVICE_ID, LOCAL } from './node-key.ts'
 import { repoAddress, subdirTravels } from './portable.ts'
 import { SESSION_ID } from './resume.ts'
-import type { ScheduleEntry } from './schedule-rules.ts'
+import { CODEX_DELIVERY_UNKNOWN, type ScheduleEntry } from './schedule-rules.ts'
+import { withoutStretch } from './stuck.ts'
+import { SUB_ID } from './sub-lanes.ts'
+import type { Card } from './types.ts'
 import type { WatchEntry } from './watches.ts'
 
 export { LOCAL }
@@ -269,6 +272,9 @@ export interface MovePack {
   session: string
   name: string
   category: string
+  /** Its sub-lane inside `category` (#1251), when it has one: kept on the target with its lane. */
+  subLane?: string
+  teamMaster?: boolean
   /** The profile id it is to run in on the target (the master maps it per device). */
   profile: string
   workspace: string
@@ -306,6 +312,30 @@ export function packPathOk(kind: PackFileKind, path: string): boolean {
   return kind === 'transcript' ? path === '' : path !== '' && subdirTravels(path)
 }
 
+/**
+ * When the card of a move's session says by itself that nothing is heard, as its master may be gone for good:
+ * past the longest move there is (half an hour to pack, an hour to fetch the files, two more for a last big
+ * one on a slow line, half an hour to commit). Said earlier, its owner would wake it here while it is still
+ * on its way there.
+ */
+const HELD_QUIET_MS = 5 * 3600_000
+
+/**
+ * A card whose session sleeps for a move to another device that may run it by now (#1529,
+ * services/move-out.ts pack): which device, since when, and whether the card is to say so (`unsure`: the
+ * device did not answer). Nothing but its owner wakes it meanwhile (switch-held.ts awayRefusal). Null
+ * for any other card.
+ */
+export function heldMove(
+  card: Card | null | undefined,
+  now = Date.now(),
+): { to: string; at: number; unsure: boolean } | null {
+  const l = card?.leaving
+  return isObject(l) && typeof l.to === 'string' && l.to && typeof l.at === 'number'
+    ? { to: l.to, at: l.at, unsure: l.unsure === true || now - l.at > HELD_QUIET_MS }
+    : null
+}
+
 /** A pack as it came over a link, checked field by field; or the field at fault. Never trusted as a path. */
 export function movePackOf(raw: unknown): MovePack | { field: string } {
   if (!isObject(raw) || raw.v !== 1) return { field: 'v' }
@@ -314,6 +344,8 @@ export function movePackOf(raw: unknown): MovePack | { field: string } {
   if (name === null) return { field: 'name' }
   const category = line(raw.category ?? '', 64)
   if (category === null) return { field: 'category' }
+  if (raw.subLane !== undefined && (typeof raw.subLane !== 'string' || !SUB_ID.test(raw.subLane)))
+    return { field: 'subLane' }
   const profile = line(raw.profile, 255)
   if (!profile) return { field: 'profile' }
   const workspace = line(raw.workspace ?? '', 60)
@@ -394,6 +426,8 @@ export function movePackOf(raw: unknown): MovePack | { field: string } {
     session: raw.session,
     name,
     category,
+    ...(typeof raw.subLane === 'string' && { subLane: raw.subLane }),
+    ...(typeof raw.teamMaster === 'boolean' && { teamMaster: raw.teamMaster }),
     profile,
     workspace,
     cwd,
@@ -413,13 +447,20 @@ export function movePackOf(raw: unknown): MovePack | { field: string } {
   }
 }
 
-/** The schedule entries that travel: reminders and repeating ones; a restart, a sleep, a call report, or master-db-bound entries stay behind. */
+/**
+ * The schedule entries that travel: reminders and repeating ones; a restart, a sleep, a call report, or master-db-bound
+ * entries stay behind, and one already typed into Codex (#1151), which would be typed again there.
+ * An owner service's answer stays too (`asked`, #1647): the pack has no room for what it is checked
+ * by before it is typed.
+ */
 export function entriesToCarry(
   entries: readonly { id: string; key: string; text: string; next: number; kind?: string; [k: string]: unknown }[],
   key: string,
 ): PackEntry[] {
   return entries
     .filter(e => e.key === key && !e.kind && !e.receipt && e.decision === undefined && e.ownerPosts === undefined)
+    .filter(e => e.asked === undefined)
+    .filter(e => e.why !== CODEX_DELIVERY_UNKNOWN)
     .slice(0, MAX_PACK_ENTRIES)
     .map(e => ({
       id: e.id,
@@ -459,7 +500,8 @@ export function masterEntriesToRekey<T extends Pick<ScheduleEntry, 'id' | 'key' 
 
 /**
  * Re-key a master-held schedule entry for a moved session and drop stale device/delivery fields
- * (`pane`, `cwd`, `why`, `tried`, `waited`, `gone`, `pendingSince`).
+ * (`pane`, `cwd`, `why`, `tried`, `waited`, `gone`, `pendingSince`, a stretch's, #1389). One already typed into
+ * Codex (#1151) stays held as such: without its `why` it would be typed again.
  */
 export function rekeyMovedEntry(
   entry: ScheduleEntry,
@@ -468,18 +510,10 @@ export function rekeyMovedEntry(
   opts?: { name?: string },
 ): ScheduleEntry | undefined {
   if (!oldKey || !newKey || oldKey === newKey || entry.key !== oldKey) return undefined
-  const {
-    pane: _pane,
-    cwd: _cwd,
-    why: _why,
-    tried: _tried,
-    waited: _waited,
-    gone: _gone,
-    pendingSince: _pendingSince,
-    ...rest
-  } = entry
+  const { pane: _pane, cwd: _cwd, why, tried: _tried, waited: _waited, gone: _gone, pendingSince, ...rest } = entry
   const next: ScheduleEntry = {
-    ...rest,
+    ...withoutStretch(rest),
+    ...(why === CODEX_DELIVERY_UNKNOWN && { why, pendingSince }),
     key: newKey,
     ...(opts?.name && { name: opts.name }),
   }

@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { writeCard } from '../../src/adapters/cards.ts'
 import { addWatch, listWatches } from '../../src/adapters/schedule-store.ts'
 import { root, type Sandbox, sandbox } from '../support/sandbox.ts'
 
@@ -93,6 +94,29 @@ test('decisions absent: board ask takes every word as the question, as on main, 
   )
   assert.deepEqual(scheduled(box), [])
   assert.equal((await cli(box, ['decisions', ...S])).code, 1)
+})
+
+test('a plain ask on a node takes its name from the local item when the card has none (#1344)', async () => {
+  const box = await sandbox()
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(req) {
+      if (new URL(req.url).pathname === '/api/board') {
+        return Response.json({ items: [{ key: SID, name: 'Atlas-master', autoName: '11111111' }] })
+      }
+      return Response.json({ state: 'answered', code: 0, out: ['{"ok":true,"items":[]}'], err: [] })
+    },
+  })
+  try {
+    config(box, { port: server.port, node: { id: 'laptop' }, decisions: true })
+    inBox(box, () => writeCard(SID, { ask: 'Ship it?' }))
+    assert.deepEqual(await cli(box, ['decisions']), { code: 0, out: 'Atlas-master · Ship it?' })
+    inBox(box, () => writeCard(SID, { name: 'Saved name' }))
+    assert.deepEqual(await cli(box, ['decisions']), { code: 0, out: 'Saved name · Ship it?' })
+  } finally {
+    server.stop(true)
+  }
 })
 
 test('decisions on: options, a recommendation and a default; the line says the decision and when it goes', async () => {

@@ -8,7 +8,7 @@
 // Pure: the adapters find the shell, the folders and the transcripts, and hand them in.
 import { sameDir } from '../launch/names.ts'
 import { absoluteProfileDir, defaultProfileDir, resolveProfileDir } from '../profiles.ts'
-import { plainModel, SESSION_ID } from '../resume.ts'
+import { PLAIN, plainModel, SESSION_ID } from '../resume.ts'
 
 /** A sleeping session's profile, as wake's answers carry it: its folder, and its id when listed. */
 export interface WakeProfile {
@@ -41,8 +41,6 @@ export function canWake(f: {
   return null
 }
 
-const PLAIN = /^[A-Za-z0-9_.-]+$/
-
 /** A profile id the wake line may carry as it is (herdr and every shell take it without quotes); '' is not one. */
 export function plainProfile(id: string): boolean {
   return PLAIN.test(id)
@@ -65,6 +63,16 @@ export type ClearKey = 'esc' | 'ctrl+u'
 
 const ESC_SHELLS: ReadonlySet<string> = new Set(['pwsh', 'powershell', 'cmd'])
 const CTRL_U_SHELLS: ReadonlySet<string> = new Set(['bash', 'zsh', 'fish', 'sh', 'dash', 'ksh'])
+
+/** A shell known to be a POSIX one (or fish), by its process name as adapters/wake-herdr.ts gives it. */
+export const isPosixShell = (shell: string | null): boolean => CTRL_U_SHELLS.has(shell ?? '')
+
+/**
+ * Run in a POSIX shell (#1209): pops the kitty keyboard protocol and turns modifyOtherKeys off,
+ * which a killed Claude leaves on in the pane's terminal. The clear key then arrives as an escape
+ * sequence and stays on the line; `:;` keeps it out of the printf.
+ */
+export const RESET_KEYS_LINE = ":; printf '\\033[<99u\\033[>4;0m'"
 
 /**
  * Call 18: by the pane's shell (its process name, any case, `.exe` or not): Esc for PowerShell and

@@ -607,3 +607,45 @@ test('every change calls onChange; a refusal that changes nothing does not', asy
   for (let i = 0; i < 10; i++) await s.signIn({ password: 'not the password', code: s.code() }, other)
   await changed('limited', () => s.signIn({ password: PASSWORD, code: s.code() }, other))
 })
+
+test("a node viewer's ticket marks one login, once, within 2 minutes; the view says nothing of it (#755)", async () => {
+  const s = setup()
+  await s.ready()
+  const mine = await s.signedIn()
+  const theirs = await s.signedIn(other)
+  const node = { device: 'server-1', pairing: hashToken('the node token') }
+  const marks = () => readLogins().map(l => [l.id, l.node])
+
+  const ticket = s.access.nodeTicket(node)
+  // Not a ticket: a guess, no text, and a passkey sign-in's challenge, which anyone may ask for.
+  for (const bad of ['x'.repeat(43), '', null, 7, { ticket }, s.access.passkeyLoginOptions(DOMAIN).challenge])
+    expect(s.access.markNode(mine.login.id, bad)).toBe(false)
+  expect(marks()).toEqual([
+    [mine.login.id, undefined],
+    [theirs.login.id, undefined],
+  ])
+
+  expect(s.access.markNode(mine.login.id, ticket)).toBe(true)
+  expect(marks()).toEqual([
+    [mine.login.id, node],
+    [theirs.login.id, undefined],
+  ])
+  expect(s.access.verify(mine.token)?.node).toEqual(node)
+  // Used: whoever read it off the address cannot mark another browser with it.
+  expect(s.access.markNode(theirs.login.id, ticket)).toBe(false)
+  expect(s.access.verify(theirs.token)?.node).toBeUndefined()
+
+  // The last one of each device only, whatever the pairing.
+  const older = s.access.nodeTicket(node)
+  const elsewhere = s.access.nodeTicket({ ...node, device: 'server-2' })
+  s.access.nodeTicket({ ...node, pairing: hashToken('paired anew') })
+  expect(s.access.markNode(theirs.login.id, older)).toBe(false)
+  expect(s.access.markNode(theirs.login.id, elsewhere)).toBe(true)
+  expect(s.access.verify(theirs.token)?.node?.device).toBe('server-2')
+
+  const late = s.access.nodeTicket(node)
+  s.tick(2 * 60_000 + 1)
+  expect(s.access.markNode(theirs.login.id, late)).toBe(false)
+  expect(s.access.verify(theirs.token)?.node?.device).toBe('server-2')
+  expect(JSON.stringify(s.access.view())).not.toContain(node.pairing)
+})

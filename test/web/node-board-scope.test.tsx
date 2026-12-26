@@ -10,6 +10,7 @@ import type { BoardPayload } from '../../src/core/payload.ts'
 import type { SettingsPanelProps } from '../../web/src/components/settings/SettingsPanel.tsx'
 import { I18nProvider } from '../../web/src/i18n/I18nProvider.tsx'
 import { keepAuth } from '../../web/src/models/remote-page.ts'
+import { stopAllSprings } from '../../web/src/models/spring.ts'
 import { BoardContext } from '../../web/src/state/BoardProvider.tsx'
 import { PanelProvider } from '../../web/src/state/PanelProvider.tsx'
 import { board, payload } from './support/board.tsx'
@@ -76,6 +77,8 @@ beforeAll(() => {
 })
 
 afterAll(() => {
+  // The springs' loop is shared with the files after this one (#1176).
+  stopAllSprings()
   for (const [k, d] of saved) {
     if (d) Object.defineProperty(g, k, d)
     else delete g[k]

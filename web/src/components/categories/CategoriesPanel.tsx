@@ -4,7 +4,8 @@
 // once (POST /api/categories) and comes back over the live stream, to this page, the terminal
 // board and the agents' next brief alike. A new lane is made in the form at the end of the list.
 // Opened at a lane, its row scrolls into view and lights up. Opening it asks the server for the
-// folders of recent sessions, which a lane's "+ folder" offers.
+// folders of recent sessions, which a lane's "+ folder" offers. While sub-lanes are on (#1251) each
+// lane in the settings lists its sub-lanes; opened at a lane's sub-lanes, their new field has the focus.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Swatch } from '../../../../src/core/payload.ts'
 import { api, errorText } from '../../api/client.ts'
@@ -13,7 +14,7 @@ import { useHeld } from '../../hooks/useHeld.ts'
 import { useLatest } from '../../hooks/useLatest.ts'
 import { useRowReorder } from '../../hooks/useRowReorder.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
-import { catOf } from '../../models/board-view.ts'
+import { catOf, subOf } from '../../models/board-view.ts'
 import {
   categoryCounts,
   draftColor,
@@ -30,8 +31,8 @@ import { type CategoryEdit, CategoryRow } from './CategoryRow.tsx'
 
 export interface CategoriesPanelProps {
   open: boolean
-  /** Opened at a lane (its head on the board, a lane just made): a new object for each opening. */
-  focus: { id: string } | null
+  /** Opened at a lane (its head on the board, a lane just made): a new object for each opening; `part` 'subs': at its sub-lanes (#1251). */
+  focus: { id: string; part?: 'subs' } | null
   onClose(): void
   /** Open the panel at lane `id`. */
   onOpen(id: string): void
@@ -98,6 +99,12 @@ export function CategoriesPanel({ open, focus, onClose, onOpen }: CategoriesPane
     sessions: (shown?.items ?? []).map(it => ({ ...it, category: catOf(moves, it) })),
     recent,
   }
+  // Sessions per sub-lane of a lane (#1251), only while sub-lanes are on.
+  const subCount =
+    shown?.subLanes === true
+      ? (lane: string, sub: string) =>
+          (shown.items ?? []).filter(it => catOf(moves, it) === lane && subOf(moves, it) === sub).length
+      : null
 
   useLayoutEffect(() => {
     if (!focus) return
@@ -105,6 +112,7 @@ export function CategoriesPanel({ open, focus, onClose, onOpen }: CategoriesPane
     const row = [...rows].find(r => r.dataset.id === focus.id)
     if (!row) return
     row.scrollIntoView({ block: 'center' })
+    if (focus.part === 'subs') row.querySelector<HTMLElement>('.sub-add')?.focus({ preventScroll: true })
     if (!reducedMotion.matches)
       row.animate([{ boxShadow: '0 0 0 3px var(--lane)' }, { boxShadow: 'var(--shadow-card)' }], {
         duration: 1200,
@@ -143,6 +151,7 @@ export function CategoriesPanel({ open, focus, onClose, onOpen }: CategoriesPane
               edit={edit}
               profiles={profiles}
               folders={folders}
+              {...(subCount && { subCount: (sub: string) => subCount(c.id, sub) })}
             />
           ))}
         </div>

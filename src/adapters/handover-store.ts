@@ -66,6 +66,7 @@ import {
 import { remindersFile } from './reminder-store.ts'
 import { generatedKey, knownHostsFile, protectKey, tunnelDir } from './ssh.ts'
 import { teamReadsFile } from './team-reads.ts'
+import { winterFile } from './winter-store.ts'
 
 const HANDOVER_ID_RE = /^[a-zA-Z0-9_-]{4,64}$/
 const HEX6 = /^[0-9a-f]{6}\.json$/
@@ -366,6 +367,9 @@ export function collectMasterState(
       if (existsSync(`${dropKey()}.pub`)) addSpec('backup/id_ed25519.pub', `${dropKey()}.pub`, 'backup')
     }
 
+    // 11. what was built in the board's winter (#1414)
+    addSpec('winter.json', winterFile(), 'winter')
+
     const summary: HandoverSummaryItem[] = []
     for (const [category, stats] of byCat) {
       summary.push({ category, files: stats.files, bytes: stats.bytes })
@@ -652,6 +656,7 @@ export function takeLocalBackup(id: string, now: number = Date.now()): BackupMan
     ['team-reads.json', teamReadsFile(), undefined],
     ['calendar-reminders.json', remindersFile(), undefined],
     ['owner-watch.json', ownerWatchFile(), PRIVATE_MODE],
+    ['winter.json', winterFile(), undefined],
     ['rekey-state.json', join(stateRoot, 'rekey-state.json'), undefined],
   ]
   for (const [rel, abs, mode] of singleFiles) copyStateFile(rel, abs, mode)
@@ -680,7 +685,8 @@ export function takeLocalBackup(id: string, now: number = Date.now()): BackupMan
         f.rel.endsWith('id_ed25519') ||
         f.rel.endsWith('door-cert.pem') ||
         f.rel.endsWith('door-key.pem') ||
-        f.rel.endsWith('masters.json') ||
+        // masters.json, its good copy, the damaged ones set aside and masters-seen.json (#1232)
+        /(^|\/)masters[.-]/.test(f.rel) ||
         f.rel.endsWith('backup-key.json') ||
         (f.rel.startsWith('nodes/') && f.rel.endsWith('.json')) ||
         (f.rel.startsWith('schedule/') && f.rel.endsWith('.json'))
@@ -814,7 +820,7 @@ const SQLITE_SIDECARS = ['-wal', '-shm', '-journal'] as const
 /**
  * The live master-owned state a handover ships to the new master (collectMasterState) that a demoted
  * old master keeps no use for: the databases with their sidecars, the access and Team stores, thread
- * and Team files, the calendar, the tunnel's own key and known hosts, and the backup's folder.
+ * and Team files, the calendar, the tunnel's own key and known hosts, the backup's folder, and the winter.
  * Schedule, watches and reminders are removed outright above (their copies are in the backup).
  */
 function retirableOldMasterFiles(): { rel: string; abs: string }[] {
@@ -861,6 +867,7 @@ function retirableOldMasterFiles(): { rel: string; abs: string }[] {
   one('tunnel/id_ed25519', generatedKey())
   one('tunnel/id_ed25519.pub', `${generatedKey()}.pub`)
   one('tunnel/known_hosts', knownHostsFile())
+  one('winter.json', winterFile())
   return out
 }
 

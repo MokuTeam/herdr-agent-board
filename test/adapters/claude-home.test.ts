@@ -8,6 +8,7 @@ import {
   cwdOf,
   defaultClaudeHome,
   lastCwdOf,
+  projectCwd,
   readUsageCache,
   sessionCwd,
   transcriptCwd,
@@ -360,6 +361,32 @@ describe('recentFolders', () => {
     mk('e', parked, 1) // exists, but under the given temp boundary: never offered
     assert.deepEqual(await createClaudeHome(root, temp).recentFolders(), [newer, older])
   })
+
+  test('a session moved here from another computer: its folder here, not the one it began in (#689)', async () => {
+    const root = newRoot()
+    const temp = mkdtempSync(join(tmpdir(), 'board-claude-home-temp-'))
+    made.push(temp)
+    const source = join(import.meta.dir, '..', '..')
+    const here = join(source, 'src')
+    const put = (folder: string, cwds: string[], age: number) => {
+      const dir = join(root, 'projects', folder)
+      mkdirSync(dir)
+      const file = join(dir, 's.jsonl')
+      writeFileSync(file, cwds.map(cwd => `${JSON.stringify({ type: 'user', cwd })}\n`).join(''))
+      const at = new Date(Date.now() - age * 1000)
+      utimesSync(file, at, at)
+      utimesSync(dir, at, at)
+    }
+    // The other computer's folder is there on this one too: the case that offered the wrong one.
+    put(projectFolderName(here), [source, here], 5)
+    assert.deepEqual(await createClaudeHome(root, temp).recentFolders(), [here])
+    // One with no turn here yet: its folder here is not known from the name alone, so none is offered.
+    const other = newRoot()
+    const dir = join(other, 'projects', projectFolderName(here))
+    mkdirSync(dir)
+    writeFileSync(join(dir, 's.jsonl'), `${JSON.stringify({ type: 'user', cwd: 'C:\\Work\\atlas' })}\n`)
+    assert.deepEqual(await createClaudeHome(other, temp).recentFolders(), [])
+  })
 })
 
 describe('lastCwdOf and sessionCwd (#657)', () => {
@@ -566,6 +593,38 @@ describe('transcriptCwd (#621)', () => {
       { type: 'user', cwd: 'C:\\Work\\atlas' },
     ])
     assert.equal(await transcriptCwd(movedDeleted, deletedTarget), deletedTarget)
+  })
+
+  test('a moved session that ran on in a subfolder: the project folder above it, not the other computer’s (#1448)', async () => {
+    const root = newRoot()
+    // The other computer's folder is there on this one too: the case that took the wrong one.
+    const source = join(root, 'atlas')
+    const here = join(root, 'проект 100%')
+    const web = join(here, 'web', 'src')
+    const beside = join(root, 'elsewhere')
+    for (const dir of [source, web, beside]) mkdirSync(dir, { recursive: true })
+    const under = projectFolderName(here)
+    const ran = putTranscript(root, under, 'ran', [{ cwd: source }, { cwd: here }, { cwd: web }])
+    assert.equal(await transcriptCwd(ran), here)
+    assert.equal(await projectCwd(ran), here)
+    // The card's folder says it too, before any turn here; one outside the project says nothing.
+    const fresh = putTranscript(root, under, 'fresh', [{ cwd: source }])
+    assert.equal(await transcriptCwd(fresh, web), here)
+    assert.equal(await transcriptCwd(ran, beside), here)
+    assert.equal(await transcriptCwd(fresh, beside), source)
+    // The project gone from this computer: still its path here, so the caller names it.
+    const gone = join(root, 'gone')
+    const lost = putTranscript(root, projectFolderName(gone), 'lost', [{ cwd: source }, { cwd: join(gone, 'web') }])
+    assert.equal(await transcriptCwd(lost), gone)
+    // Windows: its own separators, and a drive's letter in either case.
+    const win = putTranscript(root, projectFolderName('C:\\Work\\atlas'), 'win', [
+      { cwd: '/srv/atlas' },
+      { cwd: 'c:\\Work\\atlas\\web' },
+    ])
+    assert.equal(await transcriptCwd(win, '', { platform: 'win32', isDir: () => true }), 'c:\\Work\\atlas')
+    // One that never moved keeps the folder it began in, whatever folder it is in now.
+    const stayed = putTranscript(root, under, 'stayed', [{ cwd: here }, { cwd: web }])
+    assert.equal(await transcriptCwd(stayed, web), here)
   })
 
   test('handles project-folder encoding collisions, custom folder layouts, and missing transcripts', async () => {

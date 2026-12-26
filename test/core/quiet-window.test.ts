@@ -1,5 +1,11 @@
 import { expect, test } from 'bun:test'
-import { inQuietWindow, type QuietWindow, quietWindowOf, quietWindowView } from '../../src/core/quiet-window.ts'
+import {
+  inQuietWindow,
+  type QuietWindow,
+  quietWindowEndAfter,
+  quietWindowOf,
+  quietWindowView,
+} from '../../src/core/quiet-window.ts'
 
 const BERLIN: QuietWindow = { start: '23:00', end: '08:00', timeZone: 'Europe/Berlin' }
 const at = (iso: string): number => Date.parse(iso)
@@ -60,4 +66,17 @@ test('what Settings shows: on with its values, off with 23:00 to 08:00 in this z
     localZone: here,
     error: true,
   })
+})
+
+test('the first end of the window after an instant, in its own zone and across a change of the clock', () => {
+  const endAfter = (w: QuietWindow, s: string) => {
+    const end = quietWindowEndAfter(w, at(s))
+    return end === null ? null : new Date(end).toISOString()
+  }
+  expect(endAfter(BERLIN, '2026-01-15T22:30:00Z')).toBe('2026-01-16T07:00:00.000Z')
+  expect(endAfter(BERLIN, '2026-01-16T06:59:59Z')).toBe('2026-01-16T07:00:00.000Z')
+  expect(endAfter(BERLIN, '2026-01-16T07:00:00Z')).toBe('2026-01-17T07:00:00.000Z')
+  // The night the clock goes forward (28 to 29 March 2026).
+  expect(endAfter(BERLIN, '2026-03-28T22:30:00Z')).toBe('2026-03-29T06:00:00.000Z')
+  expect(endAfter({ ...BERLIN, end: BERLIN.start }, '2026-01-15T22:30:00Z')).toBeNull()
 })

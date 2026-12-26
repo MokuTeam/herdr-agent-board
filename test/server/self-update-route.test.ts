@@ -5,12 +5,14 @@ import { expect, test } from 'bun:test'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { configFile, editAutoUpdate } from '../../src/adapters/config-file.ts'
+import { readSelfUpdate, saveSelfUpdate } from '../../src/adapters/self-update.ts'
 import { useLanguage } from '../../src/core/lang.ts'
 import { autoUpdateConfig, type UpdateState } from '../../src/core/self-update.ts'
 import { dispatch } from '../../src/server/http.ts'
-import { selfUpdateRoutes } from '../../src/server/routes/self-update.ts'
+import { type SelfUpdateApp, selfUpdateRoutes } from '../../src/server/routes/self-update.ts'
 import { remoteRefusal } from '../../src/server/streams.ts'
-import type { CheckResult, SelfUpdate } from '../../src/services/self-update.ts'
+import type { CheckAsk, CheckResult, SelfUpdate } from '../../src/services/self-update.ts'
+import { isUpdatesView } from '../../web/src/models/self-update.ts'
 import { isolatedHome } from '../support/env.ts'
 
 const STATE = { port: 12422, token: '', stale: () => false }
@@ -54,16 +56,17 @@ test('a wrong value, or none, refuses the whole edit and writes nothing', () => 
   expect(readFileSync(configFile(), 'utf8')).toBe(before)
 })
 
-function app(state: UpdateState = {}) {
-  let checks = 0
+function app(state: UpdateState = {}, over: Partial<SelfUpdateApp> = {}) {
+  const checks: (CheckAsk | undefined)[] = []
   const updater: SelfUpdate = {
-    check: async () => {
-      checks++
+    check: async ask => {
+      checks.push(ask)
       return { at: 1, outcome: 'current', branch: 'main', commit: 'c'.repeat(40) } satisfies CheckResult
     },
     resume: async () => null,
     tick: async () => null,
     running: () => false,
+    restarts: () => false,
   }
   const routes = selfUpdateRoutes({
     updater,
@@ -72,6 +75,7 @@ function app(state: UpdateState = {}) {
     node: () => false,
     canRestart: true,
     changed: () => {},
+    ...over,
   })
   const call = async (method: string, body?: unknown, headers: Record<string, string> = { 'x-board': '1' }) => {
     const url = new URL('http://127.0.0.1:12422/api/self-update')
@@ -83,7 +87,7 @@ function app(state: UpdateState = {}) {
     const res = await dispatch(routes, req, url, url.pathname, STATE)
     return { status: res.status, body: (await res.json()) as Record<string, unknown> }
   }
-  return { call, checks: () => checks }
+  return { call, checks }
 }
 
 test('the route stays on the computer, wants X-Board, and answers with its view', async () => {
@@ -111,6 +115,40 @@ test('the route stays on the computer, wants X-Board, and answers with its view'
   expect((await a.call('POST', { op: 'settings', every: 'week' })).status).toBe(400)
   const check = await a.call('POST', { op: 'check' })
   expect(check.body).toMatchObject({ ok: true, result: { outcome: 'current' } })
-  expect(a.checks()).toBe(1)
   expect((await a.call('POST', { op: 'nope' })).status).toBe(400)
+  // who asked, for the log, and --force (#1024)
+  await a.call('POST', { op: 'check', by: 'cli', force: true })
+  await a.call('POST', { op: 'check', by: 'page' })
+  expect((await a.call('POST', { op: 'check', force: 'yes' })).status).toBe(400)
+  expect(a.checks).toEqual([
+    { byHand: true, force: false, by: 'asked from this computer' },
+    { byHand: true, force: true, by: 'asked by the command line, this computer' },
+    { byHand: true, force: false, by: 'asked by the page, this computer' },
+  ])
+})
+
+test('the state file keeps an update a call holds, as it was asked for (#1024)', () => {
+  fresh({})
+  const held = { since: 5, byHand: true, by: 'asked by the page, this computer', told: true }
+  saveSelfUpdate({ last: { at: 5, outcome: 'skipped', reason: 'call', byHand: true }, held })
+  expect(readSelfUpdate()).toEqual({ last: { at: 5, outcome: 'skipped', reason: 'call', byHand: true }, held })
+  saveSelfUpdate({ held: { since: 'long' } as never })
+  expect(readSelfUpdate()).toEqual({})
+})
+
+test('an archive install says its commit until it is a checkout; a node and a bare copy say none (#751)', async () => {
+  fresh({ language: 'en' })
+  const stamp = 'd'.repeat(40)
+  const bare = { checkout: async () => null }
+  const first = (await app({}, { ...bare, archive: () => stamp }).call('GET')).body
+  expect(first).toMatchObject({ checkout: null, archive: stamp, node: false })
+  // The page's guard takes what the route sends.
+  expect(isUpdatesView(first)).toBe(true)
+  for (const over of [
+    { archive: () => stamp }, // a checkout, the stamp still beside it
+    { ...bare, archive: () => stamp, node: () => true },
+    { ...bare, archive: () => null },
+    bare,
+  ])
+    expect('archive' in (await app({}, over).call('GET')).body).toBe(false)
 })

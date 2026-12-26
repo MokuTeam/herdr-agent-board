@@ -163,12 +163,15 @@ const IDLE_ITEM = {
   sleeping: false,
 } as Item
 
-function CardChatHarness({ sent }: { sent: string[] }) {
-  const [text, setText] = useState('')
+function CardChatHarness({ sent, withFile = false }: { sent: string[]; withFile?: boolean }) {
+  const [text, setText] = useState(withFile ? 'Keep this draft' : '')
+  const [hasFile, setHasFile] = useState(withFile)
   const messageRef = useRef<HTMLTextAreaElement>(null)
   const composer: ComposerControls = {
     text,
-    attachments: [],
+    attachments: hasFile
+      ? [{ id: 1, name: 'notes.txt', size: 12, image: false, url: '', status: 'done', path: 'notes.txt' }]
+      : [],
     sending: false,
     messageRef,
     input: setText,
@@ -177,7 +180,10 @@ function CardChatHarness({ sent }: { sent: string[] }) {
       sent.push(text)
       setText('')
     },
-    discard: () => setText(''),
+    discard: () => {
+      setText('')
+      setHasFile(false)
+    },
     addFiles() {},
     removeFile() {},
     outbox: NO_OUTBOX,
@@ -254,6 +260,114 @@ const MENTIONS: MentionPerson[] = [
   { peer: 'A'.repeat(43), name: 'Anna Lee', word: 'AnnaLee', agents: [{ code: 'helper', about: 'Helper' }] },
   { peer: 'C'.repeat(43), name: 'Cleo', word: 'Cleo', agents: [], none: 'lane' },
 ]
+
+test('dictation cancel replaces draft discard and keeps the selected text and file (#1274)', async () => {
+  const marker = dom.window.document.createElement('meta')
+  marker.name = 'board-local-dictation'
+  dom.window.document.head.append(marker)
+  const globals = ['location', 'AudioContext', 'requestAnimationFrame', 'cancelAnimationFrame', 'fetch'] as const
+  const previous = globals.map(key => Object.getOwnPropertyDescriptor(g, key))
+  let releasePermission: (stream: MediaStream) => void = () => {}
+  const permission = new Promise<MediaStream>(resolve => {
+    releasePermission = resolve
+  })
+  const media = { getUserMedia: () => permission }
+  class Audio {
+    async resume() {}
+    async close() {}
+    createMediaStreamSource() {
+      return { connect() {} }
+    }
+    createAnalyser() {
+      return { getFloatTimeDomainData() {} }
+    }
+    createScriptProcessor() {
+      return { connect() {}, disconnect() {} }
+    }
+  }
+  Object.defineProperty(dom.window.navigator, 'mediaDevices', { configurable: true, value: media })
+  let probes = 0
+  let nextProbe: 'allow' | 'delay' | 'deny' = 'allow'
+  let delayed: ((r: Response) => void) | undefined
+  const fixtures = [
+    dom.window.location,
+    Audio,
+    () => 1,
+    () => {},
+    async (url: string, init?: RequestInit) => {
+      if (url !== '/api/local-dictation' || init?.method === 'POST') return Response.json({})
+      probes++
+      if (nextProbe === 'delay')
+        return new Promise<Response>(resolve => {
+          delayed = resolve
+        })
+      if (nextProbe === 'deny') return new Response(null, { status: 403 })
+      return Response.json({ token: `server-${probes}` })
+    },
+  ]
+  globals.forEach((key, index) => {
+    Object.defineProperty(g, key, {
+      configurable: true,
+      writable: true,
+      value: fixtures[index],
+    })
+  })
+  const sent: string[] = []
+  const unmount = await renderDom(<CardChatHarness sent={sent} withFile />)
+  try {
+    const box = dom.window.document.querySelector<HTMLTextAreaElement>('#message')
+    if (!box) throw new Error('Missing composer textarea')
+    expect(q('#draft-cancel')?.hidden).toBe(false)
+    await act(async () => {
+      box.focus()
+      box.setSelectionRange(5, 9)
+    })
+    await click(q('.dictation-mic'))
+    expect(q('[data-state="permission"]')).toBeTruthy()
+    expect(q('#draft-cancel')).toBeNull()
+    await click(q('button[aria-label="Cancel dictation"]'))
+    const track = Object.assign(new EventTarget(), { stop: () => {} })
+    const stream = { getTracks: () => [track] } as unknown as MediaStream
+    const stopped = { count: 0 }
+    track.stop = () => {
+      stopped.count++
+    }
+    await act(async () => releasePermission(stream))
+    expect(stopped.count).toBe(1)
+    await click(q('.dictation-mic'))
+    expect(q('[data-state="recording"]')).toBeTruthy()
+    expect(q('#draft-cancel')).toBeNull()
+    await click(q('button[aria-label="Cancel dictation"]'))
+    expect(stopped.count).toBe(2)
+    // A restart changes the local capability. Each click must ask the current process (#1300).
+    expect(probes).toBe(3)
+    nextProbe = 'delay'
+    await click(q('.dictation-mic'))
+    expect(q('[data-state="permission"]')).toBeTruthy()
+    await click(q('button[aria-label="Cancel dictation"]'))
+    await act(async () => delayed?.(Response.json({ token: 'late' })))
+    nextProbe = 'deny'
+    expect(q('[data-state="idle"]')).toBeTruthy()
+    await click(q('.dictation-mic'))
+    expect(q('[data-state="engine"]')).toBeTruthy()
+    expect(stopped.count).toBe(2)
+    expect([box.value, box.selectionStart, box.selectionEnd]).toEqual(['Keep this draft', 5, 9])
+    expect(q('.attachments')?.textContent).toContain('notes.txt')
+    await click(q('#draft-cancel'))
+    expect(box.value).toBe('')
+    expect(q('.attachments')?.textContent).not.toContain('notes.txt')
+    expect(sent).toEqual([])
+  } finally {
+    await unmount()
+    Reflect.deleteProperty(dom.window.navigator, 'mediaDevices')
+    globals.forEach((key, index) => {
+      const desc = previous[index]
+      if (desc) Object.defineProperty(g, key, desc)
+      else Reflect.deleteProperty(g, key)
+    })
+    marker.remove()
+  }
+})
 
 describe('card chat composer Enter behavior (#977)', () => {
   test('coarse-pointer touch device: Enter inserts a newline and sends nothing; Send button sends multi-line text', async () => {
@@ -405,4 +519,61 @@ describe('Team composer Enter behavior and mention rules (#977)', () => {
       await unmount()
     }
   })
+})
+
+test('only a clean primary press and release on the chat background dismisses it (#883)', async () => {
+  const { ChatBackground } = await import('../../web/src/components/panel/ChatBackground.tsx')
+  let closes = 0
+  const unmount = await renderDom(<ChatBackground close={() => closes++} />)
+  const bg = q('.card-window-scrim')
+  if (!bg) throw new Error('Missing chat background')
+  const doc = dom.window.document
+  let hit: Element = bg
+  const original = Object.getOwnPropertyDescriptor(doc, 'elementFromPoint')
+  Object.defineProperty(doc, 'elementFromPoint', { configurable: true, value: () => hit })
+  const fire = (type: string, clientX = 0, pointerId = 1) =>
+    bg.dispatchEvent(
+      new dom.window.PointerEvent(type, { bubbles: true, isPrimary: true, pointerId, clientX, detail: 1 }),
+    )
+  const release = () => {
+    fire('pointerup')
+    fire('click')
+  }
+  try {
+    release()
+    for (const event of ['pointercancel', 'pointerout', 'wheel', 'dragenter', 'drop']) {
+      fire('pointerdown')
+      fire(event)
+      release()
+    }
+    fire('pointerdown')
+    fire('pointermove', 20)
+    release()
+    fire('pointerdown')
+    fire('pointerup', 0, 2)
+    fire('click')
+    fire('pointerdown')
+    hit = doc.body
+    release()
+    hit = bg
+    for (const name of ['menu', 'ql', 'layout-menu', 'fork-pop']) {
+      const layer = doc.createElement('div')
+      layer.className = name
+      bg.after(layer)
+      fire('pointerdown')
+      layer.remove()
+      release()
+    }
+    expect(closes).toBe(0)
+    fire('pointerdown')
+    fire('pointerup')
+    expect(closes).toBe(0)
+    fire('click')
+    fire('click')
+    expect(closes).toBe(1)
+  } finally {
+    if (original) Object.defineProperty(doc, 'elementFromPoint', original)
+    else Reflect.deleteProperty(doc, 'elementFromPoint')
+    await unmount()
+  }
 })

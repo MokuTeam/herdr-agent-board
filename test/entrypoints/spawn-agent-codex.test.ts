@@ -1,18 +1,26 @@
 import { afterEach, expect, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
+import { normalizeConfig } from '../../src/core/categories.ts'
 import { CODEX_NAMING } from '../../src/core/codex.ts'
 import { codexCommand } from '../../src/core/launch/agents.ts'
-import { parseArgs } from '../../src/core/launch/spawn-args.ts'
+import { parseArgs, type SpawnOptions } from '../../src/core/launch/spawn-args.ts'
 import { openInProfile } from '../../src/services/launch/launcher.ts'
+import { askBoard } from '../../src/services/launch/spawn-board.ts'
+import { codexHome, hooksQuestion, LOCKED_CONFIG, trustIn } from '../support/codex-hooks.ts'
+import { gitDir, pluginRepo } from '../support/plugin-tar.ts'
 import { root, type Sandbox, sandbox } from '../support/sandbox.ts'
+import { stateFolder } from '../support/tunnel-board.ts'
 
 // spawn-agent --agent codex (#426, stage B): its command line, its start against the fake herdr,
 // and what the other agents' starts must not pick up from it.
 const SPAWN = join(root, 'src', 'entrypoints', 'spawn-agent.ts')
 const SID = '01a1e9be-5ce4-7991-a753-2d63c38efc55'
+// Every start: no question whether to update (#1342).
+const NO_UPDATE = '-c check_for_update_on_startup=false'
 const CODEX = (extra: Record<string, unknown> = {}) => ({
   result: { pane: { pane_id: 'wA:p9', tab_id: 'wA:t9', agent: 'codex', agent_status: 'done', ...extra } },
 })
@@ -112,8 +120,7 @@ test('--agent codex: its options are parsed, and nothing that is only Claude’s
     [['--profile', 'work'], '--profile'],
     [['--config-dir', '/x'], '--config-dir'],
     [['--keep-env'], '--keep-env'],
-    [['--trust'], '--trust'],
-    [['--resume', SESSION, '--trust'], '--resume, --trust'],
+    [['--resume', SESSION, '--trust'], '--resume'],
   ] as const)
     expect(() => parseArgs([...BASE, '--agent', 'codex', ...flags])).toThrow(
       `--agent codex starts a new Codex session: give it no ${shown}`,
@@ -181,13 +188,16 @@ test('spawn-agent --agent codex: codex in a new tab, named with /rename, briefed
   assert.equal(r.stdout.trim(), 'pane=wA:p9 name=Acme invoices agent=acme-invoices-2 kind=codex')
   assert.deepEqual(callList(box), [
     `tab create --workspace wA --cwd ${dir} --label Acme invoices --no-focus`,
-    'pane run wA:p9 codex --model gpt-6.1-sol',
+    `pane run wA:p9 codex ${NO_UPDATE} --model gpt-6.1-sol`,
     'pane get',
     'pane read wA:p9 --source visible',
     'agent list',
     'agent rename wA:p9 acme-invoices-2',
+    // No startup dialog on its screen, before the name and again before the brief (#1252).
+    'agent read wA:p9 --source visible --ansi',
     'agent prompt wA:p9 /rename Acme invoices',
     'pane read wA:p9 --source visible',
+    'agent read wA:p9 --source visible --ansi',
     'agent prompt wA:p9  -Check the invoices.',
     'pane get',
     'pane read wA:p9 --source visible',
@@ -220,14 +230,41 @@ test('a Codex that takes --no-daemon gets it, so the session runs with the pane�
     fakeCodex(yes.box, '      --no-daemon\n          Run without the shared background server'),
   )
   assert.equal(r.code, 0, r.stderr)
-  assert.equal(callList(yes.box)[1], 'pane run wA:p9 codex --no-daemon --model gpt-6.1-sol')
+  assert.equal(callList(yes.box)[1], `pane run wA:p9 codex --no-daemon ${NO_UPDATE} --model gpt-6.1-sol`)
   const old = await codexBox()
   await ask(old.box, old.dir, fakeCodex(old.box, '      --search'))
-  assert.equal(callList(old.box)[1], 'pane run wA:p9 codex --model gpt-6.1-sol')
+  assert.equal(callList(old.box)[1], `pane run wA:p9 codex ${NO_UPDATE} --model gpt-6.1-sol`)
   const own = await codexBox({ launch: { codex: ['codex', '--no-daemon'] } })
   await ask(own.box, own.dir, fakeCodex(own.box, '      --no-daemon'))
-  assert.equal(callList(own.box)[1], 'pane run wA:p9 codex --no-daemon --model gpt-6.1-sol')
+  assert.equal(callList(own.box)[1], `pane run wA:p9 codex --no-daemon ${NO_UPDATE} --model gpt-6.1-sol`)
 }, 60_000)
+
+for (const [asks, dialog] of [
+  [
+    'whether to update, which a managed config can bring back',
+    readFileSync(new URL('../support/screens/codex-update.txt', import.meta.url), 'utf8'),
+  ],
+  ['about the folder', '› 1. Trust and continue\n  2. Quit\n\n  enter continue · esc quit'],
+] as const) {
+  test(`Codex that asks ${asks}: the start stops, says which question it is and types nothing (#1342)`, async () => {
+    const { box, dir } = await codexBox(
+      {},
+      {
+        ...STATE,
+        'pane get': CODEX({ agent_status: 'blocked' }),
+        'pane read': { text: dialog },
+      },
+    )
+    const args = ['--name', 'Helper', '--cwd', dir, '--workspace', 'wA', '--agent', 'codex', '--brief', 'go']
+    const r = await runSpawn(box, args)
+    expect(r.code).toBe(1)
+    const update = asks.startsWith('whether')
+    expect(r.stderr).toContain(
+      `Codex in wA:p9 waits for a dialog (${update ? 'its update question: Esc skips it' : 'folder trust?'})`,
+    )
+    expect(box.calls().filter(c => ['prompt', 'send-keys', 'send-text'].includes(c[1] ?? ''))).toEqual([])
+  })
+}
 
 test('--effort, --approval and --sandbox become -c, -a and -s after the model; launch.codex is typed first', async () => {
   const { box, dir } = await codexBox({ launch: { codex: ['codex', '--search'] } })
@@ -252,7 +289,7 @@ test('--effort, --approval and --sandbox become -c, -a and -s after the model; l
   assert.equal(r.code, 0, r.stderr)
   assert.equal(
     callList(box)[1],
-    'pane run wA:p9 codex --search --model gpt-6.1-sol -c model_reasoning_effort=high -a on-request -s workspace-write',
+    `pane run wA:p9 codex --search ${NO_UPDATE} --model gpt-6.1-sol -c model_reasoning_effort=high -a on-request -s workspace-write`,
   )
 }, 30_000)
 
@@ -261,10 +298,31 @@ test('with no options Codex is started as it is: the user’s config.toml decide
   const r = await runSpawn(box, ['--name', 'Helper', '--cwd', dir, '--workspace', 'wA', '--agent', 'codex'])
   assert.equal(r.code, 0, r.stderr)
   assert.equal(callList(box)[0], `tab create --workspace wA --cwd ${dir} --label Helper --no-focus`)
-  assert.equal(callList(box)[1], 'pane run wA:p9 codex')
+  assert.equal(callList(box)[1], `pane run wA:p9 codex ${NO_UPDATE}`)
   // No brief and no model: nothing waits for a session id, and no card is made.
   expect(callList(box).filter(c => c === 'pane get')).toHaveLength(1)
 }, 30_000)
+
+test('the node’s env file goes to a Codex without its CODEX_HOME, which only codexHome in config.json sets (#1593)', async () => {
+  const home = '/Users/me/.config/herdr/codex 100%'
+  for (const [cfg, own] of [
+    [{}, ''],
+    [{ codexHome: home }, ` --env CODEX_HOME=${home}`],
+  ] as const) {
+    const { box, dir } = await codexBox(cfg)
+    const env = join(stateFolder(box), 'node', 'env')
+    mkdirSync(env, { recursive: true })
+    writeFileSync(join(env, 'default.env'), 'CODEX_HOME=/elsewhere\nMCP_DOCS_AUTHORIZATION=c4n4ry\n')
+    const r = await runSpawn(box, ['--name', 'Helper', '--cwd', dir, '--workspace', 'wA', '--agent', 'codex'])
+    assert.equal(r.code, 0, r.stderr)
+    assert.equal(
+      callList(box)[0],
+      `tab create --workspace wA --cwd ${dir} --label Helper --env MCP_DOCS_AUTHORIZATION=c4n4ry${own} --no-focus`,
+    )
+    assert.match(r.stderr, /CODEX_HOME in default\.env is left out for a Codex/)
+    assert.equal(/c4n4ry|elsewhere/.test(r.stderr), false)
+  }
+}, 60_000)
 
 test('codexHome in config.json is CODEX_HOME of the new tab; without it the tab has no env', async () => {
   const home = '/Users/me/.config/herdr/codex 100%'
@@ -287,18 +345,186 @@ test('codexHome in config.json is CODEX_HOME of the new tab; without it the tab 
   }
 }, 60_000)
 
-test('an effort needs a model whose levels Codex lists; refused before herdr is asked', async () => {
+test('a named model with an unsupported effort is refused before herdr is asked', async () => {
   const { box, dir } = await codexBox()
   const ask = (...extra: string[]) =>
     runSpawn(box, ['--name', 'Helper', '--cwd', dir, '--workspace', 'wA', '--agent', 'codex', ...extra])
-  const none = await ask('--effort', 'high')
-  assert.match(none.stderr, /--effort needs --model/)
   const unknown = await ask('--model', 'gpt-9', '--effort', 'high')
   assert.match(unknown.stderr, /no model gpt-9/)
   const bad = await ask('--model', 'gpt-6.1-sol', '--effort', 'extreme')
   assert.match(bad.stderr, /--effort extreme: gpt-6.1-sol takes low, medium, high/)
   assert.deepEqual(box.calls(), [])
 }, 30_000)
+
+test('Codex options the placer would drop stay here even with nodes enabled (#1309)', async () => {
+  const cfg = normalizeConfig({ nodes: {} })
+  const calls: string[] = []
+  const deps = {
+    profiles: [],
+    env: { HERDR_WORKSPACE_ID: 'wA' },
+    home: '/home',
+    fetch: (async (url: string) => {
+      calls.push(url)
+      return Response.json({}, { status: 503 })
+    }) as typeof fetch,
+  }
+  const options = (...args: string[]) => parseArgs([...BASE, '--agent', 'codex', ...args]) as SpawnOptions
+  for (const flags of [['--approval', 'never'], ['--sandbox', 'read-only'], ['--effort', 'high'], ['--trust']])
+    expect(await askBoard(options(...flags), cfg, deps)).toBeNull()
+  expect(calls).toEqual([])
+  await expect(askBoard(options('--device', 'server-2', '--approval', 'never'), cfg, deps)).rejects.toThrow(
+    'require a local start',
+  )
+  expect(await askBoard(options('--model', 'gpt-6.1-sol'), cfg, deps)).toBeNull()
+  expect(calls).toHaveLength(1)
+})
+
+test('Codex gets all four options after --no-daemon on Linux and Windows (#1309)', async () => {
+  for (const [platform, program] of [
+    ['linux', 'codex'],
+    ['win32', 'C:\\Tools\\codex.cmd'],
+  ] as const) {
+    const { box, dir } = await codexBox()
+    const args = [
+      '--name',
+      'Helper',
+      '--cwd',
+      dir,
+      '--workspace',
+      'wA',
+      '--agent',
+      'codex',
+      '--model',
+      'gpt-6.1-sol',
+      '--effort',
+      'high',
+      '--approval',
+      'never',
+      '--sandbox',
+      'danger-full-access',
+    ]
+    const script = `
+      import { spawnAgent } from './src/services/launch/spawn-agent.ts'
+      import { parseArgs } from './src/core/launch/spawn-args.ts'
+      await spawnAgent(parseArgs(${JSON.stringify(args)}), {
+        platform: '${platform}', codex: [${JSON.stringify(program)}, '--no-daemon']
+      })
+    `
+    const proc = Bun.spawn([process.execPath, '-e', script], {
+      cwd: root,
+      env: { ...box.env, BOARD_TEST_PACE: '0.02' },
+      stderr: 'pipe',
+    })
+    const err = await new Response(proc.stderr).text()
+    assert.equal(await proc.exited, 0, err)
+    expect(box.calls()[1]).toEqual([
+      'pane',
+      'run',
+      'wA:p9',
+      `${program} --no-daemon ${NO_UPDATE} --model gpt-6.1-sol -c model_reasoning_effort=high -a never -s danger-full-access`,
+    ])
+  }
+}, 30_000)
+
+test('Codex accepts effort on the default model and trusts only the named folder (#1309)', async () => {
+  const { box, dir } = await codexBox({ launch: { codex: ['codex', '--no-daemon'] } })
+  const home = join(box.dir, 'Codex дом 100%')
+  mkdirSync(home)
+  const file = join(home, 'config.toml')
+  const before = `# my settings\r\n[projects.${JSON.stringify(realpathSync(dir))}]\r\ntrust_level = "untrusted" # here\r\nother = 1\r\n[projects.other]\r\ntrust_level = "untrusted"\r\n`
+  writeFileSync(file, before)
+  const args = [
+    '--name',
+    'Helper',
+    '--cwd',
+    dir,
+    '--workspace',
+    'wA',
+    '--agent',
+    'codex',
+    '--effort',
+    'high',
+    '--approval',
+    'never',
+    '--sandbox',
+    'danger-full-access',
+    '--trust',
+  ]
+  const r = await runSpawn(box, args, { CODEX_HOME: home })
+  assert.equal(r.code, 0, r.stderr)
+  expect(box.calls()[0]).toContain(`CODEX_HOME=${home}`)
+  expect(callList(box)[1]).toBe(
+    `pane run wA:p9 codex --no-daemon ${NO_UPDATE} -c model_reasoning_effort=high -a never -s danger-full-access`,
+  )
+  expect(readFileSync(file, 'utf8')).toBe(before.replace('"untrusted"', '"trusted"'))
+  expect(readFileSync(`${file}.bak-agent-board`, 'utf8')).toBe(before)
+}, 30_000)
+
+test('Codex --trust in a worktree records the main checkout in the dedicated home (#1309)', async () => {
+  const { box, dir } = await codexBox()
+  const repo = pluginRepo(join(box.dir, 'Проект 100%'))
+  const wt = join(box.dir, 'linked tree')
+  execFileSync('git', ['-C', repo.dir, 'worktree', 'add', '--detach', wt], { stdio: 'pipe' })
+  boardConfig(box, { codexHome: dir })
+  const result = await runSpawn(
+    box,
+    ['--name', 'Helper', '--cwd', wt, '--workspace', 'wA', '--agent', 'codex', '--trust'],
+    { PATH: `${box.env.PATH}${delimiter}${gitDir()}` },
+  )
+  assert.equal(result.code, 0, result.stderr)
+  const project = realpathSync(repo.dir)
+  const key = process.platform === 'win32' ? project.replace(/[A-Z]/g, c => c.toLowerCase()) : project
+  expect(Bun.TOML.parse(readFileSync(join(dir, 'config.toml'), 'utf8'))).toEqual({
+    projects: { [key]: { trust_level: 'trusted' } },
+  })
+  expect(existsSync(join(box.env.HOME as string, '.codex/config.toml'))).toBe(false)
+}, 30_000)
+
+test('Codex --trust refuses an existing pane and leaves trust alone if a new tab fails (#1309)', async () => {
+  const { box, dir } = await codexBox({}, { 'tab create': { error: 'cannot open a tab' } })
+  const file = join(box.env.HOME as string, '.codex/config.toml')
+  const before = 'model = "mine"\n'
+  writeFileSync(file, before)
+  const args = ['--name', 'Helper', '--cwd', dir, '--agent', 'codex', '--trust']
+  const pane = await runSpawn(box, [...args, '--pane', 'wA:p9'])
+  expect(pane.code).toBe(1)
+  expect(pane.stderr).toContain('--trust with --agent codex needs a new tab')
+  expect(box.calls()).toEqual([])
+  const failed = await runSpawn(box, [...args, '--workspace', 'wA'])
+  expect(failed.code).toBe(1)
+  expect(box.calls()[0]?.slice(0, 2)).toEqual(['tab', 'create'])
+  expect(readFileSync(file, 'utf8')).toBe(before)
+  expect(existsSync(`${file}.bak-agent-board`)).toBe(false)
+})
+
+test('Codex --trust uses ~/.codex without requiring herdr --env by default (#1309)', async () => {
+  const { box, dir } = await codexBox()
+  const r = await runSpawn(box, ['--name', 'Helper', '--cwd', dir, '--workspace', 'wA', '--agent', 'codex', '--trust'])
+  assert.equal(r.code, 0, r.stderr)
+  expect(callList(box)[0]).toBe(`tab create --workspace wA --cwd ${dir} --label Helper --no-focus`)
+  expect(readFileSync(join(box.env.HOME as string, '.codex/config.toml'), 'utf8')).toContain('trust_level = "trusted"')
+})
+
+test('a malformed Codex config closes the new idle tab before running Codex (#1309)', async () => {
+  const pane = { pane_id: 'wA:p9', tab_id: 'wA:t9', workspace_id: 'wA', terminal_id: 'term-9', agent: null }
+  const { box, dir } = await codexBox(
+    {},
+    {
+      ...STATE,
+      'pane get': { result: { pane } },
+      'pane process-info': { result: { process_info: { shell_pid: 4000, foreground_processes: [{ pid: 4000 }] } } },
+      'pane list': { result: { panes: [pane] } },
+      'tab close': { result: null },
+    },
+  )
+  const file = join(box.env.HOME as string, '.codex/config.toml')
+  writeFileSync(file, '[broken')
+  const r = await runSpawn(box, ['--name', 'Helper', '--cwd', dir, '--workspace', 'wA', '--agent', 'codex', '--trust'])
+  expect(r.code).toBe(1)
+  expect(callList(box)).toContain('tab close wA:t9')
+  expect(box.calls().some(args => args[1] === 'run')).toBe(false)
+  expect(readFileSync(file, 'utf8')).toBe('[broken')
+})
 
 test('Codex waiting for a dialog, or never coming up: said as Codex’s; another agent in the tab is not taken for it', async () => {
   const blocked = await codexBox(
@@ -357,8 +583,6 @@ test('a Codex start from the board’s window opens its tab with CODEX_HOME when
   expect(await envOf({ configDir: '/c/Рабочий профиль', agent: 'claude' })).toEqual({
     CLAUDE_CONFIG_DIR: '/c/Рабочий профиль',
   })
-  // A fork is looked up where it was made: it keeps the env it had.
-  expect(await envOf({ configDir: null, agent: 'codex', codexFork: true })).toBeUndefined()
   withConfig({})
   expect(await envOf({ configDir: null, agent: 'codex' })).toBeUndefined()
 })
@@ -412,6 +636,64 @@ test('the hooks-review screen is a dialog: a clear error, nothing typed', async 
   expect(r.stderr).toContain('(t, then esc)')
   expect(r.stderr).toContain('herdr agent prompt wA:p9 "/rename Acme invoices"')
   expect(promptsOf(box)).toHaveLength(0)
+}, 30_000)
+
+test("before Codex starts, its home gets the missing trust of the board's hooks; the dedicated home when there is one (#1565)", async () => {
+  for (const dedicated of [false, true]) {
+    const { box, dir } = await codexBox()
+    const own = codexHome(join(box.env.HOME as string, '.codex'), { foreign: ['Stop'] })
+    const other = codexHome(join(box.dir, 'Codex дом 100%'))
+    if (dedicated) boardConfig(box, { codexHome: other })
+    const r = await runSpawn(box, argsFor(dir))
+    assert.equal(r.code, 0, r.stderr)
+    expect(Object.keys(trustIn(dedicated ? other : own))).toHaveLength(3)
+    expect(existsSync(join(dedicated ? own : other, 'config.toml'))).toBe(false)
+    expect(box.calls().some(a => a[1] === 'send-keys')).toBe(false)
+  }
+}, 30_000)
+
+test('a CODEX_HOME the caller has from its profile’s env file is not the new Codex’s, for the tab and the trust alike; another one still counts (#1593)', async () => {
+  for (const [what, profile, given, trust] of [
+    ['the file’s', 'default', 'theirs', false],
+    ['the file’s, --trust', 'default', 'theirs', true],
+    ['of another profile’s file, --trust', 'work', 'theirs/', true],
+    ['its own, --trust', 'default', 'own home', true],
+  ] as const) {
+    const { box, dir } = await codexBox()
+    const usual = codexHome(join(box.env.HOME as string, '.codex'))
+    const inherited = codexHome(join(box.dir, given))
+    const env = join(stateFolder(box), 'node', 'env')
+    mkdirSync(env, { recursive: true })
+    writeFileSync(join(env, `${profile}.env`), `CODEX_HOME='${join(box.dir, 'theirs')}'\n`)
+    const r = await runSpawn(box, [...argsFor(dir), ...(trust ? ['--trust'] : [])], {
+      CODEX_HOME: given.endsWith('/') ? `${inherited}/` : inherited,
+    })
+    assert.equal(r.code, 0, `${what}: ${r.stderr}`)
+    const counts = given === 'own home'
+    const tab = box.calls().find(a => a[0] === 'tab' && a[1] === 'create') ?? []
+    expect(
+      tab.filter((_, i) => tab[i - 1] === '--env'),
+      what,
+    ).toEqual(counts ? [`CODEX_HOME=${inherited}`] : [])
+    const [runsIn, other] = counts ? [inherited, usual] : [usual, inherited]
+    expect(Object.keys(trustIn(runsIn)), what).toHaveLength(3)
+    expect(existsSync(join(other, 'config.toml')), what).toBe(false)
+  }
+}, 60_000)
+
+test('at "Hooks need review" spawn-agent presses nothing and names the keys of that screen, for the board\'s hooks alone too (#1565)', async () => {
+  for (const foreign of [[], ['Stop']]) {
+    const question = { text: hooksQuestion(3 + foreign.length) }
+    const { box, dir } = await codexBox({}, { ...STATE, 'pane read': question })
+    codexHome(join(box.env.HOME as string, '.codex'), { foreign, config: LOCKED_CONFIG })
+    const r = await runSpawn(box, argsFor(dir))
+    assert.equal(r.code, 1)
+    expect(r.stderr).toContain("the trust of the board's hooks could not be written")
+    expect(r.stderr).toContain('waits for its hooks to be trusted')
+    expect(r.stderr).toContain('(Trust all and continue, or Review hooks to see them)')
+    expect(box.calls().filter(a => a[1] === 'send-keys')).toEqual([])
+    expect(promptsOf(box)).toEqual([])
+  }
 }, 30_000)
 
 test('a /rename that was dropped is typed again; a name that never shows is an error that names the way out', async () => {

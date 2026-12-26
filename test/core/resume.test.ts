@@ -2,11 +2,13 @@ import { expect, test } from 'bun:test'
 import { claudeProgram } from '../../src/core/launch/spawn-args.ts'
 import type { Profile } from '../../src/core/profiles.ts'
 import {
+  giveBackArgs,
   herdrWakeResumes,
   parseResume,
   projectFolderName,
   type ResumeFacts,
   reportArgs,
+  reportSeq,
   resumeCommand,
   resumeDir,
   resumePlan,
@@ -148,6 +150,27 @@ test('the report: herdr’s own Claude source, a newer seq, the session, then th
   ])
 })
 
+test("#1511 a report's seq: the unit herdr's own hook counts in there, greater than what a pane holds in either unit", () => {
+  const at = 1_760_000_000_123
+  expect(reportSeq(at, 'win32')).toBe(at)
+  for (const platform of ['linux', 'darwin']) {
+    expect(String(reportSeq(at, platform))).toBe('1760000000123000000')
+    // The hook's own (time.time_ns()) a moment before, and one the board made in milliseconds.
+    for (const last of [1_760_000_000_122_999_999n, 1_760_000_000_122n])
+      expect(BigInt(reportSeq(at, platform))).toBeGreaterThan(last)
+    // A session that started since keeps the pane.
+    expect(BigInt(reportSeq(at, platform))).toBeLessThan(1_760_000_000_124_000_000n)
+  }
+})
+
+test("#1496 a pane given back: a start by resume, in the unit herdr's own hook counts its seq in there", () => {
+  const at = 1_760_000_000_123
+  const more = ['--agent-session-id', SID, '--session-start-source', 'resume']
+  expect(giveBackArgs('w1:p2', SID, at, 'linux').slice(7)).toEqual(['--seq', '1760000000123000000', ...more])
+  expect(giveBackArgs('w1:p2', SID, at, 'darwin').slice(7)).toEqual(['--seq', '1760000000123000000', ...more])
+  expect(giveBackArgs('w1:p2', SID, at, 'win32').slice(7)).toEqual(['--seq', '1760000000123', ...more])
+})
+
 const wakeHook = (path: string) => ({
   hooks: { SessionStart: [{ hooks: [{ type: 'command', command: `node "${path}" session-start` }] }] },
 })
@@ -267,6 +290,20 @@ test('board resume on Linux and macOS', () => {
     env: { HOME: '/home/me', CLAUDE_CONFIG_DIR: '/home/me/.claude-work' },
     dir: '/home/me/.claude-work',
   })
+})
+
+test('the project folder’s name: a root keeps its separator, any other folder loses a trailing one', () => {
+  for (const [cwd, name] of [
+    ['/', '-'],
+    ['C:\\', 'C--'],
+    ['c:/', 'c--'],
+    ['/srv/a b/', '-srv-a-b'],
+    ['/srv/a:/', '-srv-a-'],
+    ['C:\\Work\\', 'C--Work'],
+    ['C:\\Work', 'C--Work'],
+    ['', ''],
+  ] as const)
+    expect(projectFolderName(cwd), cwd).toBe(name)
 })
 
 test('board resume’s folder: the pane’s when the transcript is there, else the one the transcript recorded, else as today', () => {

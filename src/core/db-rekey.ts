@@ -29,6 +29,7 @@ export type ColumnRekeyKind =
   | 'json-state'
   | 'json-verify'
   | 'json-entry-set'
+  | 'json-by-key'
 
 export interface TableSchemaSpec {
   /** Lazy tables created outside db-schema.ts MIGRATIONS (e.g. Workdesk integration tables). */
@@ -131,9 +132,11 @@ export const DB_SCHEMA_COLUMNS: Readonly<Record<string, TableSchemaSpec>> = {
     columns: {
       thread: 'none',
       rev: 'none',
-      // Exact native Codex SID, not a master-relative board key.
+      // Exact native SID, not a master-relative board key.
       sid: 'none',
       device: 'none',
+      agent: 'none',
+      input_claimed: 'none',
       checkpoint: 'none',
       reserved_at: 'none',
       depth: 'none',
@@ -179,6 +182,7 @@ export const DB_SCHEMA_COLUMNS: Readonly<Record<string, TableSchemaSpec>> = {
       name: 'none',
       at: 'none',
       since: 'none',
+      terminal: 'none',
     },
   },
   thread_cursor: {
@@ -187,6 +191,8 @@ export const DB_SCHEMA_COLUMNS: Readonly<Record<string, TableSchemaSpec>> = {
       seq: 'none',
       at: 'none',
       asked: 'none',
+      given: 'none',
+      was: 'json-by-key',
     },
   },
   workdesk_dialog_bindings: {
@@ -403,6 +409,12 @@ export function mapColumnValue(
 
   if (!isObj(val)) return { value: raw, changed: false }
 
+  if (kind === 'json-by-key') {
+    const mapped = Object.fromEntries(Object.entries(val).map(([key, v]) => [map(key), v]))
+    const changed = Object.keys(val).some(key => map(key) !== key)
+    return changed ? { value: JSON.stringify(mapped), changed: true } : { value: raw, changed: false }
+  }
+
   if (kind === 'json-proposed' || kind === 'json-state') {
     const r = mapParty(val.by, map)
     return r.changed
@@ -418,19 +430,26 @@ export function mapColumnValue(
   }
 
   if (kind === 'json-verify') {
-    if (!isObj(val.run) || typeof val.run.key !== 'string' || !val.run.key) return { value: raw, changed: false }
-    const next = map(val.run.key)
-    if (next === val.run.key) return { value: raw, changed: false }
-    return { value: JSON.stringify({ ...val, run: { ...val.run, key: next } }), changed: true }
+    const run = isObj(val.run) && typeof val.run.key === 'string' && val.run.key ? val.run : null
+    const next = run ? map(run.key as string) : ''
+    const asked = mapParty(val.asked, map)
+    const moved = !!run && next !== run.key
+    if (!moved && !asked.changed) return { value: raw, changed: false }
+    const mapped = {
+      ...val,
+      ...(moved && { run: { ...run, key: next } }),
+      ...(asked.changed && { asked: asked.value }),
+    }
+    return { value: JSON.stringify(mapped), changed: true }
   }
 
   if (kind === 'json-entry-set') {
     let changed = false
     const copy: Record<string, unknown> = { ...val }
-    if ('assignee' in val && val.assignee !== null) {
-      const r = mapParty(val.assignee, map)
+    for (const field of ['assignee', 'back']) {
+      const r = mapParty(val[field], map)
       if (r.changed) {
-        copy.assignee = r.value
+        copy[field] = r.value
         changed = true
       }
     }

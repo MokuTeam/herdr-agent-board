@@ -8,6 +8,19 @@
 // 0600, a list of { id, name, tokenHash, pairedAt, seenAt, via }. A list from its first version,
 // with one entry in stage 1, so a second master is no migration (21.3).
 //
+// masters.json is written only when a master is added or forgotten or its board URL changes (#1232).
+// When a master was last seen goes to `masters-seen.json` beside it, a file whose loss costs nothing;
+// the `seenAt` in masters.json is the one an older board wrote. Each write puts the new list in
+// `masters.json.good` first, and a list the file holds that the copy does not (the install step's, a
+// hand's) is copied at its first read. What a crash left of the board's own write (zeros, half of the
+// copy's text, lostWrite) is set aside as `masters.json.damaged-<time>` and the copy is put back in its
+// place, with one log line. Anything else that does not read as masters is a hand edit with a slip in it
+// (#1416), and the copy may still name the master it took out: nothing is put back, every master is
+// refused and its streams end until the file is fixed (but a comma left before a bracket, the usual
+// slip, is read as it is meant). There, and with no copy that reads, it throws (mastersDamaged):
+// `board node` and `board doctor` say so on the node, and the door's hello tells the master, which
+// shows it on the device.
+//
 // A master's token is 32 random bytes, base64url, handed out once by add(); only its SHA-256 is
 // kept, as a phone's is (services/remote.ts), and hashes are compared in constant time. The file is
 // changed under its lock (json-store.ts), so `board node token` and `board node forget` from a
@@ -15,13 +28,13 @@
 // from a shell ends its open streams too: while a stream watches, the file is read again every
 // second (paced in tests), and only then.
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
-import { join } from 'node:path'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { basename, join } from 'node:path'
 import { UPLINK_SEEN_MAX, type UplinkResult, uplinkResultOf } from '../core/node-uplink.ts'
 import { DEVICE_ID, validMasterUrl } from '../core/nodes.ts'
 import { hasUnprintable } from '../core/team.ts'
 import { isValidCertPem } from './door-cert.ts'
-import { isRecord, readJson, replaceFile, updateJson } from './json-store.ts'
+import { isRecord, readJson, replaceFile, updateJson, withLock } from './json-store.ts'
 import { pace } from './pacing.ts'
 import { nodeDir, stateDir } from './paths.ts'
 
@@ -34,7 +47,10 @@ export interface MasterRecord {
   name: string
   tokenHash: string
   pairedAt: number
-  /** When its token was last used, written at most once a minute; null before. */
+  /**
+   * When its token was last used, from masters-seen.json (written at most once a minute) or what an
+   * older board wrote here; null before.
+   */
   seenAt: number | null
   via: MasterVia
   /** The master's public board URL (#744), pushed over the link; absent when none. */
@@ -67,6 +83,95 @@ const isMaster = (m: unknown): m is MasterRecord =>
   VIAS.has(m.via) &&
   (m.boardUrl === undefined || typeof m.boardUrl === 'string')
 const isMasters = (v: unknown): v is MasterRecord[] => Array.isArray(v) && v.every(isMaster)
+/** masters-seen.json: when each master was last seen, by its id. */
+const isTimes = (v: unknown): v is Record<string, number> =>
+  isRecord(v) && Object.values(v).every(n => typeof n === 'number' && Number.isFinite(n))
+
+/** The start of the name a masters.json that did not read is set aside under, its time after it (#1232). */
+export const MASTERS_DAMAGED = 'masters.json.damaged-'
+const DAMAGED = 'EMASTERS'
+/** Whether `err` is a masters.json that does not read as masters and is not put back from its good copy (#1232). */
+export const mastersDamaged = (err: unknown): boolean => (err as { code?: unknown } | null)?.code === DAMAGED
+
+/**
+ * A list of masters, or null when `text` is not one; a BOM a Windows editor put first is no damage, nor
+ * is the comma a hand leaves before a bracket when it takes the last master out (#1416).
+ */
+function parsedMasters(text: string): MasterRecord[] | null {
+  const plain = text.replace(/^\uFEFF/, '')
+  for (const json of [plain, plain.replace(/,(\s*[\]}])/g, '$1')])
+    try {
+      const value: unknown = JSON.parse(json)
+      return isMasters(value) ? value : null
+    } catch {}
+  return null
+}
+
+/** The board writes masters.json right after its good copy: one written later than this was written by another. */
+const OWN_WRITE_MS = 10_000
+
+/**
+ * The text of `file`'s good copy when `file`, which does not read as masters, is what a crash left of the
+ * board's own write of that text: zeros where its data was lost, or its start alone. Null for anything
+ * else, a hand edit above all (#1416): the copy may name a master that edit took out. A start that ends
+ * between two masters is a hand's too: the rest of the list was cut out, not lost.
+ */
+function lostWrite(file: string): string | null {
+  try {
+    const good = readFileSync(`${file}.good`)
+    const text = good.toString('utf8')
+    if (!parsedMasters(text) || statSync(file).mtimeMs - statSync(`${file}.good`).mtimeMs > OWN_WRITE_MS) return null
+    const left = readFileSync(file)
+    if (left.includes(0)) return left.every((byte, i) => byte === 0 || byte === good[i]) ? text : null
+    const start = good.subarray(0, left.length).equals(left) && !/\}[\s,]*$/.test(left.toString('utf8'))
+    return start ? text : null
+  } catch {
+    return null
+  }
+}
+
+/** A file's text; null when there is none. Throws when it is there but cannot be read (EMFILE, EACCES). */
+function textOf(path: string): string | null {
+  try {
+    return readFileSync(path, 'utf8')
+  } catch (err) {
+    if ((err as { code?: unknown }).code === 'ENOENT') return null
+    throw err
+  }
+}
+
+/** The node's masters.json as `board doctor` tells it (#1232). */
+export interface MastersFileState {
+  file: string
+  /** false: it is there and does not read as a list of masters. */
+  reads: boolean
+  /** It does not read, and the board puts masters.json.good back in its place (lostWrite). */
+  heals: boolean
+  /** The damaged files set aside (MASTERS_DAMAGED), oldest first. */
+  damaged: string[]
+}
+
+/** masters.json in `dir` as it is now, read only; null when there is no masters.json and nothing set aside. */
+export function mastersFileState(dir = nodeDir()): MastersFileState | null {
+  let names: string[]
+  try {
+    names = readdirSync(dir)
+  } catch {
+    return null
+  }
+  const file = join(dir, 'masters.json')
+  const damaged = names
+    .filter(n => n.startsWith(MASTERS_DAMAGED))
+    .sort()
+    .map(n => join(dir, n))
+  const there = names.includes('masters.json')
+  if (!there && !damaged.length) return null
+  let reads = !there
+  try {
+    reads ||= parsedMasters(readFileSync(file, 'utf8')) !== null
+  } catch {}
+  return { file, reads, heals: !reads && lostWrite(file) !== null, damaged }
+}
 
 /** A name as given, or null when it will not do. */
 export function masterName(raw: unknown): string | null {
@@ -85,7 +190,10 @@ function sameHash(a: string, b: string): boolean {
 }
 
 export interface NodeStore {
-  /** The masters, as the file has them now; throws when it is there but cannot be read or does not parse. */
+  /**
+   * The masters, as the file has them now, each with when it was last seen; throws when it is there
+   * but cannot be read, or does not read as masters and is not put back from its good copy (mastersDamaged).
+   */
   list(): MasterRecord[]
   /** Adds a master; its token is in the answer and nowhere else. */
   add(name: string, via: MasterVia): { master: MasterRecord; token: string }
@@ -108,35 +216,87 @@ export interface NodeStoreOptions {
   now?: () => number
   /** How often a watched file is read again (1 s, paced in tests). */
   pollMs?: number
+  /** Where the line about a masters.json put back from its good copy goes (the board's log; stderr). */
+  log?: (line: string) => void
 }
 
-export function createNodeStore({ dir = nodeDir(), now = Date.now, pollMs = 1000 }: NodeStoreOptions = {}): NodeStore {
+export function createNodeStore({
+  dir = nodeDir(),
+  now = Date.now,
+  pollMs = 1000,
+  log = line => console.error(line),
+}: NodeStoreOptions = {}): NodeStore {
   const file = join(dir, 'masters.json')
+  const goodFile = `${file}.good`
+  const seenFile = join(dir, 'masters-seen.json')
   const seen = new Map<string, number>()
+  /** The text the last good copy was last found to hold: a read of the same text checks nothing. */
+  let kept: string | null = null
   const watchers = new Map<string, Set<() => void>>()
   let timer: ReturnType<typeof setInterval> | undefined
 
   /**
    * The masters; none while there is no file. A file that cannot be read for a moment (EMFILE,
-   * EACCES) or does not parse is no revocation: it throws, so the door answers 500 and not 401, no
-   * stream ends, and nothing writes over it.
+   * EACCES) is no revocation: it throws, so the door answers 500 and not 401, no stream ends, and
+   * nothing writes over it. One a crash cut short is put back from its good copy (restore); any
+   * other that does not read as masters throws the same way.
    */
   function read(): MasterRecord[] {
-    let text: string
-    try {
-      text = readFileSync(file, 'utf8')
-    } catch (err) {
-      if ((err as { code?: unknown }).code === 'ENOENT') return []
-      throw err
+    const text = textOf(file)
+    if (text === null) return []
+    const masters = parsedMasters(text)
+    if (masters) {
+      keepGood(text)
+      return masters
     }
-    let value: unknown
+    // With nothing to put back, nothing takes the lock (the hello asks unauthenticated).
+    if (lostWrite(file) === null) throw damaged()
+    return withLock(file, restore)
+  }
+  function damaged(): Error {
+    return Object.assign(
+      new Error(`masters.json is not a list of masters: every master is refused until you fix or remove it (${file})`),
+      { code: DAMAGED },
+    )
+  }
+  /**
+   * Under masters.json's lock: the list as the file has it now or, when it does not read as masters,
+   * its good copy put back in its place, the damaged file set aside and one line logged. Throws
+   * (mastersDamaged) when it is not a write a crash cut short: nothing is written over the file.
+   */
+  function restore(): MasterRecord[] {
+    const text = textOf(file)
+    if (text === null) return []
+    const masters = parsedMasters(text)
+    if (masters) return masters
+    const good = lostWrite(file)
+    const copy = good === null ? null : parsedMasters(good)
+    if (good === null || !copy) throw damaged()
+    // Copied aside, then replaced by a rename: masters.json is never missing, which would read as no
+    // master at all (unclaimed), whatever fails on the way.
+    const aside = join(dir, `${MASTERS_DAMAGED}${new Date(now()).toISOString().replace(/[:.]/g, '-')}`)
+    copyFileSync(file, aside)
+    replaceFile(file, good, undefined, 0o600)
+    kept = good
+    log(
+      `node: masters.json did not read as masters; put back from masters.json.good, the damaged file kept as ${basename(aside)}`,
+    )
+    return copy
+  }
+  /**
+   * The list masters.json holds copied to its good copy, when the copy holds another (the install
+   * step's list, a hand's edit). Best effort: what fails is tried again at the next read.
+   */
+  function keepGood(text: string): void {
+    // A copy lost since (deleted, or a disk that dropped it) is written again: one stat a read.
+    if (text === kept && existsSync(goodFile)) return
     try {
-      value = JSON.parse(text)
-    } catch {
-      value = null
-    }
-    if (!isMasters(value)) throw new Error('masters.json is not a list of masters: fix or remove it')
-    return value
+      if (textOf(goodFile) !== text)
+        withLock(file, () => {
+          if (textOf(file) === text) replaceFile(goodFile, text, undefined, 0o600)
+        })
+      kept = text
+    } catch {}
   }
   /** Changes the list under its lock; `change` returning undefined writes nothing. */
   function save(change: (masters: MasterRecord[]) => MasterRecord[] | undefined): void {
@@ -144,20 +304,31 @@ export function createNodeStore({ dir = nodeDir(), now = Date.now, pollMs = 1000
     updateJson(
       file,
       masters => {
-        // updateJson reads a file that does not parse as none: never written over.
-        if (masters === null && existsSync(file)) read()
-        return change(masters ?? [])
+        // updateJson reads a file that does not parse as none: put back from its copy, or never written over.
+        const next = change(masters ?? (existsSync(file) ? restore() : []))
+        // The good copy first: a crash before the rename leaves masters.json as it was, one after it
+        // leaves both with the new list. A forgotten master is never put back from an older copy.
+        if (next !== undefined) {
+          const text = JSON.stringify(next)
+          replaceFile(goodFile, text, undefined, 0o600)
+          kept = text
+        }
+        return next
       },
       isMasters,
       { mode: 0o600 },
     )
   }
-  /** The watchers are told only from a list that was read: a failed read ends no stream. */
+  /**
+   * The watchers are told only from a list that was read: a failed read ends no stream (null). A hand
+   * edit with a slip in it (a good copy is there, read() did not put it back) ends every one: a master
+   * it took out does not watch on until the file is fixed (#1416).
+   */
   const readable = (): MasterRecord[] | null => {
     try {
       return read()
-    } catch {
-      return null
+    } catch (err) {
+      return mastersDamaged(err) && existsSync(goodFile) ? [] : null
     }
   }
 
@@ -176,7 +347,14 @@ export function createNodeStore({ dir = nodeDir(), now = Date.now, pollMs = 1000
   }
 
   return {
-    list: read,
+    list() {
+      const masters = read()
+      const times = readJson(seenFile, isTimes) ?? {}
+      return masters.map(m => {
+        const at = Math.max(m.seenAt ?? 0, Object.hasOwn(times, m.id) ? (times[m.id] ?? 0) : 0, seen.get(m.id) ?? 0)
+        return at > (m.seenAt ?? 0) ? { ...m, seenAt: at } : m
+      })
+    },
     add(name, via) {
       const token = randomBytes(32).toString('base64url')
       const master: MasterRecord = {
@@ -192,18 +370,26 @@ export function createNodeStore({ dir = nodeDir(), now = Date.now, pollMs = 1000
     },
     verify(token) {
       const hash = hashToken(token)
+      const masters = read()
       // Every entry compared, the first match kept: no early way out to time.
       let found: MasterRecord | null = null
-      for (const m of read()) if (sameHash(m.tokenHash, hash) && !found) found = m
+      for (const m of masters) if (sameHash(m.tokenHash, hash) && !found) found = m
       if (!found) return null
       const id = found.id
-      // When it was last seen goes to the file at most once a minute.
-      const last = seen.get(id) ?? found.seenAt ?? 0
-      if (now() - last > 60_000) {
-        seen.set(id, now())
+      // When it was last seen goes to masters-seen.json at most once a minute, never to masters.json
+      // (#1232): its loss costs nothing, so it is not waited on to the disk.
+      const at = now()
+      if (at - (seen.get(id) ?? 0) > 60_000) {
+        seen.set(id, at)
+        const ids = new Set(masters.map(m => m.id))
         // Bookkeeping: a disk that is full or read-only does not turn the master away.
         try {
-          save(masters => masters.map(m => (m.id === id ? { ...m, seenAt: now() } : m)))
+          updateJson(
+            seenFile,
+            times => Object.fromEntries(Object.entries({ ...times, [id]: at }).filter(([k]) => ids.has(k))),
+            isTimes,
+            { mode: 0o600, sync: false },
+          )
         } catch {}
       }
       return found
@@ -327,9 +513,34 @@ export interface DeviceStore {
    */
   revocation(id: string): Revocation | null
   setRevocation(id: string, value: Revocation): void
+  /** Since when the device is behind this board's commit (#1454, `behind.json`); null: it is not, or unreadable. */
+  behind(id: string): DeviceBehind | null
+  /** Keeps it, or forgets it (null). */
+  setBehind(id: string, value: DeviceBehind | null): void
+  /** An update of the device asked for while a call or a move held it (#1024, `asked.json`); null: none, or unreadable. */
+  asked(id: string): DeviceAsk | null
+  /** Keeps it, or forgets it (null). */
+  setAsked(id: string, value: DeviceAsk | null): void
   /** Deletes the device's token and its link key with the public half: nothing of it opens the node any more. */
   dropCredentials(id: string): void
 }
+
+/** A stretch a device is behind this board's commit, whether the owner was told of it, and when it was last looked at. */
+export interface DeviceBehind {
+  since: number
+  told: boolean
+  seen: number
+}
+
+const isBehind = (v: unknown): v is DeviceBehind =>
+  isRecord(v) && typeof v.since === 'number' && typeof v.told === 'boolean' && typeof v.seen === 'number'
+
+/** An update asked for, to go once what holds it is over: who asked, in the log's words. */
+export interface DeviceAsk {
+  by?: string
+}
+
+const isAsk = (v: unknown): v is DeviceAsk => isRecord(v) && (v.by === undefined || typeof v.by === 'string')
 
 /** A device's revocation as `revoke.json` keeps it. */
 export interface Revocation {
@@ -433,6 +644,20 @@ export function createDeviceStore({ dir = nodesDir() }: { dir?: string } = {}): 
       const at = folder(id)
       mkdirSync(at, { recursive: true })
       replaceFile(join(at, 'revoke.json'), JSON.stringify(value), undefined, 0o600)
+    },
+    behind: id => readJson(join(folder(id), 'behind.json'), isBehind),
+    setBehind(id, value) {
+      const at = folder(id)
+      if (!value) return rmSync(join(at, 'behind.json'), { force: true })
+      mkdirSync(at, { recursive: true })
+      replaceFile(join(at, 'behind.json'), JSON.stringify(value), undefined, 0o600)
+    },
+    asked: id => readJson(join(folder(id), 'asked.json'), isAsk),
+    setAsked(id, value) {
+      const at = folder(id)
+      if (!value) return rmSync(join(at, 'asked.json'), { force: true })
+      mkdirSync(at, { recursive: true })
+      replaceFile(join(at, 'asked.json'), JSON.stringify(value), undefined, 0o600)
     },
     dropCredentials(id) {
       const at = folder(id)

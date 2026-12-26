@@ -101,7 +101,7 @@ To update: `git -C /opt/herdr-agent-board pull && systemctl restart hab-hub`.
 
    The open board restarts by itself when its code changes; if it does not, close it and open it
    again (`herdr plugin action invoke agent-board.open`). `board restart` is not for this: it
-   restarts a Claude session. A board installed with `herdr plugin install` updates with
+   restarts an agent's session. A board installed with `herdr plugin install` updates with
    `herdr plugin update`; to try a branch, clone the repository, check the branch out, then
    `herdr plugin unlink agent-board` and `herdr plugin link <the clone>` before the commands above.
    On Windows use PowerShell with the same commands. The `board` command is the one the install
@@ -122,11 +122,12 @@ To update: `git -C /opt/herdr-agent-board pull && systemctl restart hab-hub`.
    then received once their board has signed for it.
 6. Ask your agent to draft one: tell it `board team draft Roman "is the build green?"`. The
    draft appears in Roman's thread, marked "draft from an agent". Nothing leaves your computer until
-   you press Send; Discard drops it. Roman sees "via Anna's agent".
+   you press Send; Discard drops it. Roman sees the agent's name with "Anna's board".
 
-   Note: until #224 an agent on the same machine can send on its own: it can create a draft and send
-   it, or call `/api/team/send` directly, and then the message carries no agent mark. The "via agent"
-   mark only says the draft came from `board team draft`; it does not say that a person approved it.
+   Note: unless **Confirm with a passkey** is on (#224: the switch under Passkeys in the Team panel,
+   off by default), an agent on the same machine can send on its own: it can create a draft and send
+   it, or call `/api/team/send` directly, and then the message carries no agent mark. The mark only
+   says the draft came from `board team draft`; it does not say that a person approved it.
 
 ## Direct messages to agents
 
@@ -165,9 +166,10 @@ a peer's older directory. A master can still hand a thread to an executor in an 
 
 ## What the MVP does not do
 
-Offers and replies, statuses, end-to-end encryption, quotas, and the line between what a human and
-an agent may do (#224: an agent on your computer can still call the board's local API to send as
-you). See [What the MVP does not do](../README.md#team) in the README.
+Offers and replies to them, and end-to-end encryption of text (files are sealed). The line between
+what a human and an agent may do holds only while **Confirm with a passkey** is on (#224): without it
+an agent on your computer can call the board's local API to send as you. See
+[What the MVP does not do](../README.md#team) in the README.
 
 ---
 
@@ -271,7 +273,7 @@ Debian или Ubuntu с nginx, от root.
 
    Открытая доска перезапускается сама, когда меняется её код; если нет, закройте её и откройте
    снова (`herdr plugin action invoke agent-board.open`). `board restart` для этого не подходит: он
-   перезапускает сессию Claude. Доска, поставленная через `herdr plugin install`, обновляется
+   перезапускает сессию агента. Доска, поставленная через `herdr plugin install`, обновляется
    `herdr plugin update`; чтобы попробовать ветку, склонируйте репозиторий, перейдите на ветку,
    затем `herdr plugin unlink agent-board` и `herdr plugin link <клон>` перед командами выше.
    В Windows те же команды в PowerShell. Команда `board` здесь та, что установка положила в
@@ -291,12 +293,13 @@ Debian или Ubuntu с nginx, от root.
    доставлено, получено (когда их доска подписала получение).
 6. Попросите агента сделать черновик: `board team draft Roman "сборка зелёная?"`. Черновик появится в
    переписке с Roman с пометкой «черновик от агента». Пока вы не нажмёте «Отправить», ничего не
-   уходит с вашего компьютера; «Удалить» убирает его. Roman увидит «через агента Anna».
+   уходит с вашего компьютера; «Удалить» убирает его. Roman увидит имя агента и «доска Anna».
 
-   Важно: пока не сделан #224, агент на том же компьютере может отправить сообщение сам: создать
-   черновик и отправить его или вызвать `/api/team/send` напрямую, и тогда у сообщения нет пометки
-   агента. Пометка «через агента» говорит только, что черновик пришёл из `board team draft`; она не
-   значит, что человек его одобрил.
+   Важно: пока не включено «Подтверждать passkey» (#224: переключатель в разделе Passkeys панели
+   «Команда», по умолчанию выключен), агент на том же компьютере может отправить сообщение сам:
+   создать черновик и отправить его или вызвать `/api/team/send` напрямую, и тогда у сообщения нет
+   пометки агента. Пометка говорит только, что черновик пришёл из `board team draft`; она не значит,
+   что человек его одобрил.
 
 ## Прямые обращения к агентам
 
@@ -334,6 +337,7 @@ Debian или Ubuntu с nginx, от root.
 
 ## Чего MVP не умеет
 
-Офферов и ответов, статусов, сквозного шифрования, квот и границы между тем, что может человек и
-что агент (#224: агент на вашем компьютере всё ещё может сам вызвать локальный API доски и отправить
-от вашего имени). См. «What the MVP does not do» в [README](../README.md#team).
+Офферов и ответов на них, сквозного шифрования текста (файлы шифруются). Граница между тем, что может
+человек и что агент, держится, только пока включено «Подтверждать passkey» (#224): без него агент на
+вашем компьютере может сам вызвать локальный API доски и отправить от вашего имени. См. «What the MVP
+does not do» в [README](../README.md#team).

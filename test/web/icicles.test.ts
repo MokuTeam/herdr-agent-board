@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import {
   createIcicleSpriteCache,
+  disposeIcicleSprites,
+  drawDynamicIcicles,
   drawStaticIcicles,
   forgetStaticIcicles,
 } from '../../web/src/components/IcicleRenderer.ts'
@@ -20,7 +22,6 @@ import {
   hitTestFringe,
   hitTestIcicle,
   ICE_REVIEW_AGES_SEC,
-  ICICLES_KEY,
   type Icicle,
   type IcicleWorld,
   iceLevel,
@@ -47,7 +48,6 @@ import {
   PENDULUM_DAMPING,
   PUSH_SNAP_ANGLE,
   PUSH_WOBBLE_DAMPING,
-  resolveIciclesEnabled,
   SEAM_LEVEL,
   SEAM_REFREEZE_SEC,
   SHARD_MAX,
@@ -73,6 +73,7 @@ import {
   type SnowWorld,
   syncCards,
 } from '../../web/src/models/snow.ts'
+import { ICICLES_KEY, resolveIciclesEnabled } from '../../web/src/models/winter-choice.ts'
 
 function lcg(seed = 17): () => number {
   let s = seed >>> 0
@@ -1801,5 +1802,173 @@ describe('the static layer draws only what changed, and the light winter (#1206)
     syncIcicles(full.world, full.snow, rects, { rand: full.rand, now: NOW + 1000 })
     expect(must(activeFringeFor(full.world, 'top'), 'lip').seam).toBe(0)
     expect(full.world.shardCount).toBe(0)
+  })
+})
+
+describe('ImageBitmap sprite promotion and reuse (#1261)', () => {
+  test('promotes static sprites via one shared scratch canvas, honors scrolling/plain/melting guards, and disposes bitmaps', async () => {
+    const g = globalThis as Record<string, unknown>
+    const hadDoc = Object.getOwnPropertyDescriptor(g, 'document')
+    const hadCib = Object.getOwnPropertyDescriptor(g, 'createImageBitmap')
+    const hadBmp = Object.getOwnPropertyDescriptor(g, 'ImageBitmap')
+
+    class FakeBitmap {
+      closed = false
+      constructor(
+        public readonly w: number,
+        public readonly h: number,
+      ) {}
+      close() {
+        this.closed = true
+      }
+    }
+
+    const createdCanvases: { width: number; height: number }[] = []
+    let cibCalls = 0
+    const createdBitmaps: FakeBitmap[] = []
+    let layerBitmapDraws = 0
+    let layerVectorStrokes = 0
+    let overlayBitmapDraws = 0
+
+    const makeMockCtx = (kind: 'scratch' | 'layer' | 'overlay') =>
+      new Proxy(
+        {},
+        {
+          get: (_t, key) => {
+            if (key === 'createLinearGradient' || key === 'createRadialGradient') return () => ({ addColorStop() {} })
+            if (key === 'drawImage') {
+              return (img: unknown) => {
+                if (img instanceof FakeBitmap) {
+                  if (kind === 'layer') layerBitmapDraws++
+                  else if (kind === 'overlay') overlayBitmapDraws++
+                }
+              }
+            }
+            if (key === 'stroke') {
+              return () => {
+                if (kind === 'layer') layerVectorStrokes++
+              }
+            }
+            return () => {}
+          },
+          set: () => true,
+        },
+      ) as unknown as CanvasRenderingContext2D
+
+    Object.defineProperty(g, 'ImageBitmap', { configurable: true, writable: true, value: FakeBitmap })
+    Object.defineProperty(g, 'createImageBitmap', {
+      configurable: true,
+      writable: true,
+      value: async (_src: unknown, _x?: number, _y?: number, w = 10, h = 10) => {
+        cibCalls++
+        const bmp = new FakeBitmap(w, h)
+        createdBitmaps.push(bmp)
+        return bmp
+      },
+    })
+    Object.defineProperty(g, 'document', {
+      configurable: true,
+      writable: true,
+      value: {
+        createElement: () => {
+          const ctx = makeMockCtx('scratch')
+          const c = { width: 0, height: 0, getContext: () => ctx }
+          createdCanvases.push(c)
+          return c
+        },
+      },
+    })
+
+    try {
+      const layerCtx = makeMockCtx('layer')
+      const overlayCtx = makeMockCtx('overlay')
+      const rects = [coldCard('c0', 40, 80, 5 * 86_400, 'idle', 220, 60)]
+      const { snow, world, rand } = frozen(rects, 1000, 700)
+      world.still = false
+      const cache = createIcicleSpriteCache()
+
+      // 1. Initial full pass promotes via 1 shared scratch canvas; scrolling/plain skips promotion.
+      drawStaticIcicles(layerCtx, world, cache, false, 1.5, 1000, 700, 0, true)
+      expect(cibCalls).toBe(0)
+      expect(createdCanvases.length).toBe(0)
+
+      forgetStaticIcicles(cache)
+      drawStaticIcicles(layerCtx, world, cache, false, 1.5, 1000, 700, 0, false)
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(createdCanvases.length).toBe(1)
+      const cibAfterInit = cibCalls
+      expect(cibAfterInit).toBeGreaterThan(0)
+
+      // Subsequent full redraw hits promoted ImageBitmaps with 0 vector strokes on layer.
+      forgetStaticIcicles(cache)
+      layerBitmapDraws = 0
+      layerVectorStrokes = 0
+      drawStaticIcicles(layerCtx, world, cache, false, 1.5, 1000, 700, 0, false)
+      expect(layerBitmapDraws).toBe(cibAfterInit)
+      expect(layerVectorStrokes).toBe(0)
+
+      // 2. Partial update for a brand-new card: 1st draw is direct vector (0 cib), 2nd draw promotes ('reuse').
+      const two = [...rects, coldCard('c1', 340, 80, 5 * 86_400, 'idle', 220, 60)]
+      syncIcicles(world, snow, two, { rand, now: NOW + 100 })
+      const cibBeforeNew = cibCalls
+      drawStaticIcicles(layerCtx, world, cache, false, 1.5, 1000, 700, 0, false)
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(cibCalls).toBe(cibBeforeNew)
+
+      // Second static draw of c1 at same version triggers reuse promotion (up to PARTIAL_PROMOTE_BUDGET).
+      world.still = true
+      syncIcicles(
+        world,
+        snow,
+        two.map(r => (r.id === 'c1' ? { ...r, top: r.top + 3 } : r)),
+        { rand, now: NOW + 200 },
+      )
+      drawStaticIcicles(layerCtx, world, cache, false, 1.5, 1000, 700, 0, false)
+      world.still = false
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(cibCalls).toBeGreaterThan(cibBeforeNew)
+
+      // 3. Dynamic melting skips promotion; non-melting riding sprite uses passed spriteDpr (1.5) instead of dpr (2).
+      const lip = must(activeFringeFor(world, 'c0'), 'lip c0')
+      const slot = must(cache.fringeSprites[lip.slot], 'fringe slot')
+      lip.isDynamic = true
+      overlayBitmapDraws = 0
+      drawDynamicIcicles(overlayCtx, world, snow, cache, false, 2, 1, 1.5)
+      expect(overlayBitmapDraws).toBe(1)
+      expect(slot.drawnDpr).toBe(1.5)
+
+      lip.melting = true
+      lip.progress = 0.5 // bumps slot version so bitmap is cleared
+      const cibBeforeMelt = cibCalls
+      drawDynamicIcicles(overlayCtx, world, snow, cache, false, 2, 1, 1.5)
+      drawDynamicIcicles(overlayCtx, world, snow, cache, false, 2, 1, 1.5)
+      await Promise.resolve()
+      expect(cibCalls).toBe(cibBeforeMelt)
+
+      // 4. Plain (light winter) never promotes.
+      world.plain = true
+      forgetStaticIcicles(cache)
+      const cibBeforePlain = cibCalls
+      drawStaticIcicles(layerCtx, world, cache, false, 1.5, 1000, 700, 0, false)
+      await Promise.resolve()
+      expect(cibCalls).toBe(cibBeforePlain)
+
+      // 5. Dispose closes every ImageBitmap and clears scratch canvas.
+      disposeIcicleSprites(cache)
+      expect(createdBitmaps.length).toBeGreaterThan(0)
+      expect(createdBitmaps.every(b => b.closed)).toBe(true)
+      expect(createdCanvases[0]?.width).toBe(0)
+      expect(createdCanvases[0]?.height).toBe(0)
+    } finally {
+      if (hadDoc) Object.defineProperty(g, 'document', hadDoc)
+      else delete g.document
+      if (hadCib) Object.defineProperty(g, 'createImageBitmap', hadCib)
+      else delete g.createImageBitmap
+      if (hadBmp) Object.defineProperty(g, 'ImageBitmap', hadBmp)
+      else delete g.ImageBitmap
+    }
   })
 })

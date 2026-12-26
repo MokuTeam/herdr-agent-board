@@ -84,6 +84,23 @@ describe('the page’s pace', () => {
     stop()
   })
 
+  test('a flurry of frost animations does not rescan the board between ticks (#1072)', async () => {
+    const doc = new Doc()
+    doc.animations = [new Fake(Infinity)]
+    const stop = startPace(doc as unknown as Document)
+    try {
+      const asked = doc.asked
+      const next = new Fake(Infinity)
+      doc.animations.push(next)
+      for (let i = 0; i < 20; i++) doc.dispatchEvent(new Event('animationstart'))
+      expect(doc.asked).toBe(asked)
+      await Bun.sleep(2 * FRAME)
+      expect(next.playState).toBe('paused')
+    } finally {
+      stop()
+    }
+  })
+
   test('a loop that starts wakes it; a hidden page is left alone until it shows again; stopped, it is deaf', () => {
     const doc = new Doc()
     const stop = startPace(doc as unknown as Document)
@@ -106,5 +123,45 @@ describe('the page’s pace', () => {
     doc.dispatchEvent(new Event('animationstart'))
     doc.show(false)
     expect(after.playState).toBe('running')
+  })
+
+  test('endless() caches getTiming() and wake skips snow-* animations (#1261)', () => {
+    let timingReads = 0
+    const anim = {
+      currentTime: 0 as CSSNumberish | null,
+      playState: 'running' as AnimationPlayState,
+      effect: {
+        getTiming() {
+          timingReads++
+          return { iterations: Infinity }
+        },
+      } as unknown as AnimationEffect,
+      pause() {
+        this.playState = 'paused'
+      },
+    }
+    const starts = new WeakMap<Paceable, number>()
+    expect(endless(anim)).toBe(true)
+    expect(endless(anim)).toBe(true)
+    tick([anim], 1000, starts)
+    tick([anim], 1200, starts)
+    expect(timingReads).toBe(1)
+
+    const doc = new Doc()
+    const stop = startPace(doc as unknown as Document)
+    try {
+      const askedBefore = doc.asked
+      const snowEv = new Event('animationstart')
+      ;(snowEv as unknown as { animationName: string }).animationName = 'snow-freeze-idle'
+      doc.dispatchEvent(snowEv)
+      expect(doc.asked).toBe(askedBefore)
+
+      const otherEv = new Event('animationstart')
+      ;(otherEv as unknown as { animationName: string }).animationName = 'pulse'
+      doc.dispatchEvent(otherEv)
+      expect(doc.asked).toBe(askedBefore + 1)
+    } finally {
+      stop()
+    }
   })
 })

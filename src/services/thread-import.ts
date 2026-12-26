@@ -21,7 +21,7 @@ import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { type BoardDb, DbError, openDb, type Tx } from '../adapters/db.ts'
 import { mokupilotHere, taskBoardsFolder } from '../adapters/mokupilot-call.ts'
-import { type PiDay, runningPiDay } from '../adapters/mokupilot-day.ts'
+import { currentPiDay, type PiDay } from '../adapters/mokupilot-day.ts'
 import {
   appendEntry,
   childrenOf,
@@ -243,7 +243,8 @@ function create(
   for (const s of steps)
     head = appendEntry(tx, head.id, { at: s.at, author: ctx.actor, type: 'system', set: { status: s.status } }).head
   // As `board thread new`: the session that made it hears how it goes, a session it was given hears
-  // the owner's answers. Not on pi's copy: nobody asks there, and nobody is there to hear.
+  // what the owner and that session write in it, not the import itself. Not on pi's copy: nobody asks
+  // there, and nobody is there to hear.
   if (mirror) return head
   if (ctx.actor.kind === 'session')
     putWatch(
@@ -354,7 +355,7 @@ export interface MirrorOptions {
  */
 export function piDayMirror(o: MirrorOptions) {
   const here = o.here ?? mokupilotHere
-  const day = o.day ?? (() => runningPiDay())
+  const day = o.day ?? (() => currentPiDay())
   const folder = o.folder ?? (() => taskBoardsFolder())
   const now = o.now ?? Date.now
   let seen = { at: Number.NEGATIVE_INFINITY, on: false }

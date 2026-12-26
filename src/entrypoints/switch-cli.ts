@@ -20,9 +20,11 @@ import { findMoveRecords, moveRecordUnreadable, readMoveRecord } from '../adapte
 import { cliWakeHerdr } from '../adapters/wake-herdr.ts'
 import { t } from '../core/lang.ts'
 import { agyCommand, CLAUDE_AGENT } from '../core/launch/agents.ts'
+import { claudeCommand } from '../core/launch/spawn-args.ts'
 import { nodeConfig, nodeErrorLine, parseNodeKey } from '../core/nodes.ts'
 import { parseSwitchArgs, type SwitchTarget } from '../core/session-switch.ts'
 import type { Config, Item } from '../core/types.ts'
+import { wakeConfig } from '../core/wake/config.ts'
 import { readyToSleep } from '../services/actions.ts'
 import type { Deps } from '../services/deps.ts'
 import {
@@ -93,7 +95,9 @@ async function post(web: Web, path: string, body: unknown, ms = 30_000): Promise
       headers: { 'X-Board': '1', 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(ms),
-    })
+      // Bun's own limit, 5 minutes without a byte, would end it before a node's move does (#1522).
+      timeout: false,
+    } as RequestInit)
     .catch(() => null)
   if (!res) return null
   const answer: unknown = await res.json().catch(() => null)
@@ -251,6 +255,7 @@ export async function runSwitch(c: SwitchCliContext): Promise<SwitchOutcome> {
     // every 16 MB read, which keeps a 580 MB file's import near 300 MB instead of 890 MB.
     reading: { collect: fullCollection },
     io: cliWakeHerdr,
+    resumeLarge: wakeConfig(c.cfg.wake).resumeLarge,
     agyRoot: agyHome.root,
     agyProgram,
     commit: m => commitThrough(web.port, m, web.ask),
@@ -260,11 +265,17 @@ export async function runSwitch(c: SwitchCliContext): Promise<SwitchOutcome> {
     readCard,
     claudeHome: dir => createClaudeHome(dir),
     profiles: () => c.deps.profiles().list,
+    claudeProgram: () => claudeCommand(c.cfg.launch?.claude, c.cfg.launch?.args),
     ready: async () => {
       const r = await readyToSleep(c.deps, item)
       return r.ok ? { ok: true } : { ok: false, why: r.why }
     },
     schedule: () => listEntries(),
+    // The same question as before the move: a move whose process runs, this one, it leaves alone.
+    leaving: async key => {
+      const r = await post(web, '/api/switch/recover', { key }, 120_000)
+      return r && r.leaving === true
+    },
     program: agent =>
       agent === CLAUDE_AGENT
         ? (() => {

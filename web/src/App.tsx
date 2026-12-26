@@ -24,18 +24,19 @@ import { LaunchDialog } from './components/launch/LaunchDialog.tsx'
 import { ContextMenu } from './components/menu/ContextMenu.tsx'
 import { NavRail, RAIL_STORAGE_KEY, type RailPlace } from './components/NavRail.tsx'
 import type { PanelBack } from './components/panel/Panel.tsx'
-import { usePhonesPanel } from './components/phones/PhonesPanel.tsx'
 import { SheetQuestion } from './components/questions/SheetQuestion.tsx'
 import { RenameField } from './components/RenameField.tsx'
+import { SeasonLayer } from './components/SeasonLayer.tsx'
 import { SetupPop } from './components/SetupPop.tsx'
 import { SidePanels } from './components/SidePanels.tsx'
 import { SleighBells } from './components/SleighBells.tsx'
-import { SnowCanvas } from './components/SnowCanvas.tsx'
 import { LoginFills, loginFillsOf } from './components/secrets/LoginFill.tsx'
 import { LoginSaves, loginSavesOf } from './components/secrets/LoginSave.tsx'
 import { SecretRequests, secretsOf } from './components/secrets/SecretForm.tsx'
 import { Toasts } from './components/Toasts.tsx'
 import { Toolbar } from './components/Toolbar.tsx'
+import { TreeCorner } from './components/TreeCorner.tsx'
+import { TreeWindow } from './components/TreeWindow.tsx'
 import { Terminal } from './components/terminal/Terminal.tsx'
 import { useArchive } from './hooks/useArchive.ts'
 import { useBoardKeys } from './hooks/useBoardKeys.ts'
@@ -54,6 +55,7 @@ import { laneContext, useNewSession } from './hooks/useNewSession.ts'
 import { useNextAttention } from './hooks/useNextAttention.ts'
 import { useOmarchyTheme } from './hooks/useOmarchyTheme.ts'
 import { usePanelLayout } from './hooks/usePanelLayout.ts'
+import { usePhonesPanel } from './hooks/usePhonesPanel.ts'
 import { useQuestions } from './hooks/useQuestions.ts'
 import { useQuickLook } from './hooks/useQuickLook.ts'
 import { useRenameInPlace } from './hooks/useRenameInPlace.ts'
@@ -69,7 +71,6 @@ import { useTerminalKeys } from './hooks/useTerminalKeys.ts'
 import { useThreadLinks } from './hooks/useThreadLinks.ts'
 import { linkThreadsSheet, useThreadsContext } from './hooks/useThreads.tsx'
 import { useTodos } from './hooks/useTodos.ts'
-import { useToolbarMenu } from './hooks/useToolbarMore.ts'
 import { useT } from './i18n/I18nProvider.tsx'
 import { linkDecisionsSheet } from './models/decisions.ts'
 import { pageLayers, withLayerAfter } from './models/lifecycle.ts'
@@ -87,10 +88,12 @@ import { offersTeam, teamBadge } from './models/team.ts'
 import { proposedCount } from './models/todos.ts'
 import { scheduleBadge } from './models/toolbar.ts'
 import { isWakeView, noteShown } from './models/wake.ts'
+import { warmParts } from './parts.ts'
 import { useBoardContext } from './state/BoardProvider.tsx'
 import { filesLayer, pictureLook, pictureOpen } from './state/picture-look.ts'
 import { storage } from './state/storage.ts'
 import { useStore } from './state/store.ts'
+import { treeBack, treeOpen, treeWindow } from './state/tree.ts'
 
 type SettingsChild =
   | 'profiles'
@@ -114,6 +117,9 @@ export function App() {
   const limitsAnchor = useRef<HTMLButtonElement>(null)
   const { ui, dispatch, data, calOpen, teamOpen, now } = useBoardContext()
   const panels = usePanelLayout()
+  // The board is drawn: what is opened rarely comes once the page has nothing else to do (parts.ts).
+  const drawn = !!data
+  useEffect(() => (drawn ? warmParts(t.lang) : undefined), [drawn, t.lang])
   // Collapsible left rail (#651): persisted expanded/collapsed on desktop, drawer state on phone.
   const [railExpanded, setRailExpanded] = useState(() => storage.get(RAIL_STORAGE_KEY, '') === '1')
   const toggleRailExpanded = () => {
@@ -134,10 +140,10 @@ export function App() {
   }
   // The categories and schedule panels, each opened at a lane or a session when asked.
   const [categories, setCategories] = useState(false)
-  const [lane, setLane] = useState<{ id: string } | null>(null)
-  const openCategories = (id?: string) => {
+  const [lane, setLane] = useState<{ id: string; part?: 'subs' } | null>(null)
+  const openCategories = (id?: string, part?: 'subs') => {
     setCategories(true)
-    setLane(id ? { id } : null)
+    setLane(id ? { id, ...(part && { part }) } : null)
   }
   const [schedule, setSchedule] = useState(false)
   const [session, setSession] = useState<{ key: string } | null>(null)
@@ -147,7 +153,7 @@ export function App() {
   }
   // Settings → Profiles…, with more than one profile folder found.
   const [profiles, setProfiles] = useState(false)
-  // Settings → Sleep and wake…, while the payload carries wake's state line; the toolbar's note opens it too.
+  // Settings → Sleep and wake…, while the payload carries wake's state line; the Status popover's note opens it too.
   const [wake, setWake] = useState(false)
   // Settings → Phones…, while the remote mode is on; a phone that asks to pair opens it.
   const [phones, setPhones] = usePhonesPanel()
@@ -316,6 +322,7 @@ export function App() {
   // A picture from a Team message full size over the panel, on the phone's page (#873).
   const picture = useStore(pictureLook)
   const pictureShown = !!picture && !picture.closing
+  const treeLook = useStore(treeWindow)
   const openUrl = useFileLinks(quickLook.look)
   // A shell in the session's folder, or the session's own terminal, live in a window.
   const terminal = useTerminal(href => void openUrl(href))
@@ -373,8 +380,6 @@ export function App() {
   const todos = useTodos(menus.menu)
   // The lanes control and the profile switch folded into pills: their choices as menus.
   const picks = useSegmentPicks(menus.menu)
-  // What left the toolbar's row at a narrow width: its More menu.
-  const more = useToolbarMenu(menus.menu)
   const terminalKeys = useTerminalKeys(menus)
   useOmarchyTheme(data?.omarchy)
   const closeSettingsChild = (child: SettingsChild) => {
@@ -448,7 +453,7 @@ export function App() {
       helpers.isOpen() ||
       fork.isOpen() ||
       switcher.isOpen(),
-    quickLookOpen: () => quickLook.isOpen() || pictureOpen(),
+    quickLookOpen: () => quickLook.isOpen() || pictureOpen() || treeOpen(),
     panelOpen: () => !!panels.place.openPanel(),
     closePanel: () => {
       if (backToSettings()) return
@@ -465,7 +470,7 @@ export function App() {
   // Layers above the board, topmost first (models/lifecycle.ts PAGE_LAYERS): Back on a phone
   // closes them one at a time (the quick look and the helpers window a step at a time), and on
   // any viewport steps back from an inner Settings page to the Settings list (#679).
-  const dialogLayers = withLayerAfter(
+  const boardLayers = withLayerAfter(
     pageLayers({
       menu: { open: menus.open, close: () => menus.menu.close() },
       launch: { open: launch.shown, close: launch.close },
@@ -485,6 +490,7 @@ export function App() {
     'terminal',
     { open: browser.open, close: browser.close },
   )
+  const dialogLayers = withLayerAfter(boardLayers, 'files', { open: !!treeLook && !treeLook.closing, close: treeBack })
   useDialogHistory(dialogLayers, { always: settingsChild !== null, isAlways: () => settingsChildRef.current !== null })
   // A card kept in sight while the board makes room for a panel stays below the toolbar.
   useEffect(() => {
@@ -576,7 +582,6 @@ export function App() {
           onWake={() => setWake(true)}
           settings={settings}
           picks={picks}
-          more={more}
           onTodos={() => setTodosOpen(!todosOpen)}
           {...(threads && { onThreads: () => threads.setShown(!threads.shown) })}
           {...(decisionsOn && { onDecisions: () => setDecisionsOpen(!decisionsOpen) })}
@@ -595,7 +600,8 @@ export function App() {
           railAlert={railAlert}
         />
         <AwayStrip journal={journal} />
-        <SnowCanvas />
+        <TreeCorner />
+        <SeasonLayer />
         <SleighBells />
         <Board
           onNewSession={newSession}
@@ -828,6 +834,7 @@ export function App() {
       <QuickLook engine={quickLook.engine} />
       {/* Only the phone's page opens pictures in it (TeamFile): the board here keeps its links. */}
       {remotePage() && <PictureLook />}
+      <TreeWindow />
       <Terminal engine={terminal.engine} />
       <BrowserView engine={browser.engine} />
       <HelpersWindow engine={helpers.engine} upgrade={chips.upgrade} />

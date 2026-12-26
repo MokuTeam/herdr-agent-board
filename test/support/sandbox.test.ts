@@ -241,6 +241,136 @@ test('preload guard strips inherited HERDR_* and blocks any un-sandboxed herdr c
   }
 })
 
+test('preload guard: git run by a test or its children stays out of the repository GIT_* names (#1421)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'board-git-guard-'))
+  try {
+    // The hook's repository is a throwaway one too, made with none of the variables this run has.
+    const clean = { PATH: process.env.PATH, HOME: dir, USERPROFILE: dir, GIT_CONFIG_NOSYSTEM: '1' }
+    const who = ['-c', 'user.name=t', '-c', 'user.email=t@example.com']
+    const git = (...args: string[]) => {
+      const r = Bun.spawnSync(['git', ...who, '-C', dir, ...args], { env: clean })
+      assert.equal(r.exitCode, 0, r.stderr.toString())
+      return r.stdout.toString()
+    }
+    const hooked = join(dir, 'hooked')
+    git('init', '--quiet', '-b', 'main', hooked)
+    git('-C', hooked, 'commit', '--quiet', '--allow-empty', '-m', 'first')
+    git('-C', hooked, 'worktree', 'add', '--quiet', '-b', 'side', join(dir, 'side'))
+    const state = () => [
+      git('-C', hooked, 'for-each-ref'),
+      readFileSync(join(hooked, '.git', 'config'), 'utf8'),
+      git('-C', hooked, 'worktree', 'list'),
+    ]
+    const before = state()
+
+    // What a test does: a bare repository, a checkout with a commit, by each way to start a program.
+    const script = `
+      import { execFileSync } from 'node:child_process'
+      import { mkdirSync } from 'node:fs'
+      const who = ${JSON.stringify(who)}
+      const ways = {
+        inherited: (cwd, args) => Bun.spawnSync(['git', ...who, ...args], { cwd }),
+        object: (cwd, args) => Bun.spawnSync({ cmd: ['git', ...who, ...args], cwd }),
+        copied: (cwd, args) => Bun.spawnSync(['git', ...who, ...args], { cwd, env: { ...process.env } }),
+        async: (cwd, args) => Bun.spawn(['git', ...who, ...args], { cwd }).exited,
+        node: (cwd, args) => execFileSync('git', [...who, ...args], { cwd, stdio: 'ignore' }),
+        child: (cwd, args) => Bun.spawnSync([process.execPath, '-e',
+          'Bun.spawnSync(["git", ...JSON.parse(process.argv[1])])', JSON.stringify([...who, ...args])], { cwd }),
+      }
+      const heads = {}
+      for (const [way, git] of Object.entries(ways)) {
+        const at = ${JSON.stringify(dir)} + '/' + way
+        mkdirSync(at + '/bare', { recursive: true })
+        mkdirSync(at + '/repo')
+        await git(at + '/bare', ['init', '--bare', '--quiet'])
+        await git(at + '/repo', ['init', '--quiet', '-b', 'atlas'])
+        await git(at + '/repo', ['commit', '--quiet', '--allow-empty', '-m', way])
+        heads[way] = await Bun.file(at + '/repo/.git/refs/heads/atlas').exists()
+      }
+      console.log(JSON.stringify({ left: Object.keys(process.env).filter(k => k.startsWith('GIT_')), heads }))`
+    const guardPath = fileURLToPath(new URL('./herdr-guard.ts', import.meta.url))
+    // As git starts a hook of a linked worktree.
+    const own = join(hooked, '.git', 'worktrees', 'side')
+    const r = Bun.spawnSync([process.execPath, '--preload', guardPath, '-e', script], {
+      cwd: root,
+      env: {
+        ...clean,
+        GIT_DIR: own,
+        GIT_WORK_TREE: join(dir, 'side'),
+        GIT_INDEX_FILE: join(own, 'index'),
+        GIT_COMMON_DIR: join(hooked, '.git'),
+        GIT_PREFIX: '',
+      },
+    })
+    expect(r.exitCode, r.stderr.toString()).toBe(0)
+    expect(state()).toEqual(before)
+    expect(JSON.parse(r.stdout.toString())).toEqual({
+      left: [],
+      heads: { inherited: true, object: true, copied: true, async: true, node: true, child: true },
+    })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 30_000)
+
+test('preload guard: Bun.spawn without an env passes the guarded environment, not what is set later (#1421)', () => {
+  const script =
+    'const e = process.env; console.log(JSON.stringify([e.BOARD_TEST_LATE ?? null, e.HERDR_BIN_PATH, e.XDG_STATE_HOME]))'
+  const seen = (r: { stdout: Buffer }): unknown => JSON.parse(r.stdout.toString())
+  const { HERDR_BIN_PATH, XDG_STATE_HOME } = process.env
+  process.env.BOARD_TEST_LATE = '1'
+  try {
+    // As in production, where such a child gets what the board itself was started with.
+    expect(seen(Bun.spawnSync([process.execPath, '-e', script]))).toEqual([null, HERDR_BIN_PATH, XDG_STATE_HOME])
+    expect(seen(Bun.spawnSync({ cmd: [process.execPath, '-e', script] }))).toEqual([
+      null,
+      HERDR_BIN_PATH,
+      XDG_STATE_HOME,
+    ])
+    expect(seen(Bun.spawnSync([process.execPath, '-e', script], { env: process.env }))).toEqual([
+      '1',
+      HERDR_BIN_PATH,
+      XDG_STATE_HOME,
+    ])
+  } finally {
+    delete process.env.BOARD_TEST_LATE
+  }
+})
+
+test('preload guard points board state dirs and wakeLog at a temp dir (#1295)', () => {
+  const guardPath = fileURLToPath(new URL('./herdr-guard.ts', import.meta.url))
+  const fakeReal = join(tmpdir(), 'agent-board-fake-real-home')
+  const script = [
+    "import { wakeLog, wakeLogFile } from './src/adapters/wake-files.ts';",
+    "wakeLog('guard-check');",
+    'console.log(JSON.stringify({ local: process.env.LOCALAPPDATA, app: process.env.APPDATA, xdg: process.env.XDG_STATE_HOME, log: wakeLogFile() }));',
+  ].join(' ')
+  const r = Bun.spawnSync([process.execPath, '--preload', guardPath, '-e', script], {
+    cwd: root,
+    env: {
+      ...process.env,
+      FAKE_HERDR_STATE: '',
+      HOME: fakeReal,
+      USERPROFILE: fakeReal,
+      LOCALAPPDATA: join(fakeReal, 'local'),
+      APPDATA: join(fakeReal, 'roaming'),
+      XDG_STATE_HOME: join(fakeReal, 'xdg'),
+    },
+  })
+  expect(r.exitCode, r.stderr.toString()).toBe(0)
+  const out = JSON.parse(r.stdout.toString().trim()) as {
+    local: string
+    app: string
+    xdg: string
+    log: string
+  }
+  expect(out.local.startsWith(tmpdir())).toBe(true)
+  expect(out.app.startsWith(tmpdir())).toBe(true)
+  expect(out.xdg.startsWith(tmpdir())).toBe(true)
+  expect(out.log.startsWith(out.local)).toBe(true)
+  expect(out.log.startsWith(fakeReal)).toBe(false)
+})
+
 describe('isolatedHome() and enterSandbox() unwind in LIFO order in both nesting orders (#1094)', () => {
   const snapshot = () => ({
     HOME: process.env.HOME,

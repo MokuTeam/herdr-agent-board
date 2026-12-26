@@ -7,6 +7,7 @@ import assert from 'node:assert/strict'
 import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { t, useLanguage } from '../../src/core/lang.ts'
+import { reportSeq } from '../../src/core/resume.ts'
 import type { Item } from '../../src/core/types.ts'
 import { cardMenu } from '../../web/src/models/menu-model.ts'
 import { headButtons } from '../../web/src/models/sheet.ts'
@@ -146,7 +147,13 @@ type Shown = {
   category?: string
 }
 
-async function board(box: Sandbox, cfg: Record<string, unknown>, agyRoot: string, codexHome?: string) {
+async function board(
+  box: Sandbox,
+  cfg: Record<string, unknown>,
+  agyRoot: string,
+  codexHome?: string,
+  env: Record<string, string> = {},
+) {
   const categories = [
     { id: 'work', title: 'Work', color: 'blue', paths: [join(box.dir, 'Work')] },
     { id: 'other', title: 'Other', color: 'gray' },
@@ -159,6 +166,7 @@ async function board(box: Sandbox, cfg: Record<string, unknown>, agyRoot: string
       ANTIGRAVITY_APP_DATA_DIR: agyRoot,
       BOARD_TEST_PACE: '0.02',
       ...(codexHome && { CODEX_HOME: codexHome }),
+      ...env,
     },
   )
   const refreshed = (): number => proc.messages.filter(m => (m as { refreshed?: boolean }).refreshed).length
@@ -232,6 +240,30 @@ for (const [setup, wakeCfg] of [
     await card(i => !i.sleeping && i.pane === 'w5:p9')
   })
 }
+
+test('two boards wake one sleeping agy at once: the second waits its turn and finds it up, no second agy on it', async () => {
+  const box = await sandbox()
+  const { cwd, agyRoot } = agySession(box)
+  asleepInAgyFile(box, cwd)
+  herdrAgy(box, cwd, { own: true })
+  const env = { TEST_START_GATE: '1' }
+  const boards = [
+    await board(box, { wake: false }, agyRoot, undefined, env),
+    await board(box, { wake: false }, agyRoot, undefined, env),
+  ]
+  for (const b of boards) assert.equal((await b.card()).sleeping, true)
+  const both = await Promise.all(boards.map(b => b.post('wake')))
+  assert.deepEqual(
+    paneCalls(box).filter(c => c[1] === 'run'),
+    [['pane', 'run', 'w5:p9', LINE]],
+  )
+  assert.equal(box.calls().filter(c => c[0] === 'tab' && c[1] === 'create').length, 0)
+  assert.deepEqual(
+    both.map(r => r.status),
+    [200, 200],
+    JSON.stringify(both.map(r => r.body)),
+  )
+})
 
 test('pane gone: sleeping agy card stays and Wake opens a new tab in its workspace and folder', async () => {
   const box = await sandbox()
@@ -422,6 +454,7 @@ test('agy-hook SessionStart reports conversation UUID to herdr when agent.sessio
     'agent get p1': { result: { agent: { agent: 'agy' } } },
     'pane report-agent-session': { text: '{}' },
   })
+  const before = Date.now()
   const proc = Bun.spawn([process.execPath, join(root, 'src/entrypoints/agy-hook.ts')], {
     cwd: root,
     env: { ...box.env, HERDR_ENV: '1', HERDR_PANE_ID: 'p1', ANTIGRAVITY_CONVERSATION_ID: ID },
@@ -438,6 +471,10 @@ test('agy-hook SessionStart reports conversation UUID to herdr when agent.sessio
   expect(report).toContain('agy')
   expect(report).toContain('--agent-session-id')
   expect(report).toContain(ID)
+  // In the unit herdr's own hook counts in here (#1525).
+  const seq = Number(report?.[8])
+  expect(seq).toBeGreaterThanOrEqual(reportSeq(before))
+  expect(seq).toBeLessThanOrEqual(reportSeq())
 })
 
 test('web sheet and card menu offer Sleep and Restart for awake agy, Wake for sleeping agy, and keep pi unchanged', () => {

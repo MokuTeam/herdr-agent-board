@@ -2,9 +2,9 @@
 // fullest disk while it is at 80 % or over, each figure orange from 80 % and red from 90 %. It asks
 // every CHIP_MS while the page is visible; a click opens Settings → Server…'s panel. Drawn on the
 // board's own server's page only (the toolbar is given `onServer` there). On a phone it is not shown
-// and asks nothing (the head has no room: Settings → Server… is there); in a toolbar without room for
-// it, it leaves for More first after the quiet notes (models/toolbar-fit.ts). Until the first answer,
-// and where the board refuses the route, there is no chip.
+// and asks nothing (the head has no room: Settings → Server… is there); in a head narrowed as far as a
+// phone's (a docked panel beside it) it steps out as the others shed their words (styles/server.css).
+// Until the first answer, and where the board refuses the route, there is no chip.
 import { useMediaQuery } from '../../hooks/useMediaQuery.ts'
 import { useServerState } from '../../hooks/useServerState.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'

@@ -4,6 +4,7 @@
 // the error goes to the board's log as well (phone-app.ts); on the computer it is in the console.
 import { Component, type ErrorInfo, type ReactNode } from 'react'
 import { translator } from '../../../src/core/i18n/translator.ts'
+import { languageNow } from '../i18n/texts.ts'
 import { errorMessage, type ReportError } from '../models/page-errors.ts'
 import { keptLanguage, remotePage } from '../models/remote-page.ts'
 import { reportPageError } from '../phone-app.ts'
@@ -68,7 +69,7 @@ export function ErrorScreen({
   error: unknown
   onClose?: (() => void) | undefined
 }) {
-  const t = translator(pageLang())
+  const t = translator(languageNow(pageLang()))
   const panel = scope === 'panel'
   const Title = panel ? 'h2' : 'h1'
   return (

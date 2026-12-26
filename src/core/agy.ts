@@ -2,9 +2,11 @@
 // `<appDataDir>/brain/<conversationId>/.system_generated/logs/transcript.jsonl`.
 // Each line is a step (`USER_INPUT`, `PLANNER_RESPONSE`, tool result steps such as `GENERIC`).
 // Thinking blocks, system wrappers and tool outputs stay out of the conversation thread.
+
 import type { RunningBgTask } from './bg-task.ts'
 import { MAX_BG_TASK_DETAIL } from './bg-task.ts'
-import { slugName } from './launch/names.ts'
+import { isLaunchSlug, slugName } from './launch/names.ts'
+import type { LostAccess } from './lost-access.ts'
 import { boardNotice } from './notices.ts'
 import {
   type ConversationTurn,
@@ -13,10 +15,12 @@ import {
   type ToolTurn,
   toolLabel,
   trailingQuestion,
+  withoutPasteTags,
 } from './transcript.ts'
 import type { ToolCall, TranscriptInfo } from './types.ts'
 
 export const AGY_AGENT = 'agy'
+export const AGY_THREAD_TURN = /^agy(?::[a-f0-9]{64})?$/
 export const isAgyItem = (item: { agent?: string | undefined }): boolean => item.agent === AGY_AGENT
 export const isAgySession = (id: string): boolean => /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id)
 
@@ -78,6 +82,34 @@ export function agyPaneName(
   })
 }
 
+/**
+ * Shared display-name selection for an Antigravity card (used by both board.ts and wake/engine.ts, #1248):
+ * - Cards without `spawnName` keep the exact `cardName || autoName` (`agyPaneName`) order.
+ * - Cards with `spawnName`: `cardName` > real `nativeTitle` (`row.title`, not `preview`) > manual Herdr rename
+ *   (distinct from the launch slug and generic folder-hex slugs like `tripio-60`) > `spawnName`.
+ */
+export function agyDisplayName({
+  cardName,
+  spawnName,
+  nativeTitle,
+  herdrName,
+  autoName,
+}: {
+  cardName?: string | undefined
+  spawnName?: string | undefined
+  nativeTitle?: string | undefined
+  herdrName?: string | undefined
+  autoName: string
+}): string {
+  if (cardName) return cardName
+  if (!spawnName) return autoName
+  if (nativeTitle) return nativeTitle
+  const trimmedHerdr = (herdrName ?? '').trim()
+  if (trimmedHerdr && !isLaunchSlug(trimmedHerdr, spawnName) && !/-[0-9a-f]{2}$/i.test(trimmedHerdr))
+    return trimmedHerdr
+  return spawnName
+}
+
 type Rec = Record<string, unknown>
 const rec = (v: unknown): Rec | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Rec) : null)
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')
@@ -114,9 +146,12 @@ function unwrapArg(value: unknown): string {
   return value
 }
 
-/** Extract the user's message from an Antigravity `USER_INPUT` step's content. */
+/**
+ * Extract the user's message from an Antigravity `USER_INPUT` step's content, without the paste tags
+ * a session moved from Claude Code brought along (#1410), as a Claude Code thread shows it.
+ */
 export function agyUserText(content: unknown): string {
-  const raw = str(content)
+  const raw = withoutPasteTags(str(content))
   if (!raw.trim()) return ''
   const requests = [...raw.matchAll(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/g)]
     .map(m => (m[1] ?? '').trim())
@@ -243,11 +278,11 @@ interface ParsedTranscript {
   daemonBgTasks?: RunningBgTask[]
 }
 
+/** What a result needs of the call it answers. */
 interface PendingMeta {
-  callId: string
-  name: string
+  /** The step its result takes; null when the response has no step number. */
+  step: number | null
   detail: string
-  cmd: string
   daemon: boolean
 }
 
@@ -286,32 +321,29 @@ function clearBgFromSystemMessage(text: string, bgTasks: Map<string, RunningBgTa
   }
 }
 
-function callIdOf(obj: Rec): string {
-  for (const key of ['call_id', 'tool_call_id', 'tool_use_id', 'id']) {
-    const v = str(obj[key]).trim()
-    if (v) return v
-  }
-  return ''
+const isSystemLine = (entry: Rec): boolean =>
+  str(entry.type) === 'SYSTEM_MESSAGE' || str(entry.source).toUpperCase() === 'SYSTEM'
+
+/**
+ * Which open call the step `entry` answers; -1 when none. agy puts no call id into a transcript, but it
+ * numbers its steps: the result of call j of the response at step p is step p + 1 + j, whatever order the
+ * results are written in (46,389 results in 384 conversations, up to agy 1.6.4, no exception). A result
+ * that fits no call by its number (lines without one, a conversation the board wrote) answers the first
+ * open one; a message of the system then answers none.
+ */
+function openCallOf(pending: readonly PendingMeta[], entry: Rec): number {
+  const at = pending.findIndex(m => m.step === entry.step_index)
+  return at < 0 && pending.length && !isSystemLine(entry) ? 0 : at
 }
 
-function pendingMatchIndex(pendingMeta: readonly PendingMeta[], entry: Rec, desc = ''): number {
-  const cid = callIdOf(entry)
-  if (cid) {
-    const byId = pendingMeta.findIndex(m => m.callId === cid)
-    if (byId >= 0) return byId
-  }
-  if (desc && pendingMeta.length > 1) {
-    const byDesc = pendingMeta.findIndex(m => m.cmd === desc || m.detail === desc)
-    if (byDesc >= 0) return byDesc
-  }
-  return 0
-}
-
-function readTranscript(lines: readonly string[]): ParsedTranscript {
+/** `known`: parseAgyTail; only its background tasks are read here. */
+function readTranscript(lines: readonly string[], known: TranscriptInfo = {}): ParsedTranscript {
   const conversation: ConversationTurn[] = []
   const pendingCalls: ToolTurn[] = []
   const pendingMeta: PendingMeta[] = []
   const bgTasks = new Map<string, RunningBgTask & { daemon: boolean }>()
+  for (const t of known.bgTasks ?? []) bgTasks.set(t.id, { ...t, daemon: false })
+  for (const t of known.daemonBgTasks ?? []) bgTasks.set(t.id, { ...t, daemon: true })
   let tool: ToolCall | null = null
   let context: number | undefined
   let model: string | undefined
@@ -366,7 +398,8 @@ function readTranscript(lines: readonly string[]): ParsedTranscript {
       }
 
       const calls = Array.isArray(entry.tool_calls) ? entry.tool_calls : []
-      const stepIdx = typeof entry.step_index === 'number' ? entry.step_index : conversation.length
+      const step = typeof entry.step_index === 'number' ? entry.step_index : null
+      const stepIdx = step ?? conversation.length
       for (let j = 0; j < calls.length; j++) {
         const call = rec(calls[j])
         if (!call) continue
@@ -374,11 +407,9 @@ function readTranscript(lines: readonly string[]): ParsedTranscript {
         if (!name) continue
         const detail = agyToolDetail(name, call.args)
         const path = agyToolPath(name, call.args)
-        const argsRec = rec(call.args)
-        const cmd = argsRec ? unwrapArg(argsRec.CommandLine || argsRec.command).trim() : ''
         const turn: ToolTurn = { role: 'tool', label: toolLabel(name), detail, path, done: false, at }
         pendingCalls.push(turn)
-        pendingMeta.push({ callId: callIdOf(call), name, detail, cmd, daemon: isDaemonFlag(call.args) })
+        pendingMeta.push({ step: step === null ? null : step + 1 + j, detail, daemon: isDaemonFlag(call.args) })
         conversation.push(turn)
         tool = { id: `${stepIdx}:${j}`, name, label: turn.label, detail, pending: true }
       }
@@ -386,24 +417,23 @@ function readTranscript(lines: readonly string[]): ParsedTranscript {
     }
 
     const content = str(entry.content)
-    const isSystem = type === 'SYSTEM_MESSAGE' || str(entry.source).toUpperCase() === 'SYSTEM'
-    if (isSystem) {
+    if (isSystemLine(entry)) {
       clearBgFromSystemMessage(content, bgTasks)
     } else {
       const bgStart = BG_TASK_START_RE.exec(content)
       if (bgStart) {
-        const descMatch = BG_TASK_DESC_RE.exec(content)
-        const idx = pendingCalls.length > 0 ? pendingMatchIndex(pendingMeta, entry, descMatch?.[1]?.trim() ?? '') : -1
+        const idx = openCallOf(pendingMeta, entry)
         const [done] = idx >= 0 ? pendingCalls.splice(idx, 1) : [undefined]
         const [meta] = idx >= 0 ? pendingMeta.splice(idx, 1) : [undefined]
         if (done) done.done = true
         if (pendingCalls.length === 0 && tool) tool.pending = false
         const id = (bgStart[1] ?? '').trim()
-        if (id && !FINISHED_STEP.has(status)) {
+        // A task known already, its call before the lines read: what the call said of it stays.
+        if (id && !FINISHED_STEP.has(status) && (meta || !bgTasks.has(id))) {
           const stepIndex = typeof entry.step_index === 'number' ? entry.step_index : null
           const createdMatch = BG_TASK_CREATED_AT_RE.exec(content)
           const startedAt = at || (createdMatch ? Date.parse(createdMatch[1]?.trim() ?? '') || 0 : 0)
-          const rawDetail = meta?.detail || descMatch?.[1]?.trim() || ''
+          const rawDetail = meta?.detail || BG_TASK_DESC_RE.exec(content)?.[1]?.trim() || ''
           const detail = rawDetail ? clip(firstLine(rawDetail), MAX_BG_TASK_DETAIL) : ''
           bgTasks.set(id, { id, stepIndex, startedAt, detail, daemon: !!meta?.daemon })
         }
@@ -462,9 +492,10 @@ function readTranscript(lines: readonly string[]): ParsedTranscript {
       }
     }
 
-    // Tool result steps (GENERIC, RUN_COMMAND, etc.) resolve pending tool calls in order.
+    // Tool result steps (GENERIC, RUN_COMMAND, etc.) resolve the pending tool call they answer.
     if (pendingCalls.length > 0 && (!status || FINISHED_STEP.has(status))) {
-      const idx = pendingMatchIndex(pendingMeta, entry)
+      const idx = openCallOf(pendingMeta, entry)
+      if (idx < 0) continue
       const [done] = pendingCalls.splice(idx, 1)
       pendingMeta.splice(idx, 1)
       if (done) done.done = true
@@ -494,9 +525,19 @@ function readTranscript(lines: readonly string[]): ParsedTranscript {
   }
 }
 
-/** The last prompt, answer, question, tool, model and context size for an Antigravity card. */
-export function parseAgyTail(lines: readonly string[]): TranscriptInfo {
-  const { conversation, tool, context, model, modelAt, effort, lastAt, bgTasks, daemonBgTasks } = readTranscript(lines)
+/**
+ * The last prompt, answer, question, tool, model and context size for an Antigravity card, and its
+ * background tasks.
+ *
+ * `known`: what the last read of the same transcript gave, when the lines are its end and hold at least all
+ * that is new since. In a long turn the last prompt and answer lie far before them, as the start of a task
+ * can: what the lines do not say stays as it was. Lines read a second time do no harm, as the last word counts.
+ */
+export function parseAgyTail(lines: readonly string[], known: TranscriptInfo = {}): TranscriptInfo {
+  const parsed = readTranscript(lines, known)
+  const { conversation, bgTasks, daemonBgTasks } = parsed
+  const tool = parsed.tool ?? (known.tool ? { ...known.tool, pending: false } : null)
+  const { context, model, modelAt, effort, lastAt } = { ...known, ...parsed }
   let prompt = ''
   let lastText = ''
   let question = ''
@@ -511,6 +552,12 @@ export function parseAgyTail(lines: readonly string[]): TranscriptInfo {
       question = trailingQuestion(turn.text)
     }
     if (prompt && lastText) break
+  }
+  if (!prompt) prompt = known.prompt ?? ''
+  if (!lastText) {
+    lastText = known.lastText ?? ''
+    question = known.question ?? ''
+    replied ||= known.replied ?? false
   }
   return {
     title: '',
@@ -555,4 +602,17 @@ export function agyInterruptedSince(transcript: unknown, since: number): boolean
     if (at >= since) return true
   }
   return false
+}
+
+export interface AgyQuotaTurn {
+  step: number
+  pane: string
+  terminal: string
+  /** The screen boundary of the banner check. Absent while unread: then only the picker probe runs. */
+  sequence?: number
+  before?: string[]
+  checked?: number
+  retryScreen?: boolean
+  eventStep?: number
+  event?: LostAccess
 }

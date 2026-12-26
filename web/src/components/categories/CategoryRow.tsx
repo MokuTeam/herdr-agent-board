@@ -4,13 +4,15 @@
 // field that adds one (the new-session window's folder field: lane-folder.ts) and, with two
 // profiles or more shown, its usual profile on a line of its own under them (a lane's + preselects
 // it in the new-session window). A lane an agent made up, not in the settings, can only be added
-// to them.
+// to them. While sub-lanes are on (#1251), a lane in the settings lists its sub-lanes under all of
+// that (SubLanes.tsx).
 import { type FocusEvent, type KeyboardEvent, type Ref, useLayoutEffect, useRef, useState } from 'react'
 import type { BoardCategory, Swatch } from '../../../../src/core/payload.ts'
 import { launchApi } from '../../api/launch.ts'
 import { useLatest } from '../../hooks/useLatest.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import {
+  CONFIRM_MS,
   confirmText,
   type FolderSources,
   renamed,
@@ -26,6 +28,7 @@ import { GripGlyph, TrashGlyph } from '../icons.tsx'
 import { FolderColumns, type FolderHandlers, FolderInput, FolderPop, Note } from '../launch/FolderPicker.tsx'
 import type { FieldNote, FolderView } from '../launch/folder-field.ts'
 import { laneFolder } from './lane-folder.ts'
+import { SubLaneList } from './SubLanes.tsx'
 
 /** POST /api/categories; true when it went through (a failure says why in a toast). */
 export type CategoryEdit = (body: Record<string, unknown>) => Promise<boolean>
@@ -46,6 +49,8 @@ export interface CategoryRowProps {
   profiles: { id: string; title: string }[] | null
   /** What its "+ folder" offers from while it is empty. */
   folders: FolderSources
+  /** While sub-lanes are on (#1251): sessions in a sub-lane of it now; none given: no sub-lanes shown. */
+  subCount?: ((sub: string) => number) | undefined
 }
 
 /** The title being typed: kept while the field has the focus, then until the board says anything new of the lane. */
@@ -55,10 +60,7 @@ interface TitleEdit {
   base: BoardCategory
 }
 
-/** How long delete asks before it asks no more. */
-const CONFIRM_MS = 4000
-
-export function CategoryRow({ category: c, count, edit, onPicked, folders, ...rest }: CategoryRowProps) {
+export function CategoryRow({ category: c, count, edit, onPicked, folders, subCount, ...rest }: CategoryRowProps) {
   const t = useT()
   const { toast } = useBoardContext()
   const [asking, setAsking] = useState<string | null>(null)
@@ -72,7 +74,9 @@ export function CategoryRow({ category: c, count, edit, onPicked, folders, ...re
       category: () => latest.current.c,
       folders: () => latest.current.folders,
       edit: body => latest.current.edit(body),
-      find: selector => row.current?.querySelector<HTMLElement>(selector) ?? null,
+      // The lane's own, not its sub-lanes' fields and columns (SubLanes.tsx) in the same row.
+      find: selector =>
+        [...(row.current?.querySelectorAll<HTMLElement>(selector) ?? [])].find(el => !el.closest('.sub-list')) ?? null,
     }),
   )
   const folder = useStore(lane.folder.view)
@@ -96,6 +100,7 @@ export function CategoryRow({ category: c, count, edit, onPicked, folders, ...re
       note={note}
       asking={asking}
       rowRef={row}
+      {...(subCount && { subs: { count: subCount, edit, folders } })}
       on={{
         pick(s) {
           setPicked({ hex: s.hex, base: c })
@@ -178,6 +183,11 @@ export interface CategoryRowViewProps {
   onSwatch?: () => void
   on?: RowHandlers
   rowRef?: Ref<HTMLDivElement>
+  /**
+   * While sub-lanes are on (#1251): its sub-lanes' counts, edits and what their "+ folder" offers
+   * (#1315); none: no sub-lanes shown.
+   */
+  subs?: { count(sub: string): number; edit: CategoryEdit; folders: FolderSources } | undefined
 }
 
 /** The row as drawn for one state. */
@@ -197,6 +207,7 @@ export function CategoryRowView(props: CategoryRowViewProps) {
     onSwatch,
     on,
     rowRef,
+    subs,
   } = props
   const t = useT()
   const text = rowText(c, count, t)
@@ -312,6 +323,16 @@ export function CategoryRowView(props: CategoryRowViewProps) {
             ))}
           </select>
         </label>
+      )}
+      {subs && c.configured && (
+        <SubLaneList
+          lane={c}
+          swatches={swatches}
+          disabled={disabled}
+          count={subs.count}
+          edit={subs.edit}
+          folders={subs.folders}
+        />
       )}
       <div className="palette" hidden={!paletteOpen}>
         {swatches.map(s => (

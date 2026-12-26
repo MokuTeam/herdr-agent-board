@@ -77,6 +77,14 @@ test('flags with values, repeated ones, bare ones and words', () => {
   assert.throws(() => parseArgs(['--project']), TimeError)
 })
 
+test('--client lane/sub is its lane while sub-lanes are on (#1251): time stays per lane; off, as typed', () => {
+  assert.equal(parseArgs(['--client', 'bb/ui'], { subLanes: true }).one('--client'), 'bb')
+  assert.equal(parseArgs(['--client', 'bb'], { subLanes: true }).one('--client'), 'bb')
+  assert.equal(parseArgs(['--client', 'bb/ui']).one('--client'), 'bb/ui')
+  // Only --client: a project's or a description's slash is its own.
+  assert.equal(parseArgs(['--project', 'a/b'], { subLanes: true }).one('--project'), 'a/b')
+})
+
 test('time off: the command says how to turn it on', async () => {
   isolatedHome()
   assert.equal(await keyOf(run({ language: 'en' } as unknown as Config, ['list'])), 'time.err.off')
@@ -1168,4 +1176,61 @@ test('a project entered nowhere ([]): nothing of it to enter, posted nowhere; a 
     changed.map((e: { id: string }) => e.id),
     [support.id],
   )
+})
+
+test('--future accepts a start up to 366 days ahead on add, edit and move; without it the refusal stays and names --future', async () => {
+  const { cfg } = await setUp()
+  const aheadArgs = [
+    'add',
+    '--project',
+    'Support',
+    '--start',
+    '2026-11-05 10:00',
+    '--hours',
+    '3.5',
+    '--billable',
+    'Case 10001 X: planned',
+  ]
+  try {
+    await run(cfg, aheadArgs)
+    assert.fail('expected range refusal')
+  } catch (err) {
+    assert.ok(err instanceof TimeError)
+    assert.equal(err.key, 'time.err.whenRange')
+    assert.match(err.message, /--future/)
+  }
+  assert.match(translator('ru')('time.err.whenRange', { value: '2026-11-05' }), /--future/)
+
+  const made = await jsonOf(cfg, ['add', '--future', ...aheadArgs.slice(1)])
+  assert.equal(made.date, '2026-11-05')
+  assert.deepEqual(made.posts, [])
+  assert.equal((await jsonOf(cfg, ['list', '--from', '2026-11-05', '--to', '2026-11-05'])).length, 1)
+  assert.deepEqual((await jsonOf(cfg, ['day', '2026-10-29'])).days, [])
+
+  assert.equal(
+    await keyOf(
+      run(cfg, ['add', '--future', '--project', 'Support', '--start', '2062-01-01T09:00:00Z', '--minutes', '15', 'X']),
+    ),
+    'time.err.whenRange',
+  )
+  assert.equal(
+    await keyOf(
+      run(cfg, ['add', '--future', '--project', 'Support', '--start', '2025-01-01T09:00:00Z', '--minutes', '15', 'X']),
+    ),
+    'time.err.whenRange',
+  )
+
+  assert.equal(await keyOf(run(cfg, ['edit', made.id, '--start', '2026-11-06 09:00'])), 'time.err.whenRange')
+  const edited = await jsonOf(cfg, ['edit', made.id, '--future', '--start', '2026-11-06 09:00'])
+  assert.equal(edited.date, '2026-11-06')
+
+  assert.equal(await keyOf(run(cfg, ['move', made.id, '2026-11-07'])), 'time.err.whenRange')
+  const moved = await jsonOf(cfg, ['move', made.id, '2026-11-07', '--future'])
+  assert.equal(moved.date, '2026-11-07')
+  assert.equal(await keyOf(run(cfg, ['move', made.id, '2025-01-01', '--future'])), 'time.err.whenRange')
+
+  for (const sub of ['add', 'edit', 'move']) {
+    const lines = await run(cfg, [sub, '--help'])
+    assert.match(lines.join('\n'), /--future/, sub)
+  }
 })

@@ -14,6 +14,9 @@ export const NODE_API = 1
 /** Header the master sends on authenticated door requests to advertise its public board URL (#744). */
 export const MASTER_BOARD_URL_HEADER = 'x-master-board-url'
 
+/** When the master sent a terminal's request (#1500) or a browser view's (#1605), in ms on the node's own clock; a node of an older board does not read it. */
+export const TERM_SENT_HEADER = 'x-term-sent'
+
 export interface DoorRoute {
   method: 'GET' | 'POST' | 'PUT'
   /**
@@ -25,6 +28,12 @@ export interface DoorRoute {
   /** Served on the door only (server/routes/node.ts), not by the board's route list. */
   door?: true
 }
+
+export const AGY_CONTINUATION_RECEIPT = '/api/node/agy-continuation-receipt'
+/** Whether a node's Codex session took a message its master could not confirm in time (#1151). Reads only. */
+export const CODEX_DELIVERY_RECEIPT = '/api/node/codex-delivery-receipt'
+/** Whether the Codex in a node's pane is still the one a message was written for, and its session (#1407). Reads only. */
+export const CODEX_NOW = '/api/node/codex-now'
 
 /** A session's key in the path as it came: one segment, percent-encoded. */
 const KEY = '[^/]+'
@@ -54,6 +63,8 @@ export const DOOR_ROUTES: readonly DoorRoute[] = [
   { method: 'POST', path: '/api/sleep' },
   { method: 'POST', path: '/api/move' },
   { method: 'POST', path: '/api/archive' },
+  // The node's own archive, for the list of every machine's (#1576).
+  { method: 'GET', path: '/api/archive' },
   { method: 'POST', path: '/api/todos' },
   // The terminal: its stream is a GET, the rest are POSTs.
   { method: 'GET', path: new RegExp(`^/api/term/${KEY}/(agent|shell)/stream$`) },
@@ -75,11 +86,14 @@ export const DOOR_ROUTES: readonly DoorRoute[] = [
   { method: 'POST', path: '/api/schedule' },
   // The owner's answer to a secret form of a node session.
   { method: 'POST', path: /^\/api\/secret\/[0-9a-f]{12}$/ },
-  // A launch's card: trust, dismiss.
+  // A launch's card: trust, close its tab (only while it waits for a dialog, #805), dismiss.
   { method: 'GET', path: '/api/launch/options' },
-  { method: 'POST', path: /^\/api\/launch\/[\w-]+\/(trust|dismiss)$/ },
+  { method: 'POST', path: /^\/api\/launch\/[\w-]+\/(trust|close|dismiss)$/ },
   // The node's facts (6.3) and a start from the master (6.4), on this door only.
   { method: 'GET', path: '/api/node/status', door: true },
+  { method: 'POST', path: AGY_CONTINUATION_RECEIPT, door: true },
+  { method: 'POST', path: CODEX_DELIVERY_RECEIPT, door: true },
+  { method: 'POST', path: CODEX_NOW, door: true },
   { method: 'POST', path: WORKDESK_NODE_REMINDER, door: true },
   { method: 'GET', path: WORKDESK_NODE_SESSIONS, door: true },
   { method: 'POST', path: '/api/node/launch', door: true },
@@ -98,14 +112,17 @@ export const DOOR_ROUTES: readonly DoorRoute[] = [
   { method: 'POST', path: /^\/api\/node\/sink\/[a-z0-9][a-z0-9_-]{0,39}$/, door: true },
   // The master revokes this node (#510, 11.4): its sessions to sleep when asked, then it is forgotten.
   { method: 'POST', path: '/api/node/leave', door: true },
-  // A session moved to or from another device (#616): the source's pack, a file of it, the call-off
-  // and the finish; the target's check, a blob by its hash, the commit, the settle, its start's state.
+  // A session moved to or from another device (#616): the source's pack, its call-off by
+  // the move's id (#1482), a file of it, the call-off, the hold and the finish; the target's check, a blob
+  // by its hash, the commit, what came of it (#1529), the settle, its start's state.
   { method: 'POST', path: '/api/node/move/out', door: true },
+  { method: 'POST', path: '/api/node/move/out/abort', door: true },
   { method: 'GET', path: new RegExp(`^/api/node/move/out/${MOVE_SESSION}/file/\\d{1,5}$`), door: true },
-  { method: 'POST', path: new RegExp(`^/api/node/move/out/${MOVE_SESSION}/(abort|finish)$`), door: true },
+  { method: 'POST', path: new RegExp(`^/api/node/move/out/${MOVE_SESSION}/(abort|hold|finish)$`), door: true },
   { method: 'POST', path: '/api/node/move/in/check', door: true },
   { method: 'PUT', path: /^\/api\/node\/move\/in\/blob\/[0-9a-f]{64}$/, door: true },
   { method: 'POST', path: '/api/node/move/in/commit', door: true },
+  { method: 'POST', path: '/api/node/move/in/outcome', door: true },
   { method: 'POST', path: '/api/node/move/in/settle', door: true },
   { method: 'GET', path: /^\/api\/node\/move\/in\/launch\/[\w-]{1,64}$/, door: true },
   // The plugin at the master's commit (#590, 6.2): its archive, then `{ commit, sha256 }`.

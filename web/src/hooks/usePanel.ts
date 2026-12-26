@@ -29,6 +29,7 @@ export interface PanelControls {
   /** The place menu is up from this panel's button. */
   menuOpen: boolean
   togglePlaceMenu(button: HTMLElement): void
+  setPinned(pinned: boolean): void
   close(): void
 }
 
@@ -56,6 +57,9 @@ export function usePanel({ open, modal = false, chat = false, tool, onClose, abo
 
   const [controls] = useState(() => ({
     togglePlaceMenu: (button: HTMLElement) => place.menu.toggle(motion, button),
+    setPinned: (pinned: boolean) => {
+      motion.pinned = pinned
+    },
     close: () => motion.close(),
   }))
   return { ref, shown, chrome, over, menuOpen: menu.expanded === motion, ...controls }

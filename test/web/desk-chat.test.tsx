@@ -141,6 +141,8 @@ beforeAll(async () => {
     Object.defineProperty(MiniElement.prototype, name, { value() {}, configurable: true })
   // The board's keys look the panel up by its id, and ask whether a search field has the focus.
   Reflect.set(dom.document, 'getElementById', (id: string) => byId(id) ?? null)
+  // The composer asks for the page's local dictation mark (#1276): there is none on this page.
+  Reflect.set(dom.document, 'querySelector', () => null)
   Reflect.set(globalThis, 'HTMLInputElement', class {})
   // …and asks the window what is selected as a key goes down in a field: nothing.
   Reflect.set(dom.window, 'getSelection', () => ({
@@ -198,6 +200,7 @@ afterAll(async () => {
   await new Promise(done => setTimeout(done, 20))
   for (const name of ['attachEvent', 'detachEvent']) Reflect.deleteProperty(MiniElement.prototype, name)
   Reflect.deleteProperty(dom.document, 'getElementById')
+  Reflect.deleteProperty(dom.document, 'querySelector')
   Reflect.set(globalThis, 'HTMLInputElement', saved.HTMLInputElement)
   Reflect.deleteProperty(dom.window, 'getSelection')
   dom.uninstall()

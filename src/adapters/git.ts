@@ -1,10 +1,12 @@
 // Git, read-only: the checkout a folder is in, and a bounded view of its changes.
 import { execFile } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
-import { type GitIdentity, identityOf } from '../core/git-access.ts'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { GIT_PLACE, type GitIdentity, identityOf } from '../core/git-access.ts'
+import { parseStatus } from '../core/git-status.ts'
 import { ARCHIVE_COMMIT_FILE } from '../core/node-texts.ts'
 import { repoAddress } from '../core/portable.ts'
+import { realOrNearest } from './own-files.ts'
 import { run } from './process.ts'
 
 export { ARCHIVE_COMMIT_FILE }
@@ -17,7 +19,8 @@ interface GitOutput {
 }
 
 export type CheckoutChanges =
-  | { available: false }
+  /** `own`: files of the board's own are among them, and the caller may not see those. */
+  | { available: false; own?: true }
   | {
       available: true
       root: string
@@ -27,6 +30,17 @@ export type CheckoutChanges =
       truncated: boolean
       collectedAt: number
     }
+
+/**
+ * The environment of every git the board runs: this process's, `more` over it, without the
+ * variables that would win over `-C <dir>` (#1421). Git sets them for a hook, so a board or a
+ * `board` command started from one read, and wrote into, the hook's repository instead of `dir`'s.
+ */
+export function gitEnv(more: Record<string, string | undefined> = {}): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = { ...process.env }
+  for (const k of GIT_PLACE) delete env[k]
+  return { ...env, ...more }
+}
 
 function git(cwd: string, args: string[]): Promise<GitOutput> {
   return new Promise((done, fail) => {
@@ -47,7 +61,7 @@ function git(cwd: string, args: string[]): Promise<GitOutput> {
         encoding: 'utf8',
         timeout: 5000,
         maxBuffer: LIMIT,
-        env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_EXTERNAL_DIFF: '', GIT_PAGER: '' },
+        env: gitEnv({ GIT_OPTIONAL_LOCKS: '0', GIT_EXTERNAL_DIFF: '', GIT_PAGER: '' }),
       },
       (err, stdout) => {
         if (err && (err as NodeJS.ErrnoException).code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER')
@@ -58,8 +72,12 @@ function git(cwd: string, args: string[]): Promise<GitOutput> {
   })
 }
 
-/** A bounded, read-only view of the checkout containing the session's cwd. */
-export async function checkoutChanges(cwd: unknown): Promise<CheckoutChanges> {
+/**
+ * A bounded, read-only view of the checkout containing the session's cwd. `own` (only for a
+ * listener that keeps them back): whether a path is one of the board's own files; a checkout that is
+ * one, or that shows a change to one, is not shown.
+ */
+export async function checkoutChanges(cwd: unknown, own?: (path: string) => boolean): Promise<CheckoutChanges> {
   if (!cwd || typeof cwd !== 'string') return { available: false }
   try {
     const top = (await git(cwd, ['rev-parse', '--show-toplevel'])).text.trim()
@@ -75,6 +93,12 @@ export async function checkoutChanges(cwd: unknown): Promise<CheckoutChanges> {
     const [branch, status, diff] = runs
     if (branch.status !== 'fulfilled' || status.status !== 'fulfilled' || diff.status !== 'fulfilled')
       return { available: false }
+    if (own) {
+      const named = parseStatus(status.value.text).flatMap(f => (f.from === null ? [f.path] : [f.from, f.path]))
+      if ([root, ...named.map(name => join(root, name))].some(own)) return { available: false, own: true }
+      // a status cut at the limit does not name every file the diff shows
+      if (status.value.truncated) diff.value.text = ''
+    }
     return {
       available: true,
       root,
@@ -106,7 +130,10 @@ export async function isCheckout(cwd: unknown): Promise<boolean> {
 
 /** The git checkout a folder is in: { root, branch }, or null. */
 export async function gitInfo(dir: string): Promise<{ root: string; branch: string } | null> {
-  const r = await run('git', ['-C', dir, 'rev-parse', '--show-toplevel', '--abbrev-ref', 'HEAD'], { timeout: 5000 })
+  const r = await run('git', ['-C', dir, 'rev-parse', '--show-toplevel', '--abbrev-ref', 'HEAD'], {
+    timeout: 5000,
+    env: gitEnv(),
+  })
   if (r.code !== 0) return null
   const [root, branch] = r.stdout.trim().split(/\r?\n/)
   return root ? { root: resolve(root), branch: branch ?? '' } : null
@@ -114,7 +141,7 @@ export async function gitInfo(dir: string): Promise<{ root: string; branch: stri
 
 /** The commit a checkout is on, for a base when it has no branch (detached), or null. */
 export async function headCommit(dir: string): Promise<string | null> {
-  const r = await run('git', ['-C', dir, 'rev-parse', 'HEAD'], { timeout: 5000 })
+  const r = await run('git', ['-C', dir, 'rev-parse', 'HEAD'], { timeout: 5000, env: gitEnv() })
   return r.code === 0 && r.stdout.trim() ? r.stdout.trim() : null
 }
 
@@ -137,6 +164,7 @@ export async function archiveCommit(dir: string, commit: string): Promise<Uint8A
         stdout: 'pipe',
         stderr: 'ignore',
         windowsHide: true,
+        env: gitEnv(),
       },
     )
     // a git that hangs (a lock, a network filesystem) does not hold the form for good
@@ -180,6 +208,7 @@ export function archiveStamp(dir: string): string | null {
 export async function repoRoot(dir: string): Promise<string | null> {
   const r = await run('git', ['-C', dir, 'rev-parse', '--path-format=absolute', '--git-common-dir'], {
     timeout: 5000,
+    env: gitEnv(),
   })
   if (r.code !== 0) return null
   const common = resolve(r.stdout.trim())
@@ -279,6 +308,20 @@ export async function checkoutFacts(dir: string): Promise<CheckoutFacts | null> 
     clean: !status.truncated && status.text.trim() === '',
     headPushed: !!pushed && pushed.commit === head,
   }
+}
+
+/**
+ * Where the folder `cwd` is below its checkout's `root`, with '/' between: '' for the root itself,
+ * null when it is not below it. Git gives the root's real path, and `cwd` may go through a symlink
+ * (every folder under /var or /tmp does on macOS): when it does not look below the root as written,
+ * the real paths of both say (#1124).
+ */
+export function checkoutSubdir(root: string, cwd: string): string | null {
+  const below = (from: string, to: string): string | null => {
+    const path = relative(from, to)
+    return path === '..' || path.startsWith(`..${sep}`) || isAbsolute(path) ? null : path.split(sep).join('/')
+  }
+  return below(root, cwd) ?? below(realOrNearest(root), realOrNearest(cwd))
 }
 
 /**

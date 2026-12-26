@@ -20,7 +20,7 @@ import {
 import type { MokupilotLauncher } from './mokupilot.ts'
 import type { MokupilotMode } from './mokupilot-mode.ts'
 import type { Translator } from './types.ts'
-import type { WakeState } from './wake/status.ts'
+import type { SetAside, WakeState } from './wake/status.ts'
 
 const english = translator('en')
 
@@ -87,6 +87,37 @@ export function skillAction(installed: string | null | undefined, source: string
   if (installed === null || installed === undefined) return 'write'
   if (!installed.includes(SKILL_MARK)) return 'foreign'
   return installed.replace(/\r\n/g, '\n') === String(source ?? '').replace(/\r\n/g, '\n') ? 'same' : 'write'
+}
+
+/** One installed agent's board skills, as `board doctor` tells them (#711, adapters/skill-facts.ts). */
+export interface AgentSkills {
+  id: string
+  /** The agent as the line names it: "Antigravity CLI". */
+  agent: string
+  /** `old`: a copy of ours that is not this code's; `foreign`: someone else's of that name. */
+  skills: { name: string; state: 'current' | 'old' | 'missing' | 'foreign' }[]
+  /** The install that puts them right, run in the plugin's folder. */
+  install: string
+}
+
+/** A line per installed agent: which board skills it has, and whether they are this copy's (#711). */
+export function agentSkillChecks(agents: readonly AgentSkills[], t: Translator = english): SetupCheck[] {
+  return agents.map(({ id, agent, skills, install }) => {
+    const parts = (['current', 'old', 'missing', 'foreign'] as const).flatMap(state => {
+      const names = skills.filter(s => s.state === state).map(s => s.name)
+      return names.length ? [t(`setup.skills.${state}`, { names: names.join(', ') })] : []
+    })
+    const ours = skills.some(s => s.state === 'old' || s.state === 'missing')
+    const foreign = skills.some(s => s.state === 'foreign')
+    return {
+      id: `skills:${id}`,
+      level: ours || foreign ? 'warn' : 'ok',
+      title: t('setup.skills.title', { agent }),
+      detail: parts.join('; ') || t('setup.skills.none'),
+      fix: ours ? t('setup.skills.fix') : foreign ? t('setup.skill.foreignFix') : '',
+      code: ours ? install : '',
+    }
+  })
 }
 
 // ------------------------------------------------------------------ herdr's config.toml
@@ -218,6 +249,12 @@ export interface SetupFacts {
   configError?: string
   /** Effective paths of this process; other writers' environments are not guessed. */
   cardStore?: CardStore | { error: string }
+  /**
+   * The node's masters.json (#1232, adapters/node-store.ts mastersFileState): whether it reads, whether
+   * the board puts its good copy back, the damaged files set aside. None: no masters.json and nothing
+   * set aside.
+   */
+  nodeMasters?: { file: string; reads: boolean; heals: boolean; damaged: string[] } | null
   /** The Node version the runtime reports (Bun: the Node version it is compatible with). */
   node: string
   binDir: string
@@ -256,6 +293,8 @@ export interface SetupFacts {
     log: string
     wakeUrlSet: boolean
     takenOver?: number
+    /** Session files set aside as damaged and still there (#1234, core/wake/status.ts). */
+    setAside?: SetAside[]
   } | null
   launcher: LauncherFacts | null
   /** How the board would start MokuPilot (adapters/setup-facts.ts mokupilotCommand); none: not looked for. */
@@ -285,12 +324,24 @@ export interface SetupCheck {
   detail: string
   fix: string
   code: string
+  /** It is about another computer than the one checked: the page leaves that one's name off its row (#761). */
+  elsewhere?: true
+}
+
+/** Who asks a master with nodes for its checks, and what its nodes say (#761). */
+export interface SetupView {
+  /** The page is open on another computer than this one. */
+  away: boolean
+  /** One of the nodes reports MokuPilot installed. */
+  nodePilot: boolean
 }
 
 /** What the board payload says of the checks: how many need a look, and which (in English, so a language switch is no news). */
 export interface SetupSummary {
   todo: number
   sig: string
+  /** The computer checked, by its name among the devices: only on a board with nodes (#761). */
+  machine?: string
 }
 
 // ------------------------------------------------------------------ the checks
@@ -303,9 +354,10 @@ const samePath = (a: unknown, b: unknown): boolean => !!a && !!b && normPath(a) 
 /**
  * What is set up and what is not, from the facts: a list of checks in the language of `t`. level:
  * ok; error (the board misses something it needs); warn (a part of it does not work); off
- * (optional and not set up: what it would give); na (not on this platform).
+ * (optional and not set up: what it would give); na (not on this platform). `view`: only for the
+ * page of a master with nodes, where MokuPilot belongs on the computer a call is made from.
  */
-export function checkSetup(facts: SetupFacts, t: Translator = english): SetupCheck[] {
+export function checkSetup(facts: SetupFacts, t: Translator = english, view?: SetupView): SetupCheck[] {
   const out: SetupCheck[] = []
   const add = (id: string, level: SetupLevel, title: string, detail = '', fix = '', code = ''): void => {
     out.push({ id, level, title, detail, fix, code })
@@ -327,6 +379,26 @@ export function checkSetup(facts: SetupFacts, t: Translator = english): SetupChe
       t('setup.config.unreadableFix'),
     )
   }
+
+  // The node's masters.json (#1232): damaged now (by a crash, or a hand edit with a slip in it, #1416),
+  // or found damaged and put back from its good copy.
+  const masters = facts.nodeMasters
+  if (masters && !masters.reads)
+    add(
+      'masters',
+      masters.heals ? 'warn' : 'error',
+      t('setup.masters.damaged'),
+      t(masters.heals ? 'setup.masters.damagedDetail' : 'setup.masters.lostDetail', { file: masters.file }),
+      masters.heals ? '' : t('setup.masters.lostFix'),
+    )
+  else if (masters?.damaged.length)
+    add(
+      'masters',
+      'warn',
+      t('setup.masters.restored'),
+      t('setup.masters.restoredDetail', { files: masters.damaged.join(', ') }),
+      t('setup.masters.restoredFix'),
+    )
 
   const store = facts.cardStore
   if (store) {
@@ -556,13 +628,9 @@ export function checkSetup(facts: SetupFacts, t: Translator = english): SetupChe
   if (w) {
     const port = { port: w.port }
     const log = { file: w.log }
-    if (w.state === 'running' || w.state === 'starting')
-      add(
-        'wake',
-        'ok',
-        t(w.state === 'running' ? 'setup.wake.running' : 'setup.wake.starting'),
-        t('setup.wake.runningDetail', { ...port, n: w.asleep }),
-      )
+    if (w.state === 'running')
+      add('wake', 'ok', t('setup.wake.running'), t('setup.wake.runningDetail', { ...port, n: w.asleep }))
+    else if (w.state === 'starting') add('wake', 'ok', t('setup.wake.starting'))
     else if (w.state === 'off') add('wake', 'off', t('setup.wake.newOff'), '', t('setup.wake.newOffFix'))
     else if (w.state === 'crashed')
       add('wake', 'error', t('setup.wake.crashed'), w.error ?? '', t('setup.wake.crashedFix', log))
@@ -579,6 +647,18 @@ export function checkSetup(facts: SetupFacts, t: Translator = english): SetupChe
     else if (w.state === 'portTaken')
       add('wake', 'error', t('setup.wake.portTaken', port), '', t('setup.wake.portTakenFix'))
     else add('wake', 'warn', t('setup.wake.notAnswering', port), w.error ?? '', t('setup.wake.notAnsweringFix', log))
+    // Session files that did not read (#1234): started from their good copy, or with none.
+    for (const copy of [true, false]) {
+      const files = w.setAside?.filter(a => a.copy === copy).map(a => a.file)
+      if (!files?.length) continue
+      add(
+        copy ? 'wakeRestored' : 'wakeForgot',
+        'warn',
+        t(copy ? 'setup.wake.restored' : 'setup.wake.forgot'),
+        t('setup.wake.setAsideDetail', { files: files.join(', ') }),
+        t(copy ? 'setup.wake.restoredFix' : 'setup.wake.forgotFix'),
+      )
+    }
     // On (and not held), the board talks to wake on its port, not at wakeUrl.
     const on = w.state !== 'off' && w.state !== 'held'
     if (on && w.wakeUrlSet) add('wakeUrl', 'na', t('setup.wake.urlUnused'))
@@ -702,7 +782,18 @@ export function checkSetup(facts: SetupFacts, t: Translator = english): SetupChe
         t('setup.mokupilot.missingFix'),
         snippet,
       )
-    else
+    else if (view?.away && !view.nodePilot)
+      out.push({
+        id: 'mokupilot',
+        level: 'off',
+        title: t('setup.mokupilot.away'),
+        detail: t('setup.mokupilot.offDetail'),
+        fix: '',
+        code: '',
+        elsewhere: true,
+      })
+    // Where a node has it, there is nothing to set up here.
+    else if (!view?.nodePilot)
       add(
         'mokupilot',
         'off',

@@ -12,6 +12,7 @@ import {
   staleFlagsLine,
   withMasterFlags,
 } from '../../src/core/master-flags.ts'
+import { timeConfig } from '../../src/core/time.ts'
 import { todosConfig } from '../../src/core/todos.ts'
 import { watchesConfig } from '../../src/core/watches.ts'
 import { threadsConfig } from '../../src/core/work-threads.ts'
@@ -41,6 +42,22 @@ test('the wire keeps known keys and fields of their kind only', () => {
   expect(masterFlagsWireOf({ master: 'laptop' })).toBeNull()
   expect(masterFlagsOf({ ...ALL, at: 5 })?.at).toBe(5)
   expect(masterFlagsOf(ALL)).toBeNull()
+})
+
+test("the master's time.zone (#1570): kept when it is a zone, read as the node's with time still off", () => {
+  const wire = masterFlagsWireOf({ master: 'laptop', on: [], zone: 'Asia/Tokyo' })
+  expect(wire).toEqual({ master: 'laptop', on: [], zone: 'Asia/Tokyo' })
+  for (const zone of ['Mars/Olympus', '', 7, null])
+    expect(masterFlagsWireOf({ master: 'laptop', on: [], zone })).toEqual({ master: 'laptop', on: [] })
+  expect(sameFlags(wire, { master: 'laptop', on: [] })).toBe(false)
+
+  const read = (own: Record<string, unknown>) => withMasterFlags(own, wire).time
+  expect(read({})).toEqual({ on: false, zone: 'Asia/Tokyo' })
+  expect(timeConfig(read({}))).toBeNull()
+  expect(read({ time: false })).toEqual({ on: false, zone: 'Asia/Tokyo' })
+  // The node's own section stays: turned on there, or off with a zone of its own.
+  for (const time of [true, { zone: 'Europe/Kyiv' }, { on: false, zone: 'Europe/Kyiv' }])
+    expect(read({ time })).toBe(time)
 })
 
 test('sameFlags ignores when they came', () => {

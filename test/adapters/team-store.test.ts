@@ -29,11 +29,14 @@ import {
   dropThreadOutbox,
   dropThreadReactions,
   ensureKey,
+  goneChannel,
   type InboxItem,
+  KEEP_DELETED_CHANNELS,
   KEEP_PER_PEER,
   keepDraftFile,
   keepJoinedKey,
   markAcked,
+  noteLeaveTaken,
   readChannelNotices,
   readDrafts,
   readInbox,
@@ -182,10 +185,12 @@ test('the log is rotated at 1 MiB, keeping one previous file (#231)', () => {
   writeFileSync(file, `${'y'.repeat(AUDIT_MAX_BYTES)}\n`)
   audit('again', A)
   expect(readFileSync(`${file}.1`, 'utf8').startsWith('y')).toBe(true)
-  expect(readdirSync(stateDir()).filter(f => f.startsWith('team-audit'))).toEqual([
-    'team-audit.jsonl',
-    'team-audit.jsonl.1',
-  ])
+  // Sorted: a folder is not listed in name order on every file system.
+  expect(
+    readdirSync(stateDir())
+      .filter(f => f.startsWith('team-audit'))
+      .sort(),
+  ).toEqual(['team-audit.jsonl', 'team-audit.jsonl.1'])
   for (let i = 0; i < 20; i++) audit('small', A)
   expect(existsSync(`${file}.2`)).toBe(false)
   expect(statSync(file).size).toBeLessThan(AUDIT_MAX_BYTES)
@@ -321,6 +326,45 @@ test('channel purge helpers and notice outbox (#854): remove only target thread,
   expect(readChannelNotices()[0]?.state).toBe('acked')
   expect(refuseChannelNotice(msgOf(nEnv).id, 'not_member', 7)).toBe(false)
   expect(readThreads()[keepKey]?.id).toBe('general')
+})
+
+test('a deleted channel is remembered (#856): through later changes of the threads and the notices, the latest ones only', async () => {
+  isolatedHome()
+  const me = await generateKey()
+  const key = (n: number): string => `team/${String(n).padStart(8, '0')}-2222-4333-8444-555555555555`
+  // A file from before #856 has none.
+  changeThreads(() => {})
+  expect(goneChannel(key(1))).toBeNull()
+  changeThreads((_, gone) => {
+    gone[key(1)] = 1
+  })
+  const env = await question(me, A, 'channel notice')
+  addChannelNotices([{ env, id: msgOf(env).id, to: A, state: 'queued', at: 1 }])
+  setChannelNoticeState(msgOf(env).id, 'acked', 5)
+  changeThreads(() => {})
+  expect(goneChannel(key(1))).toBe(1)
+  expect(goneChannel(key(2))).toBeNull()
+  expect(readChannelNotices()).toHaveLength(1)
+  changeThreads((_, gone) => {
+    for (let n = 2; n <= KEEP_DELETED_CHANNELS + 1; n++) gone[key(n)] = n
+  })
+  expect(goneChannel(key(1))).toBeNull()
+  expect(goneChannel(key(2))).toBe(2)
+  expect(goneChannel(key(KEEP_DELETED_CHANNELS + 1))).toBe(KEEP_DELETED_CHANNELS + 1)
+
+  // Ones this board left (#1422) are kept with them, under the one limit, whichever came last.
+  const left = { at: KEEP_DELETED_CHANNELS + 2, by: A, told: { [A]: 'n-1', other: 'n-2' } }
+  changeThreads((_, gone) => {
+    gone[key(1)] = left
+  })
+  expect(goneChannel(key(1))).toEqual(left)
+  expect(goneChannel(key(2))).toBeNull()
+  expect(goneChannel(key(3))).toBe(3)
+  noteLeaveTaken('n-3', 7)
+  expect(goneChannel(key(1))).toEqual(left)
+  noteLeaveTaken('n-1', 7)
+  expect(goneChannel(key(1))).toEqual({ ...left, told: { [A]: 7, other: 'n-2' } })
+  expect(goneChannel(key(3))).toBe(3)
 })
 
 test('joinTeam and leaveTeam refuse a broken config.json with the parse error and leave it byte for byte; missing file gets defaults', () => {

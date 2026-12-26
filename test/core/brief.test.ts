@@ -1,4 +1,4 @@
-import { test } from 'bun:test'
+import { expect, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { BRIEF_VERSION, brief, calendarBrief, decisionsBrief, herdrLine, waitReminder } from '../../src/core/brief.ts'
 import { t, useLanguage } from '../../src/core/lang.ts'
@@ -241,4 +241,51 @@ test('only explicitly configured native executors get Workdesk guidance in both 
       }
     }
   }
+})
+
+test("brief with sub-lanes on (#1251): its sub-lane with its lane, and each lane's; off, as before", () => {
+  const subs = {
+    categories: [
+      {
+        id: 'acme',
+        title: 'Acme',
+        color: 'blue',
+        paths: ['C:\\Clients'],
+        subLanes: [{ id: 'ui', paths: ['C:\\Clients\\Web'] }],
+      },
+      { id: 'other', title: 'Other', color: 'gray', paths: [] },
+    ],
+  } as unknown as Config
+  const on = { ...subs, subLanes: true } as unknown as Config
+  assert.match(
+    brief(on, { category: 'acme', subLane: 'ui' }, 'C:\\X'),
+    /Now: acme\/ui\. Known: acme \(Acme; acme\/ui\), other \(Other\)\./,
+  )
+  assert.match(brief(on, null, 'C:\\Clients\\Web\\x'), /Now: acme\/ui \(guessed from the folder/)
+  // A sub-lane goes only with the card's own lane.
+  assert.match(brief(on, { subLane: 'ui' }, 'C:\\Clients'), /Now: acme \(guessed/)
+  // Off: nothing of them.
+  assert.match(
+    brief(subs, { category: 'acme', subLane: 'ui' }, 'C:\\X'),
+    /Now: acme\. Known: acme \(Acme\), other \(Other\)\./,
+  )
+  assert.match(brief(subs, null, 'C:\\Clients\\Web\\x'), /Now: acme \(guessed from the folder/)
+})
+
+test('an owner service with the answer grant: one line on --service-ok and what never to mark (#1402)', () => {
+  const cfg = { categories: [] }
+  const said = (services: boolean | 'confirm') =>
+    brief(cfg, null, '/x', {}, 'Claude', null, null, [], false, null, false, null, { services })
+  expect(said(false)).not.toContain('--service-ok')
+  expect(
+    said(true)
+      .split('\n')
+      .filter(l => l.includes('--service-ok')),
+  ).toHaveLength(1)
+  expect(said(true)).toContain('never mark money, logins and access, deletion, releases or messages to other people')
+  expect(said('confirm')).toContain('never money, logins and access, deletion, releases or messages to other people')
+  // Confirmations are spoken of only once some service may bring them (#1647).
+  expect(said(true)).not.toContain('--service-confirm')
+  expect(said('confirm')).toContain('--service-confirm (service_confirm) with --option: one release, login or access')
+  expect(said('confirm')).toContain('Never mark a question asking for a password, key or secret')
 })

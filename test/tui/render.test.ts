@@ -282,3 +282,21 @@ test('a column alone and a search say so in the title row, in both styles', () =
   build(alone)
   expect(plainRows(render(alone, BIG))[2]).toContain('[Needs me 1]')
 })
+
+test('a sub-lane (#1251): a small gray tag after the name, in both styles; without one, the board as before', () => {
+  const state = fixedState()
+  itemOf(state, 'k2').subLane = 'ui'
+  for (const size of [BIG, { columns: 80, rows: 30 }]) {
+    const line = plainRows(render(state, size)).find(row => row.includes('Привет мир'))
+    expect(line).toMatch(/Привет мир .*\/ui 3h/)
+  }
+  expect(render(state, { columns: 80, rows: 30 })).toContain('\x1b[90m/ui\x1b[0m')
+  // Selected, it keeps to the card's inverse.
+  state.sel = 'k2'
+  expect(render(state, BIG)).toContain('\x1b[7m/ui \x1b[0m')
+  expect(plainRows(render(state, { columns: 80, rows: 30 })).find(row => row.includes('Привет мир'))).toMatch(/\/ui 3h/)
+  const terminal = terminalState()
+  itemOf(terminal, 'k2').subLane = 'ui'
+  expect(plainRows(render(terminal, { columns: 160, rows: 40 })).some(row => /Привет мир .*\/ui/.test(row))).toBe(true)
+  expect(render(fixedState(), BIG)).not.toContain('/ui')
+})

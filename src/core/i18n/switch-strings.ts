@@ -35,6 +35,8 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.err.noSession':
       'Refused: herdr has not given the session id of “{name}” yet, so its conversation cannot be found. Try again in a moment',
     'switch.err.moving': 'Refused: “{name}” is being moved already',
+    'switch.err.leaving':
+      'Refused: “{name}” is on its way to another device. If that move was cut off, try again in an hour',
     'switch.moving':
       '“{name}” is being moved to the other agent: nothing is typed into its pane until the move ends. Try again in a minute',
     'switch.err.unfinished':
@@ -71,6 +73,8 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
       'Refused: wake is on but does not run, so it cannot be told to leave the pane alone. Start it (Settings → Sleep and wake), then switch',
     'switch.err.wakeOld':
       'Refused: wake started before board switch existed. Restart it (Settings → Sleep and wake), then switch',
+    'switch.err.wakeOldAsleep':
+      'Refused: “{name}” is asleep, and the wake that runs now is from an older build, which could wake it during the move. Restart wake (Settings → Sleep and wake), then switch',
     'switch.err.head': 'Refused: the head of the log {log} of “{name}” cannot be read: {why}',
     'switch.err.headOther': 'Refused: the log {log} of “{name}” names another session as its head: {head}',
     'switch.err.lostMark':
@@ -120,7 +124,21 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
       'Refused: this board is a node of {master}, so its sessions are moved from there (board switch on that board, or its page)',
     'switch.err.webDown': 'the web board does not answer, and board switch goes through it (board doctor)',
     'switch.ok': 'ok · moved “{name}” to {target} in pane {pane} ({session})',
+    'switch.startsOn': 'Model: {model}',
+    'switch.notBack':
+      'It last ran there on {last}, which may have no room for the whole conversation now. To pick it: /model {last} in the session, or --model {last} with the move',
     'switch.left': 'Not carried over as it was: {list}',
+    'switch.imagesLost': 'Images not carried over, each with a note in its place in the conversation ({count}): {list}',
+    'switch.imageLost': '{name} (step {step}): {why}',
+    'switch.imagesMore': 'and {n} more',
+    'switch.image.gone': 'its file is gone',
+    'switch.image.size': 'its file has another size than agy recorded',
+    'switch.image.notImage': 'its file is not a PNG, JPEG, GIF or WebP image',
+    'switch.image.large': 'its file is over the limit for one image',
+    'switch.image.total': 'the newer images of the conversation took the limit for all together',
+    'switch.image.place': "it is not a plain file in agy's own folder",
+    'switch.image.unread': 'its file could not be read',
+    'switch.image.noFile': 'agy kept neither the image nor a file of it',
     'switch.undone': 'Also: {list}',
     'switch.undone.tabLeft': 'pane {pane}, opened for the move, was left open: it shows no shell prompt',
     'switch.undone.tabClose': 'pane {pane}, opened for the move, could not be closed: {why}',
@@ -134,6 +152,8 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
       '“{name}” moved to {target}, but wake did not forget its old session ({why}): the web board asks wake again at every look, and has it hold the old session meanwhile',
     'switch.wakeIsOff': 'wake is off',
     'switch.recover.forgot': 'Wake forgot the old session of “{name}”: its move to {target} is finished',
+    'switch.gaveUp.willForget':
+      'Gave up waiting for wake: “{name}” moved to {target}, and the record of the move is removed. Wake did not forget its old session {session} yet ({why}): that is written down for wake, which forgets it at its next look or start. Do not wake it, as its conversation goes on in {target}',
     'switch.gaveUp.unforgotten':
       'Gave up waiting for wake: “{name}” moved to {target}, and the record of the move is removed. Wake still keeps its old session {session} asleep ({why}): do not wake it, as its conversation goes on in {target}',
     'switch.recover.targetUsed':
@@ -160,8 +180,9 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.profileAuto': 'Its last one in Claude Code, else the default',
     'switch.model': 'Model',
     'switch.modelDefault': 'the default of {target}',
+    'switch.modelBack': 'as before in {target}',
     'switch.trust': 'Trust the folder',
-    'switch.trustNote': 'Answers Yes if {target} asks whether to trust the session’s own folder',
+    'switch.trustNote': 'Answers Yes if {target} asks whether to trust the session’s own folder or its repository',
     'switch.travel':
       'What does not travel as it was (an image the other agent does not take, an agy step that had not settled) is listed by kind and count when the move ends. There is no undo: the same item on the moved card moves it back.',
     'switch.start': 'Switch to {target}',
@@ -181,7 +202,7 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
       'Press again to give the move up: the card stays with the source; while the source runs nowhere, its card is off the board and its schedule entries can be missed. The target stays a session of its own',
     'switch.card.gaveUp': 'Move given up: the card follows at the board’s next look',
     'switch.card.giveUpArmedWake':
-      'Press again to stop waiting for wake: the card stays where it moved. Wake is asked once more to forget the old session; if it does not, the record of the move goes, and wake still keeps the old session asleep: do not wake it',
+      'Press again to stop waiting for wake: the card stays where it moved. Wake is asked once more to forget the old session; if it does not, the record of the move goes, and wake forgets the old session at its next look or start',
     'switch.card.gaveUpWake': 'Stopped waiting for wake: the line goes at the board’s next look',
     'switch.card.moved': 'Moved to {target}',
     'switch.card.notMoved': 'Not moved to {target}',
@@ -225,6 +246,8 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
       'Отказ: id профиля {profile} не простое слово (буквы, цифры, . _ -), панели его не передать',
     'switch.err.noSession': 'Отказ: herdr ещё не дал id сессии «{name}», её разговор не найти. Попробуй чуть позже',
     'switch.err.moving': 'Отказ: «{name}» уже переносится',
+    'switch.err.leaving':
+      'Отказ: «{name}» переносится на другое устройство. Если тот перенос оборвался, попробуй снова через час',
     'switch.moving':
       '«{name}» сейчас переносится в другой агент: пока перенос не закончится, в его панель ничего не вводится. Попробуй через минуту',
     'switch.err.unfinished':
@@ -263,6 +286,8 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
       'Отказ: wake включён, но не работает, и ему не сказать оставить панель в покое. Запусти его (Settings → Sleep and wake), потом переноси',
     'switch.err.wakeOld':
       'Отказ: wake запущен до появления board switch. Перезапусти его (Settings → Sleep and wake), потом переноси',
+    'switch.err.wakeOldAsleep':
+      'Отказ: «{name}» спит, а запущенный wake из старой сборки и может разбудить её во время переноса. Перезапусти wake (Settings → Sleep and wake), потом переноси',
     'switch.err.head': 'Отказ: не читается голова лога {log} у «{name}»: {why}',
     'switch.err.headOther': 'Отказ: лог {log} у «{name}» называет головой другую сессию: {head}',
     'switch.err.lostMark':
@@ -308,7 +333,21 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
       'Отказ: эта доска узел {master}, и её сессии переносятся оттуда (board switch на той доске или её страница)',
     'switch.err.webDown': 'веб-доска не отвечает, а board switch идёт через неё (board doctor)',
     'switch.ok': 'ok · «{name}» перенесена в {target} в панели {pane} ({session})',
+    'switch.startsOn': 'Модель: {model}',
+    'switch.notBack':
+      'В прошлый раз там была {last}, но весь разговор в неё может уже не поместиться. Выбрать её: /model {last} в сессии или --model {last} при переносе',
     'switch.left': 'Перенесено не как было: {list}',
+    'switch.imagesLost': 'Картинки не перенесены, на месте каждой в разговоре стоит пометка ({count}): {list}',
+    'switch.imageLost': '{name} (шаг {step}): {why}',
+    'switch.imagesMore': 'и ещё {n}',
+    'switch.image.gone': 'файла больше нет',
+    'switch.image.size': 'размер файла не тот, что записал agy',
+    'switch.image.notImage': 'файл не картинка PNG, JPEG, GIF или WebP',
+    'switch.image.large': 'файл больше предела для одной картинки',
+    'switch.image.total': 'предел на все картинки заняли более новые',
+    'switch.image.place': 'это не обычный файл в папке самого agy',
+    'switch.image.unread': 'файл не прочитался',
+    'switch.image.noFile': 'agy не сохранил ни картинку, ни её файл',
     'switch.undone': 'Ещё: {list}',
     'switch.undone.tabLeft': 'панель {pane}, открытая для переноса, оставлена: в ней нет приглашения оболочки',
     'switch.undone.tabClose': 'панель {pane}, открытая для переноса, не закрылась: {why}',
@@ -323,6 +362,8 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
       '«{name}» перенесена в {target}, но wake не забыл её старую сессию ({why}): веб-доска просит wake снова при каждом просмотре и тем временем велит ему держать старую сессию',
     'switch.wakeIsOff': 'wake выключен',
     'switch.recover.forgot': 'Wake забыл старую сессию «{name}»: её перенос в {target} закончен',
+    'switch.gaveUp.willForget':
+      'Ждать wake больше не стали: «{name}» перенесена в {target}, запись о переносе удалена. Wake ещё не забыл её старую сессию {session} ({why}): это записано для него, и он забудет её при следующем просмотре или запуске. Не буди её, разговор продолжается в {target}',
     'switch.gaveUp.unforgotten':
       'Ждать wake больше не стали: «{name}» перенесена в {target}, запись о переносе удалена. Wake всё ещё хранит её старую сессию {session} спящей ({why}): не буди её, разговор продолжается в {target}',
     'switch.recover.targetUsed':
@@ -348,8 +389,9 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'switch.profileAuto': 'Последний в Claude Code, иначе по умолчанию',
     'switch.model': 'Модель',
     'switch.modelDefault': 'как по умолчанию в {target}',
+    'switch.modelBack': 'как раньше в {target}',
     'switch.trust': 'Доверять папке',
-    'switch.trustNote': 'Ответит «да», если {target} спросит, доверять ли собственной папке сессии',
+    'switch.trustNote': 'Ответит «да», если {target} спросит, доверять ли собственной папке сессии или её репозиторию',
     'switch.travel':
       'Что не перенеслось как было (картинка, которую другой агент не берёт, шаг agy, который не закончился), перечисляется по видам и числу в конце переноса. Отмены нет: тот же пункт на перенесённой карточке переносит её обратно.',
     'switch.start': 'Перенести в {target}',
@@ -370,7 +412,7 @@ export const SWITCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
       'Нажмите ещё раз, чтобы отказаться от переноса: карточка остаётся у исходной сессии; пока та нигде не запущена, карточки нет на доске и записи расписания могут не сработать. Целевая сессия остаётся отдельной',
     'switch.card.gaveUp': 'От переноса отказались: карточка догонит при следующем взгляде доски',
     'switch.card.giveUpArmedWake':
-      'Нажмите ещё раз, чтобы больше не ждать wake: карточка остаётся там, куда перенесена. Wake ещё раз попросят забыть старую сессию; если он не забудет, запись о переносе удаляется, а wake по-прежнему хранит старую сессию спящей: не будите её',
+      'Нажмите ещё раз, чтобы больше не ждать wake: карточка остаётся там, куда перенесена. Wake ещё раз попросят забыть старую сессию; если он не забудет, запись о переносе удаляется, а старую сессию wake забудет при следующем просмотре или запуске',
     'switch.card.gaveUpWake': 'Ждать wake больше не стали: строка уйдёт при следующем взгляде доски',
     'switch.card.moved': 'Перенесена в {target}',
     'switch.card.notMoved': 'Не перенесена в {target}',

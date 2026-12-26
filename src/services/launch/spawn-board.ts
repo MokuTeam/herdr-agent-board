@@ -17,7 +17,7 @@ import { herdr } from '../../adapters/herdr.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { pause } from '../../adapters/pacing.ts'
 import { type Env, inheritedProfileDir } from '../../adapters/profiles.ts'
-import { categoryFor, itemLane, resolveSpawnLane } from '../../core/categories.ts'
+import { itemLane, laneFor, resolveSpawnLane, resolveSpawnSub } from '../../core/categories.ts'
 import { parentProfile } from '../../core/item-profile.ts'
 import { t } from '../../core/lang.ts'
 import { type SpawnOptions, spawnLine } from '../../core/launch/spawn-args.ts'
@@ -25,6 +25,7 @@ import {
   callerOf,
   type Followed,
   launchBody,
+  nodeLine,
   outcomeOf,
   pinnedDevice,
   placeable,
@@ -33,6 +34,7 @@ import {
 import { LOCAL, nodesConfig } from '../../core/nodes.ts'
 import { isOwnerServiceKey } from '../../core/owner-services.ts'
 import { type Profile, spawnEnv } from '../../core/profiles.ts'
+import type { SpawnTrail } from '../../core/spawn-limits.ts'
 import type { Config, Item } from '../../core/types.ts'
 import { absoluteDir, profileRefusal } from './spawn-agent.ts'
 
@@ -61,6 +63,8 @@ export interface AskBoardDeps {
   profiles: Profile[]
   env: Env
   home: string
+  /** What the caller's limits say of the start (#829), for the board that runs it. */
+  trail?: SpawnTrail
   fetch?: typeof fetch
 }
 
@@ -79,6 +83,9 @@ export async function askBoard(o: SpawnOptions, cfg: Config, d: AskBoardDeps): P
     return null
   }
   if (nodesConfig(cfg.nodes) === null || !placeable(o)) return notAsked('this board has no other devices')
+  // As on a node, keep a start here when the placer cannot carry its Codex options (#769).
+  if (o.agent === 'codex' && (o.effort || o.approval || o.sandbox))
+    return notAsked('Codex effort, approval and sandbox options require a local start')
   // The board would start it with the owner's own launcher, which takes another path than this one
   // (and may run spawn-agent itself, unmarked): such a board's agent starts stay as they were.
   if (cfg.launch?.command || cfg.launch?.agent)
@@ -119,10 +126,17 @@ export async function askBoard(o: SpawnOptions, cfg: Config, d: AskBoardDeps): P
     return notAsked(`the profile ${target.profile.id} is hidden: the board starts in it only for its own sessions`)
   const here = absoluteDir(o.cwd)
   const cwd = device !== undefined && device !== LOCAL && !isFolder(here) ? writtenDir(o.cwd) : here
-  const category = resolveSpawnLane({
+  const folder = laneFor(cfg, cwd)
+  const callerLane = itemLane(caller, cfg)
+  const category = resolveSpawnLane({ explicit: o.lane, folderLane: folder.lane, callerLane })
+  // Its sub-lane (#1251) comes with whatever gave the lane; the caller's item has one only while on.
+  const subLane = resolveSpawnSub({
     explicit: o.lane,
-    folderLane: categoryFor(cfg, cwd),
-    callerLane: itemLane(caller, cfg),
+    explicitSub: o.subLane,
+    folderLane: folder.lane,
+    folderSub: folder.sub,
+    callerLane,
+    callerSub: caller?.subLane,
   })
   const body = launchBody(device === undefined ? o : { ...o, device }, {
     // A folder this computer lacks may be the pinned device's, as that device writes it.
@@ -130,6 +144,7 @@ export async function askBoard(o: SpawnOptions, cfg: Config, d: AskBoardDeps): P
     message,
     workspace: { id: workspace, ...(!o.workspace && caller?.workspace && { label: caller.workspace }) },
     ...(category && { category }),
+    ...(category && subLane && { subLane }),
     ...(profile && { profile }),
     ...(same && caller && { parent: caller.key }),
   })
@@ -142,6 +157,7 @@ export async function askBoard(o: SpawnOptions, cfg: Config, d: AskBoardDeps): P
       headers: { 'content-type': 'application/json', 'x-board': '1' },
       body: JSON.stringify({
         ...body,
+        ...(d.trail && { spawned: d.trail }),
         ...(isOwnerServiceKey(d.env.CLAUDE_CODE_SESSION_ID) && { ownerService: d.env.CLAUDE_CODE_SESSION_ID }),
       }),
       signal: AbortSignal.timeout(15_000),
@@ -167,6 +183,7 @@ export async function askBoard(o: SpawnOptions, cfg: Config, d: AskBoardDeps): P
     name: o.name,
     device: null,
     seen: false,
+    ...(o.trust && { trust: true }),
   }
   const deadline = Date.now() + o.timeoutSec * 1000
   while (Date.now() < deadline) {
@@ -177,10 +194,18 @@ export async function askBoard(o: SpawnOptions, cfg: Config, d: AskBoardDeps): P
       if (r.kind === 'failed') throw new Error(r.error)
       if (r.kind === 'here')
         return spawnLine({ pane: r.pane, name: o.name, agent: await herdrName(r.pane), kind: r.agent })
-      f = { ...f, device: r.device, seen: r.seen }
+      f = {
+        ...f,
+        device: r.device,
+        seen: r.seen,
+        ...(r.looks && { looks: r.looks }),
+        ...(r.nameless && { nameless: r.nameless }),
+      }
     }
     await pause(1000)
   }
+  // It runs there, only its id did not come in the time the caller gave (#1560).
+  if (f.device && f.nameless) return nodeLine(f.device, f.nameless.pane, null, f.name)
   throw new Error(
     f.device
       ? `the start went to ${f.device} and did not show there within ${o.timeoutSec} s: see its card on the board`

@@ -6,7 +6,6 @@ import type { Lang } from '../types.ts'
 export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
   en: {
     // entry points
-    'launch.toolbar': 'New session',
     'launch.toolbarHint': 'Start a new session in herdr (Shift+N)',
     'launch.inLane': 'New session in this lane',
     'launch.here': 'New session here',
@@ -63,19 +62,22 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'launch.effort': 'Reasoning effort',
     'launch.effortDefault': 'Codex default',
     'launch.err.codexEffort': 'Choose an effort supported by this Codex model.',
-    'launch.step.agent': 'Claude is starting…',
+    'launch.step.agent': 'Agent is starting…',
     'launch.step.dialog': 'Waits for you in herdr: a dialog holds it',
     'launch.step.rename': 'Naming the session…',
     'launch.step.message': 'Sending your first message…',
     'launch.step.command': 'Starting with {name}…',
     'launch.step.done': 'Started; waiting for herdr to show it…',
-    'launch.step.trust': 'Claude asks to trust this folder',
+    'launch.step.trust': '{agent} asks to trust this folder',
     'launch.step.trusting': 'Trusting the folder…',
     'launch.step.queue': 'Waiting for its turn to start…',
     'launch.turn.memory': 'Waiting for memory: {free} MB free, starts wait below {need} MB',
     'launch.turn.starts': 'Waiting for its turn: {running} of {max} starts and wakes under way',
     'launch.turn.order': 'Waiting for its turn: {ahead} ahead',
-    'launch.trust.title': 'Claude asks to trust this folder',
+    'launch.trust.title': '{agent} asks to trust this folder',
+    'launch.trust.repository': '{agent} asks to trust this repository',
+    'launch.trust.repositoryHint': '{agent} can then read, edit and run files anywhere in this repository.',
+    'launch.trust.trustingRepository': 'Trusting the repository…',
     'launch.trust.hint':
       'It can then read, edit and run files there. Trust it if you know what is in it; else close the tab.',
     'launch.trust.go': 'Trust and continue',
@@ -83,6 +85,7 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'launch.trust.closed': 'Tab closed',
     'launch.err.notTrust': 'The tab does not show the trust dialog for this folder now: look at it in herdr',
     'launch.err.trustCursor': 'Could not tell which answer is picked in the trust dialog: answer it in herdr',
+    'launch.err.trustOther': 'Another answer is picked in the trust dialog now: answer it in herdr',
     'launch.err.message.draft': 'Something is typed in its input box, so the first message was not sent',
     'launch.failed': 'Did not start',
     'launch.retry': 'Retry…',
@@ -90,9 +93,10 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'launch.forget': 'Stop following it here',
     'launch.copyError': 'Copy the error',
     'launch.hint.dialog':
-      'Claude asks something before it starts, usually whether to trust this folder. Go to herdr and answer it; the board goes on by itself.',
+      '{agent} asks something before it starts, usually whether to trust this folder. Answer in herdr and the board will continue.',
+    'launch.hint.dialogNamed': '{agent} waits at: {dialog}. Answer in herdr and the board will continue.',
     'launch.hint.dialogFailed':
-      'Claude asks something before it starts, usually whether to trust this folder. Answer it in herdr; then name the session and send the first message there, or dismiss this and retry.',
+      '{agent} asks something before it starts, usually whether to trust this folder. Answer in herdr, then name the session and send the first message there, or dismiss this and retry.',
     'launch.hint.timeout':
       'It took too long. Look at its tab in herdr: it may still be loading, or wait for an answer.',
     'launch.hint.folder': 'Pick a folder that exists, then retry.',
@@ -122,6 +126,7 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'launch.err.worktreeGit': 'git worktree: {why}',
     'launch.err.notReady': '{agent} did not get ready within {s} s',
     'launch.err.dialogTimeout': 'Gave up waiting for the dialog to be answered',
+    'launch.err.screenUnread': 'Gave up waiting: herdr could not show the session’s screen. See how it is in herdr',
     'launch.err.dismissed': 'Dismissed',
     'launch.err.paneGone': 'Its pane is gone',
     'launch.err.message.lost': 'The first message did not reach Claude',
@@ -153,6 +158,8 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'launch.err.agyTyping':
       'launch.agy: “{word}” cannot be typed at the tab’s shell prompt (the program a name on PATH or a path without spaces, no quotes or control characters)',
     'launch.err.gone': 'That start is no longer on the board',
+    'launch.err.updating': 'The board is being updated, and a start would be cut off: try again in a minute',
+    'launch.err.deviceUpdating': '{device} is being updated, and a start would be cut off: try again in a minute',
 
     // menus
     'menu.open': 'Open',
@@ -210,7 +217,6 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
   },
 
   ru: {
-    'launch.toolbar': 'Новая сессия',
     'launch.toolbarHint': 'Запустить новую сессию в herdr (Shift+N)',
     'launch.inLane': 'Новая сессия в этой дорожке',
     'launch.here': 'Новая сессия здесь',
@@ -263,19 +269,22 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'launch.effort': 'Уровень рассуждения',
     'launch.effortDefault': 'По умолчанию в Codex',
     'launch.err.codexEffort': 'Выбери уровень рассуждения, который поддерживает эта модель Codex.',
-    'launch.step.agent': 'Claude запускается…',
+    'launch.step.agent': 'Агент запускается…',
     'launch.step.dialog': 'Ждёт тебя в herdr: висит диалог',
     'launch.step.rename': 'Даю сессии имя…',
     'launch.step.message': 'Отправляю первое сообщение…',
     'launch.step.command': 'Запускаю через {name}…',
     'launch.step.done': 'Запущена, жду, когда herdr её покажет…',
-    'launch.step.trust': 'Claude спрашивает, доверять ли этой папке',
+    'launch.step.trust': '{agent} спрашивает, доверять ли этой папке',
     'launch.step.trusting': 'Доверяю папке…',
     'launch.step.queue': 'Ждёт очереди на запуск…',
     'launch.turn.memory': 'Ждёт памяти: свободно {free} МБ, запуски ждут ниже {need} МБ',
     'launch.turn.starts': 'Ждёт очереди: идут {running} из {max} запусков и пробуждений',
     'launch.turn.order': 'Ждёт очереди: впереди {ahead}',
-    'launch.trust.title': 'Claude спрашивает, доверять ли этой папке',
+    'launch.trust.title': '{agent} спрашивает, доверять ли этой папке',
+    'launch.trust.repository': '{agent} спрашивает, доверять ли этому репозиторию',
+    'launch.trust.repositoryHint': 'Тогда {agent} сможет читать, менять и запускать файлы во всём репозитории.',
+    'launch.trust.trustingRepository': 'Доверяю репозиторию…',
     'launch.trust.hint':
       'Тогда он сможет читать, менять и запускать файлы в ней. Доверяй, если знаешь, что там; иначе закрой вкладку.',
     'launch.trust.go': 'Доверять и продолжить',
@@ -283,6 +292,7 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'launch.trust.closed': 'Вкладка закрыта',
     'launch.err.notTrust': 'Во вкладке сейчас нет вопроса о доверии к этой папке: посмотри её в herdr',
     'launch.err.trustCursor': 'Не понял, какой ответ выбран в вопросе о доверии: ответь в herdr',
+    'launch.err.trustOther': 'В вопросе о доверии сейчас выбран другой ответ: ответь в herdr',
     'launch.err.message.draft': 'В поле ввода уже что-то набрано, первое сообщение не отправлено',
     'launch.failed': 'Не запустилась',
     'launch.retry': 'Повторить…',
@@ -290,9 +300,11 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'launch.forget': 'Не следить здесь',
     'launch.copyError': 'Скопировать ошибку',
     'launch.hint.dialog':
-      'Claude о чём-то спрашивает перед стартом, обычно доверять ли этой папке. Перейди в herdr и ответь, дальше доска продолжит сама.',
+      '{agent} о чём-то спрашивает перед стартом, обычно доверять ли этой папке. Перейди в herdr и ответь, дальше доска продолжит сама.',
+    'launch.hint.dialogNamed':
+      '{agent} ждёт на вопросе: {dialog}. Перейди в herdr и ответь, дальше доска продолжит сама.',
     'launch.hint.dialogFailed':
-      'Claude о чём-то спрашивает перед стартом, обычно доверять ли этой папке. Ответь в herdr, потом дай сессии имя и отправь первое сообщение там, или убери это и повтори.',
+      '{agent} о чём-то спрашивает перед стартом, обычно доверять ли этой папке. Ответь в herdr, потом дай сессии имя и отправь первое сообщение там, или убери это и повтори.',
     'launch.hint.timeout': 'Слишком долго. Посмотри её вкладку в herdr: она может ещё грузиться или ждать ответа.',
     'launch.hint.folder': 'Выбери существующую папку и повтори.',
     'launch.hint.launcher': 'Запускатель из config.json (launch.command) не запустился. Проверь путь к нему.',
@@ -319,6 +331,7 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'launch.err.worktreeGit': 'git worktree: {why}',
     'launch.err.notReady': '{agent} не был готов за {s} с',
     'launch.err.dialogTimeout': 'Не дождался ответа на диалог',
+    'launch.err.screenUnread': 'Не дождался: herdr не смог показать экран сессии. Посмотри, что с ней, в herdr',
     'launch.err.dismissed': 'Убрано',
     'launch.err.paneGone': 'Её панели больше нет',
     'launch.err.message.lost': 'Первое сообщение не дошло до Claude',
@@ -350,6 +363,8 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'launch.err.agyTyping':
       'launch.agy: «{word}» не набрать в командной строке вкладки (программа — имя из PATH или путь без пробелов, без кавычек и управляющих символов)',
     'launch.err.gone': 'Этого запуска на доске уже нет',
+    'launch.err.updating': 'Доска обновляется, и запуск бы оборвался: попробуй через минуту',
+    'launch.err.deviceUpdating': '{device} обновляется, и запуск бы оборвался: попробуй через минуту',
 
     'menu.open': 'Открыть',
     'menu.focus': 'Перейти в herdr',

@@ -33,6 +33,36 @@ test('a token stored and read back; a bad one refused without its value; none is
   expect(store.token('server-1')).toBeNull()
 })
 
+test('since when a device is behind (#1454): kept over a restart, forgotten once it caught up, a broken file is none', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'board-nodes-'))
+  const store = createDeviceStore({ dir })
+  expect(store.behind('server-1')).toBeNull()
+  store.setBehind('server-1', null)
+  expect(existsSync(join(dir, 'server-1'))).toBe(false)
+  store.setBehind('server-1', { since: 1000, told: false, seen: 2000 })
+  expect(createDeviceStore({ dir }).behind('server-1')).toEqual({ since: 1000, told: false, seen: 2000 })
+  writeFileSync(join(dir, 'server-1', 'behind.json'), '{"since":"long"}')
+  expect(store.behind('server-1')).toBeNull()
+  store.setBehind('server-1', null)
+  expect(existsSync(join(dir, 'server-1', 'behind.json'))).toBe(false)
+})
+
+test('an update asked for that a call holds (#1024): kept over a restart, forgotten once it went, a broken file is none', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'board-nodes-'))
+  const store = createDeviceStore({ dir })
+  expect(store.asked('server-1')).toBeNull()
+  store.setAsked('server-1', null)
+  expect(existsSync(join(dir, 'server-1'))).toBe(false)
+  for (const ask of [{}, { by: 'asked by the page, 203.0.113.7' }]) {
+    store.setAsked('server-1', ask)
+    expect(createDeviceStore({ dir }).asked('server-1')).toEqual(ask)
+  }
+  writeFileSync(join(dir, 'server-1', 'asked.json'), '{"by":1}')
+  expect(store.asked('server-1')).toBeNull()
+  store.setAsked('server-1', null)
+  expect(existsSync(join(dir, 'server-1', 'asked.json'))).toBe(false)
+})
+
 test('only device ids make paths', () => {
   const dir = mkdtempSync(join(tmpdir(), 'board-nodes-'))
   const store = createDeviceStore({ dir })

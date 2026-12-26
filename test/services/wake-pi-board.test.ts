@@ -134,12 +134,12 @@ type Shown = {
 }
 
 /** The web board for the sandbox; `card` refreshes until it shows the session's card, and gives it. */
-async function board(box: Sandbox, cfg: Record<string, unknown>, file: string) {
+async function board(box: Sandbox, cfg: Record<string, unknown>, file: string, env: Record<string, string> = {}) {
   const categories = [
     { id: 'up_work', title: 'UP_WORK', color: 'blue', paths: [join(box.dir, 'Upsun')] },
     { id: 'other', title: 'Other', color: 'gray' },
   ]
-  const { url, proc } = await serveBoard(box, { language: 'en', categories, ...cfg }, boardOnPath(box))
+  const { url, proc } = await serveBoard(box, { language: 'en', categories, ...cfg }, { ...boardOnPath(box), ...env })
   const refreshed = (): number => proc.messages.filter(m => (m as { refreshed?: boolean }).refreshed).length
   const card = async (fits: (i: Shown) => boolean = () => true): Promise<Shown> => {
     for (const deadline = Date.now() + 10_000; ; await Bun.sleep(50)) {
@@ -190,6 +190,27 @@ for (const [setup, wakeCfg] of [
     await card(i => !i.sleeping && i.pane === 'w1:p1')
   })
 }
+
+test('two boards wake one sleeping pi at once: the second waits its turn and finds it up, no second pi on its file', async () => {
+  const box = await sandbox()
+  const s = piSession(box)
+  asleepInPiFile(box, s)
+  herdrPi(box, s, { own: true })
+  const env = { TEST_START_GATE: '1', BOARD_TEST_PACE: '0.02' }
+  const boards = [await board(box, { wake: false }, s.file, env), await board(box, { wake: false }, s.file, env)]
+  for (const b of boards) assert.equal((await b.card()).sleeping, true)
+  const both = await Promise.all(boards.map(b => b.post('wake')))
+  assert.deepEqual(
+    paneCalls(box).filter(c => c[1] === 'run'),
+    [['pane', 'run', 'w1:p1', LINE]],
+  )
+  assert.equal(box.calls().filter(c => c[0] === 'tab' && c[1] === 'create').length, 0)
+  assert.deepEqual(
+    both.map(r => r.status),
+    [200, 200],
+    JSON.stringify(both.map(r => r.body)),
+  )
+})
 
 test('its pane gone (a restart, a closed tab), the card stays, and Wake opens a new tab of its workspace in its folder', async () => {
   const box = await sandbox()

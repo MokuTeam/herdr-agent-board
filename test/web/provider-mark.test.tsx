@@ -83,6 +83,29 @@ describe('provider mark on cards', () => {
     })
   }
 
+  test('a master without a tab shows the no-tab status and wake explanation', () => {
+    const nodes = drawCard({
+      key: 'master',
+      name: 'pilot',
+      agent: 'codex',
+      column: 'idle',
+      status: 'no-pane',
+      sleeping: false,
+      projectMaster: true,
+      projectMasterOffline: true,
+    })
+    const badge = find(nodes, el => hasClass(el, 'card-status'))
+    expect(badge.children).toEqual([{ kind: 'text', text: 'No tab' }])
+    expect(badge.attrs.get('title')).toContain('cannot be woken')
+  })
+
+  test('a MokuPilot day that is away says so on its card (#1498)', () => {
+    const nodes = drawCard({ key: 'd1', name: 'work-a7', column: 'idle', status: 'idle', day: true, dayAway: true })
+    const badge = find(nodes, el => hasClass(el, 'card-status'))
+    expect(badge.children).toEqual([{ kind: 'text', text: 'Not running' }])
+    expect(badge.attrs.get('title')).toContain('wait until it goes on')
+  })
+
   test('renders on compact sleeping cards without adding an extra row', () => {
     const nodes = drawCard({
       key: 'sleep-1',

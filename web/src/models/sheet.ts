@@ -1,7 +1,7 @@
 // What the session sheet shows around the conversation: its head (status, name, the line under
 // it, which buttons show), which of its controls work now, the note over the conversation while
 // the detail loads, fails or is out of date, and what the session asks under "Needs me".
-import { archiveBlock } from '../../../src/core/archive.ts'
+import { manualArchiveBlock } from '../../../src/core/archive.ts'
 import type { ScheduleEntry } from '../../../src/core/schedule-rules.ts'
 import type { Item, Translator } from '../../../src/core/types.ts'
 import { longWhen, shortWhen } from '../../../src/core/when-format.ts'
@@ -258,7 +258,7 @@ export function headButtons(
 ): HeadButtons {
   const pending = restartPending(schedules, it.key) ? restartOf(schedules, it.key) : undefined
   // Gray with the reason while it works (a turn, a dialog, its helpers), as in its menu.
-  const why = archiveBlock(it, schedules)
+  const why = manualArchiveBlock(it, schedules)
   // A MokuPilot call agent with no pane (#326): none of herdr's buttons.
   const away = inMokupilot(it)
   return {
@@ -283,8 +283,11 @@ export function headButtons(
 
 // ---------------------------------------------------------------- the card's own fields
 
-/** A card field being edited: what is typed, in which session, over the card's value when the typing began. */
-export type FieldEdit = { text: string; from: string; session: string }
+/**
+ * A card field being edited: what is typed, in which session, over the card's value when the typing
+ * began; `took`: the card took this text.
+ */
+export type FieldEdit = { text: string; from: string; session: string; took?: boolean }
 
 /** The field as the page has it now: whether it has the focus, the card's value, the session it is for. */
 export interface FieldScene {
@@ -301,6 +304,13 @@ export interface FieldScene {
  */
 export const liveEdit = (edit: FieldEdit | null, { focused, saved, session }: FieldScene): FieldEdit | null =>
   edit && edit.session === session && (focused || edit.from === saved) ? edit : null
+
+/**
+ * Whether the edit in force is not on the card yet. One the card took is, also while the board still
+ * has the old value, or the card words the same one its own way ("300000" for "300k").
+ */
+export const unsaved = (edit: FieldEdit | null, { saved }: FieldScene): boolean =>
+  !!edit && !edit.took && edit.text.trim() !== saved.trim()
 
 /** The edit after a keystroke. */
 export const typing = (edit: FieldEdit | null, scene: FieldScene, text: string): FieldEdit => ({

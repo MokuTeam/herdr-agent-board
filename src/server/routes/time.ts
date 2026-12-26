@@ -9,7 +9,7 @@
 // refused; post and unpost mark entries entered into a client's system, a line's at once:
 // { entries: [{ id, rev, record?, asOf? }], system }). Every op on an entry says the
 // revision it read (`rev`, an integer) and is refused when the entry changed since; times are ISO
-// with an offset, within a day ahead and a year back. An error says its `code` (the text key's last
+// with an offset, within a day ahead and a year back (`future: true` allows up to 366 days ahead). An error says its `code` (the text key's last
 // part) beside its words. Not local-only: the board through the remote page and a paired phone read
 // and change them as they do the cards. While time is off both answer 409; nothing is written
 // while the config does not check out or before a backup went through (services/time.ts, as for
@@ -51,6 +51,7 @@ import {
   entryView,
   isDate,
   plausible,
+  plausibleDate,
   problemsText,
   type SpanDay,
   spanDays,
@@ -269,12 +270,22 @@ const text = (v: unknown): string | undefined => (typeof v === 'string' ? v : un
 
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/i
 
+/** Refused by the default one-day guard, within the 366-day limit that `future: true` allows. */
+class AheadError extends TimeError {
+  constructor(value: string) {
+    super('time.err.whenRange', { value })
+  }
+}
+
 /** A time the body gives: undefined when it gives none; refused when it is not ISO with an offset, or not one an entry may have. */
-function when(v: unknown, now: number): number | undefined {
+function when(v: unknown, now: number, future: boolean): number | undefined {
   if (v === undefined) return undefined
   const at = typeof v === 'string' && ISO.test(v) ? Date.parse(v) : Number.NaN
   if (Number.isNaN(at)) throw new TimeError('time.err.when', { value: String(v) })
-  if (!plausible(at, now)) throw new TimeError('time.err.whenRange', { value: String(v) })
+  if (!plausible(at, now, future)) {
+    if (!future && plausible(at, now, true)) throw new AheadError(String(v))
+    throw new TimeError('time.err.whenRange', { value: String(v) })
+  }
   return at
 }
 
@@ -346,10 +357,11 @@ function tagsOf(v: unknown): string[] | undefined {
 /** One change as the owner; the entry after it. */
 function change(db: BoardDb, conf: TimeConfig, b: Record<string, unknown>, now: number): TimeEntry {
   const id = text(b.id) ?? ''
+  const future = b.future === true
   switch (b.op) {
     case 'add': {
-      const start = when(b.start, now)
-      const stop = when(b.stop, now)
+      const start = when(b.start, now, future)
+      const stop = when(b.stop, now, future)
       if (start === undefined || stop === undefined) throw new TimeError('time.err.noDuration')
       const billable = billableIn(b.billable, false)
       return addEntry(
@@ -372,8 +384,8 @@ function change(db: BoardDb, conf: TimeConfig, b: Record<string, unknown>, now: 
     }
     case 'edit': {
       const rev = revOf(b)
-      const start = when(b.start, now)
-      const stop = when(b.stop, now)
+      const start = when(b.start, now, future)
+      const stop = when(b.stop, now, future)
       const description = text(b.description)
       const project = text(b.project)
       const tags = tagsOf(b.tags)
@@ -401,8 +413,10 @@ function change(db: BoardDb, conf: TimeConfig, b: Record<string, unknown>, now: 
       const date = text(b.date) ?? ''
       if (!isDate(date)) throw new TimeError('time.err.usage')
       const today = dateIn(now, conf.zone)
-      if (date > addDays(today, 1) || date < addDays(today, -366))
+      if (!plausibleDate(date, today, future)) {
+        if (!future && plausibleDate(date, today, true)) throw new AheadError(date)
         throw new TimeError('time.err.whenRange', { value: date })
+      }
       return moveEntry(db, conf, id, date, 'user', { expect: rev })
     }
     case 'remove':
@@ -419,7 +433,12 @@ function change(db: BoardDb, conf: TimeConfig, b: Record<string, unknown>, now: 
 }
 
 /** A refusal for the page: its words, and its code (notYours, changedSince…) for the page's own words. */
-const refusal = (err: TimeError) => ({ ok: false, error: err.message, code: err.key.split('.').at(-1) })
+const refusal = (err: TimeError) => ({
+  ok: false,
+  error: err.message,
+  code: err.key.split('.').at(-1),
+  ...(err instanceof AheadError && { ahead: true }),
+})
 
 export function timeRoutes(cfg: Config): Route[] {
   return [

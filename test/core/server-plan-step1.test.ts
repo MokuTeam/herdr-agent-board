@@ -55,7 +55,7 @@ const FENCE = Object.entries(fenceWanted('boardtunnel')).map(([k, v]) => `${k} $
 const empty = stepOneMissing
 /** sshd_config put in place whole from this file: a copy beside it written, then moved over it (through a link). */
 const movedOver = (from: string): string =>
-  `sudo sh -c 'test -s ${from} && t=$(readlink -f ${SSHD_CONFIG}) && p="\${t%/*}/.\${t##*/}.agent-board" && cp -p "$t" "$p" && cat ${from} > "$p" && mv -f "$p" "$t"'`
+  `sudo sh -c 'test -s ${from} && t=$(readlink -f ${SSHD_CONFIG}) && p="\${t%/*}/.\${t##*/}.agent-board.part" && cp -p "$t" "$p" && cat ${from} > "$p" && mv -f "$p" "$t"'`
 /**
  * A step's check of sshd's whole config before the fence's change is in place, run by a real sh on
  * a test's own folders (sshd_config, sshd_config.d with their drop-in and what `files` adds, the

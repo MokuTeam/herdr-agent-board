@@ -7,7 +7,16 @@ import { Database } from 'bun:sqlite'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { join } from 'node:path'
 import { newAgyIds, readAgyStepRows, writeAgyConversation } from '../../src/adapters/agy-conversation.ts'
 import { readCard, writeCard } from '../../src/adapters/cards.ts'
@@ -31,13 +40,22 @@ import {
   readMoveRecord,
   saveMoveRecord,
   switchesDir,
+  wantOfMove,
 } from '../../src/adapters/switch-records.ts'
-import { saveAgySleepers, saveWakeSessions, wakeSessionsFile } from '../../src/adapters/wake-files.ts'
+import {
+  peekWakeForget,
+  saveAgySleepers,
+  saveWakeSessions,
+  wakeForgetFile,
+  wakeSessionsFile,
+} from '../../src/adapters/wake-files.ts'
+import { type AgyStepRow, decodeStep, encodeStep, STEP, STEP_STATUS, userInputStep } from '../../src/core/agy-steps.ts'
 import { chainOf } from '../../src/core/card-chain.ts'
 import { t } from '../../src/core/lang.ts'
 import { profileSet } from '../../src/core/profiles.ts'
+import { bytesField, type Field, messageField, messageOf, stringField, varintField } from '../../src/core/protobuf.ts'
 import { markKey, type SessionEvent } from '../../src/core/session-log.ts'
-import { agyViewSize, renderAgy } from '../../src/core/session-log-agy.ts'
+import { agyViewSize, importAgy, renderAgy } from '../../src/core/session-log-agy.ts'
 import { importClaude } from '../../src/core/session-log-claude.ts'
 import { movesOnBoard } from '../../src/core/session-switch.ts'
 import { TURN_RESUME_KIND } from '../../src/core/turn-resume.ts'
@@ -47,7 +65,6 @@ import {
   commitRecorded,
   commitSwitch,
   giveUpMove,
-  keptReason,
   moveRuns,
   moveView,
   recoverSwitches,
@@ -58,13 +75,14 @@ import {
   wakeForSwitch,
   whichMove,
 } from '../../src/services/session-switch.ts'
+import { keptReason } from '../../src/services/switch-held.ts'
 import type { AgyOps } from '../../src/services/wake/agy.ts'
 import { createWakeEngine } from '../../src/services/wake/engine.ts'
 import { exitBookkeeping, resumeBookkeeping } from '../support/claude-bookkeeping.ts'
 import { isolatedHome } from '../support/env.ts'
 import { type FakePane, type FakeWakeHerdr, fakeWakeHerdr } from '../support/fake-wake-herdr.ts'
 import { pngHeader } from '../support/image-headers.ts'
-import { trustScreen } from '../support/trust-screen.ts'
+import { claudeTrustScreen, trustScreen } from '../support/trust-screen.ts'
 
 const SID = '0f3c9a7e-1b2d-4e5f-8a9b-0c1d2e3f4a5b'
 const AGY = '3d4e5f60-7182-4a3b-8c4d-e5f6a7b8c9d0'
@@ -113,10 +131,10 @@ const rec = (uuid: string, parentUuid: string | null, extra: Rec): string =>
   })
 const user = (uuid: string, parent: string | null, content: unknown): string =>
   rec(uuid, parent, { type: 'user', message: { role: 'user', content } })
-const asst = (uuid: string, parent: string | null, id: string, text: string): string =>
+const asst = (uuid: string, parent: string | null, id: string, text: string, model = 'claude-x'): string =>
   rec(uuid, parent, {
     type: 'assistant',
-    message: { id, type: 'message', role: 'assistant', model: 'claude-x', content: [{ type: 'text', text }] },
+    message: { id, type: 'message', role: 'assistant', model, content: [{ type: 'text', text }] },
   })
 /** A short Claude Code session: two turns, Cyrillic and % in them. */
 const CLAUDE_LINES = [
@@ -154,6 +172,8 @@ interface World {
   item(): SwitchItem
   /** Whether a line typed into the pane starts its agent. */
   starts: boolean
+  /** What `board resume` would read of the move's record as the last target started (#1178). */
+  pinned?: string | undefined
 }
 
 /**
@@ -232,6 +252,7 @@ function world(from: 'claude' | 'agy', session: string): World {
     a => {
       const m = /^board resume (--agy )?(\S+)/.exec(a[3] ?? '')
       if (!m || !w.starts) return
+      w.pinned = wantOfMove(m[2] as string)?.modelWant
       const agent = m[1] ? 'agy' : 'claude'
       pane.agent = agent
       pane.agent_status = 'idle'
@@ -244,6 +265,7 @@ function world(from: 'claude' | 'agy', session: string): World {
   const wakeCalls: string[] = []
   const boardWake = {
     mode: 'new',
+    holdLevel: async () => 2,
     hold: async (p: string, s: string, release?: boolean, renew?: boolean) => {
       wakeCalls.push(`${release ? 'release' : renew ? 'renew' : 'hold'} ${p} ${s}`)
       return { ok: true, ...(release && { released: true }) }
@@ -285,8 +307,10 @@ function world(from: 'claude' | 'agy', session: string): World {
       transcriptPath: () => null,
     }),
     profiles: () => [{ id: 'default', title: 'Default', dir: claudeDir, color: '', hidden: false }],
+    claudeProgram: () => ['claude'],
     ready: async () => ({ ok: true }),
     schedule: () => listEntries(),
+    leaving: async () => false,
     program: () => true,
     boardOnPath: () => true,
     agyVersion: () => '1.5.24',
@@ -336,6 +360,9 @@ const agySource = (w: World): void => {
   })
   if (!r.ok) throw new Error(r.error)
 }
+/** The answer's line of the model the target starts on (#1178): `model`, or the target's default. */
+const startsOn = (target: string, model?: string): string =>
+  t('switch.startsOn', { model: model ?? t('switch.modelDefault', { target }) })
 const runs = (w: World): string[] => w.io.calls.filter(c => c[0] === 'pane' && c[1] === 'run').map(c => c[3] ?? '')
 /** One more step in an agy conversation, as agy adds when it takes a turn: the last one again, one further. */
 function addStep(dbPath: string): void {
@@ -624,6 +651,410 @@ describe('a move that goes through', () => {
     expect(cutSaid(out.text)).toBe(false)
   })
 
+  test('agy 1.6.0 to Claude keeps the user input across fields 14:19.19 and 17:24.6', async () => {
+    const w = world('agy', AGY)
+    w.ports.agyVersion = () => '1.6.0'
+    const ids = { ...newAgyIds(), cascade: AGY }
+    const render = renderAgy(agyEvents(AGY), { ...ids, blob: () => undefined })
+    const user = userInputStep(2, Date.now(), ids, 'Continue the fixture')
+    const body = messageOf(user.payload ?? [], 19) ?? []
+    user.payload?.splice(-1, 1, messageField(19, [...body, stringField(19, OTHER_SID)]))
+    const error = {
+      ...user,
+      idx: 3,
+      type: STEP.ERROR_MESSAGE,
+      payload: [
+        varintField(1, STEP.ERROR_MESSAGE),
+        varintField(4, STEP_STATUS.DONE),
+        messageField(24, [stringField(3, 'Synthetic error'), varintField(5, 1), varintField(6, 1)]),
+      ],
+    }
+    render.rows.push(encodeStep(user), encodeStep(error))
+    const written = writeAgyConversation(w.agyRoot, ids, render, { cwd: PROJECT })
+    if (!written.ok) throw new Error(written.error)
+    for (const row of readAgyStepRows(written.dbPath, 2)) expect(encodeStep(decodeStep(row))).toEqual(row)
+    const out = await switchSession(w.ports, { item: w.item(), to: { agent: 'claude' }, trust: false, caller: {} })
+    if (!out.ok) throw new Error(out.error)
+    const target = readFileSync(claudeSessionFile(w.claudeDir, PROJECT, out.session), 'utf8')
+    expect(target).toContain('Continue the fixture')
+    expect(target).not.toContain('Synthetic error')
+  })
+
+  /**
+   * An agy conversation of AGY whose tool looked at `images`, each the fields of its 140.2.4 after the type,
+   * with no bytes in the step, as agy 1.6.4 writes one; and the files of those that have one.
+   */
+  const imagesSource = (w: World, images: { fields: Field[]; file?: string; bytes?: Uint8Array }[]): void => {
+    const ids = { ...newAgyIds(), cascade: AGY }
+    const base = (ref: number) => ({
+      id: `agy:${AGY}:${ref}`,
+      at: new Date(Date.UTC(2026, 11, 4, 9, 1, ref)).toISOString(),
+      origin: { provider: 'agy', session: AGY, ref: String(ref) },
+    })
+    const render = renderAgy(
+      [
+        ...agyEvents(AGY),
+        {
+          ...base(2),
+          kind: 'assistant',
+          text: '',
+          calls: images.map((_, i) => ({ id: `call_${i}`, name: 'read_file', input: { n: i } })),
+        },
+        ...images.map((_, i) => ({
+          ...base(3 + i),
+          kind: 'tool_result' as const,
+          call: `call_${i}`,
+          parts: [{ type: 'text' as const, text: `picture ${i}` }],
+        })),
+      ],
+      { ...ids, blob: () => undefined },
+    )
+    images.forEach(({ fields }, i) => {
+      const step = decodeStep(render.rows[3 + i] as AgyStepRow)
+      const media = messageField(4, [stringField(1, 'image/png'), bytesField(2, new Uint8Array()), ...fields])
+      const result = [...(messageOf(messageOf(step.payload ?? [], 140) ?? [], 2) ?? []), media]
+      step.payload?.splice(-1, 1, messageField(140, [messageField(2, result)]))
+      render.rows[3 + i] = encodeStep(step)
+    })
+    const written = writeAgyConversation(w.agyRoot, ids, render, { cwd: PROJECT })
+    if (!written.ok) throw new Error(written.error)
+    for (const { file, bytes } of images)
+      if (file && bytes) {
+        mkdirSync(join(file, '..'), { recursive: true })
+        writeFileSync(file, bytes)
+      }
+  }
+  /** An image of its own size for agy's brain folder: its file, its bytes and the fields that name it. */
+  const keptImage = (w: World, name: string, width: number): { bytes: Uint8Array; file: string; fields: Field[] } => {
+    const bytes = pngHeader(width, 480)
+    const file = join(w.agyRoot, 'brain', AGY, '.tempmediaStorage', `media_${width}.png`)
+    const said = [varintField(2, bytes.length), varintField(3, width), varintField(4, 480)]
+    return {
+      bytes,
+      file,
+      fields: [stringField(5, file), stringField(9, name), varintField(16, 3), messageField(23, said)],
+    }
+  }
+  const claudeText = (w: World, session: string): string =>
+    readFileSync(claudeSessionFile(w.claudeDir, PROJECT, session), 'utf8')
+
+  test('agy to Claude, images kept in files: carried from there; one that is gone is named, with a note in its place (#1475)', async () => {
+    const w = world('agy', AGY)
+    const [plan, old] = [keptImage(w, 'план 50%.png', 640), keptImage(w, 'old.png', 641)]
+    imagesSource(w, [plan, { fields: old.fields }, { fields: [stringField(25, 'file:///work/source.png')] }])
+    const out = await switchSession(w.ports, { item: w.item(), to: { agent: 'claude' }, trust: false, caller: {} })
+    if (!out.ok) throw new Error(out.error)
+    const item = (name: string, step: number, why: string) =>
+      t('switch.imageLost', { name, step, why: t(`switch.image.${why}`) })
+    const list = [item('old.png', 4, 'gone'), item('source.png', 5, 'noFile')].join('; ')
+    expect(out.text.split('\n')).toContain(t('switch.imagesLost', { count: 2, list }))
+    expect(out.left).toEqual({})
+    const written = claudeText(w, out.session)
+    expect(written).toContain(Buffer.from(plan.bytes).toString('base64'))
+    expect(written).not.toContain(Buffer.from(old.bytes).toString('base64'))
+    expect(written).toContain('[Image not carried over: old.png, its file is gone]')
+    expect(written).toContain('[Image not carried over: source.png, agy kept neither the image nor a file of it]')
+  })
+
+  test('a move names what its target gets another way: a background task of agy, a PDF and a loaded tool of Claude Code (#1174)', async () => {
+    const w = world('agy', AGY)
+    imagesSource(w, [{ fields: [] }])
+    const dbPath = join(w.agyRoot, 'conversations', `${AGY}.db`)
+    const step = decodeStep(readAgyStepRows(dbPath).at(-1) as AgyStepRow)
+    const task = [stringField(1, 't-1'), stringField(2, '/logs/t-1.log'), stringField(3, 'started')]
+    const { step_payload } = encodeStep({ ...step, payload: [...(step.payload ?? []), messageField(148, task)] })
+    const db = new Database(dbPath)
+    db.query('UPDATE steps SET step_payload = ? WHERE idx = ?').run(step_payload, step.idx)
+    db.close()
+    const back = await switchSession(w.ports, { item: w.item(), to: { agent: 'claude' }, trust: false, caller: {} })
+    if (!back.ok) throw new Error(back.error)
+    expect(back.text).toContain('background_task_output 1')
+    expect(claudeText(w, back.session)).toContain('Tool is running as a background task with task id: t-1')
+    expect(claudeText(w, back.session)).not.toContain('picture 0')
+
+    const c = world('claude', SID)
+    const call = { type: 'tool_use', id: 'toolu_1', name: 'Read', input: { file_path: 'plan.pdf' } }
+    const pdf = { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: 'JVBERi0=' } }
+    const content = [pdf, { type: 'tool_reference', tool_name: 'WebFetch' }]
+    claudeSource(c, [
+      ...CLAUDE_LINES,
+      rec('a3', 'a2', {
+        type: 'assistant',
+        message: { id: 'm3', type: 'message', role: 'assistant', model: 'claude-x', content: [call] },
+      }),
+      user('u3', 'a3', [{ type: 'tool_result', tool_use_id: 'toolu_1', content }]),
+    ])
+    const out = await switchSession(c.ports, { item: c.item(), to: { agent: 'agy' }, trust: false, caller: {} })
+    if (!out.ok) throw new Error(out.error)
+    expect(out.text).toContain('tool_result:document 1, tool_result:tool_reference 1')
+    const steps = JSON.stringify(
+      importAgy(out.session, readAgyStepRows(join(c.agyRoot, 'conversations', `${out.session}.db`)), null).events,
+    )
+    expect(steps).toContain('[Document not carried over: application/pdf]')
+    expect(steps).toContain('[Tool definition not carried over: WebFetch]')
+  })
+
+  test('Claude Code to agy right after a compaction: the answer says what stood ahead of the summary did not go; once the file holds it, it goes (#1502)', async () => {
+    const REMINDER = '<system-reminder>\nThis conversation was compacted.\n</system-reminder>'
+    const compacted = [
+      ...CLAUDE_LINES,
+      rec('b1', null, { type: 'system', subtype: 'compact_boundary', version: '2.1.354', logicalParentUuid: 'a2' }),
+      rec('s1', 'b1', { type: 'user', isCompactSummary: true, message: { role: 'user', content: 'What we did.' } }),
+    ]
+    const content = [REMINDER, 'Посчитай 50% от счёта', 'What we did.'].map(text => ({ type: 'text', text }))
+    const asked = [
+      JSON.stringify({ type: 'api-request-blob', hash: 'h1', message: { role: 'user', content } }),
+      JSON.stringify({ type: 'api-request', id: 'q1', tail: ['h1'], querySource: 'repl_main_thread' }),
+      asst('a3', 's1', 'm3', 'Going on.'),
+    ]
+    const moved = async (lines: string[]) => {
+      const w = world('claude', SID)
+      claudeSource(w, lines)
+      const out = await switchSession(w.ports, { item: w.item(), to: { agent: 'agy' }, trust: false, caller: {} })
+      if (!out.ok) throw new Error(out.error)
+      const rows = readAgyStepRows(join(w.agyRoot, 'conversations', `${out.session}.db`))
+      return { text: out.text, steps: JSON.stringify(importAgy(out.session, rows, null).events) }
+    }
+    const now = await moved(compacted)
+    expect(now.text).toContain('kept_before_summary 1')
+    expect(now.steps).not.toContain('Посчитай')
+    const later = await moved([...compacted, ...asked])
+    expect(later.text).not.toContain('kept_before_summary')
+    expect(later.steps.indexOf('Посчитай')).toBeGreaterThan(0)
+    expect(later.steps.indexOf('Посчитай')).toBeLessThan(later.steps.indexOf('What we did.'))
+  })
+
+  test('a move after one that was undone looks again for what stood ahead of the summary: not there, named again; there now, carried, and in the log of a board from before too (#1502)', async () => {
+    process.env.BOARD_SWITCH_READY_MS = '300'
+    try {
+      const w = world('claude', SID)
+      const compacted = [
+        ...CLAUDE_LINES,
+        rec('b1', null, { type: 'system', subtype: 'compact_boundary', version: '2.1.354', logicalParentUuid: 'a2' }),
+        rec('s1', 'b1', { type: 'user', isCompactSummary: true, message: { role: 'user', content: 'What we did.' } }),
+      ]
+      const reminder = '<system-reminder>\nThis conversation was compacted.\n</system-reminder>'
+      const content = [reminder, 'Посчитай 50% от счёта', 'What we did.'].map(text => ({ type: 'text', text }))
+      const asked = [
+        JSON.stringify({ type: 'api-request-blob', hash: 'h1', message: { role: 'user', content } }),
+        JSON.stringify({ type: 'api-request', id: 'q1', tail: ['h1'], querySource: 'repl_main_thread' }),
+        asst('a3', 's1', 'm3', 'Going on.'),
+      ]
+      const go = (starts: boolean, ports: Partial<SwitchPorts> = {}) => {
+        w.starts = starts
+        Object.assign(w.pane, { agent: 'claude', agent_status: 'idle', agent_session: { value: SID } })
+        w.io.busy.add('w1:p1')
+        return switchSession(
+          { ...w.ports, ...ports },
+          { item: w.item(), to: { agent: 'agy' }, trust: false, caller: {} },
+        )
+      }
+      const log = `claude-${SID}`
+      const summary = () => readSessionLog(log).events.filter(e => e.kind === 'summary')
+      claudeSource(w, compacted)
+      expect((await go(false)).ok).toBe(false)
+      expect(summary()).toHaveLength(1)
+      expect(summary()[0]).not.toHaveProperty('before')
+      const ids = readSessionLog(log).events.map(e => e.id)
+      const events = join(sessionLogDir(log), 'events.jsonl')
+      const [bare, head] = [readFileSync(events, 'utf8'), readFileSync(join(sessionLogDir(log), 'head.json'), 'utf8')]
+
+      // The source went on, and the file holds its first request: undone again, and the log has it from now on.
+      claudeSource(w, [...compacted, ...asked])
+      const size = (l: SessionEvent[]) => agyViewSize(l, () => undefined).bytes
+      expect((await go(false)).ok).toBe(false)
+      const mended = readSessionLog(log)
+      expect(mended.bad).toBe(0)
+      expect(mended.events.map(e => e.id)).toEqual([...ids, `claude:${SID}:a3`])
+      expect(summary()[0]).toMatchObject({
+        before: [
+          {
+            kind: 'user',
+            parts: [
+              { type: 'text', text: reminder },
+              { type: 'text', text: 'Посчитай 50% от счёта' },
+            ],
+          },
+        ],
+      })
+
+      // The log as a board from before left it. What is found counts for the limit of agy's view before anything is kept.
+      const putBack = () => {
+        writeFileSync(events, bare)
+        writeFileSync(join(sessionLogDir(log), 'head.json'), head)
+      }
+      putBack()
+      const cut = await go(true, { agyViewLimit: size(mended.events) - 1 })
+      expect(cut.ok ? null : cut.allowCut).toBe(true)
+      expect(readFileSync(events, 'utf8')).toBe(bare)
+      const out = await go(true, { agyViewLimit: size(mended.events) })
+      if (!out.ok) throw new Error(out.error)
+      expect(out.text).not.toContain('kept_before_summary')
+      expect(readSessionLog(log).events).toEqual(mended.events)
+      const rows = readAgyStepRows(join(w.agyRoot, 'conversations', `${out.session}.db`))
+      const steps = JSON.stringify(importAgy(out.session, rows, null).events)
+      expect(steps.split('Посчитай')).toHaveLength(2)
+      expect(steps.indexOf('Посчитай')).toBeLessThan(steps.indexOf('What we did.'))
+    } finally {
+      delete process.env.BOARD_SWITCH_READY_MS
+    }
+  })
+
+  test('a move after one that was undone, the file still without what stood ahead of the summary: the answer names it again, once (#1502)', async () => {
+    process.env.BOARD_SWITCH_READY_MS = '300'
+    try {
+      const w = world('claude', SID)
+      claudeSource(w, [
+        ...CLAUDE_LINES,
+        rec('b1', null, { type: 'system', subtype: 'compact_boundary', version: '2.1.354', logicalParentUuid: 'a2' }),
+        rec('s1', 'b1', { type: 'user', isCompactSummary: true, message: { role: 'user', content: 'What we did.' } }),
+      ])
+      const go = () => switchSession(w.ports, { item: w.item(), to: { agent: 'agy' }, trust: false, caller: {} })
+      w.starts = false
+      expect((await go()).ok).toBe(false)
+      w.starts = true
+      Object.assign(w.pane, { agent: 'claude', agent_status: 'idle', agent_session: { value: SID } })
+      w.io.busy.add('w1:p1')
+      const out = await go()
+      if (!out.ok) throw new Error(out.error)
+      expect(out.left.kept_before_summary).toBe(1)
+      expect(out.text).toContain('kept_before_summary 1')
+    } finally {
+      delete process.env.BOARD_SWITCH_READY_MS
+    }
+  })
+
+  test('every image carried: nothing said of images; many lost: ten named and how many more', async () => {
+    const w = world('agy', AGY)
+    imagesSource(w, [keptImage(w, 'a.png', 640)])
+    const all = await switchSession(w.ports, { item: w.item(), to: { agent: 'claude' }, trust: false, caller: {} })
+    if (!all.ok) throw new Error(all.error)
+    expect(all.text).not.toContain('a.png')
+
+    const many = world('agy', AGY)
+    imagesSource(
+      many,
+      Array.from({ length: 12 }, (_, i) => ({
+        fields: [stringField(5, join(many.agyRoot, 'brain', AGY, `lost-${i}.png`))],
+      })),
+    )
+    const out = await switchSession(many.ports, {
+      item: many.item(),
+      to: { agent: 'claude' },
+      trust: false,
+      caller: {},
+    })
+    if (!out.ok) throw new Error(out.error)
+    expect(out.text).toContain('lost-9.png')
+    expect(out.text).not.toContain('lost-10.png')
+    expect(out.text).toContain(t('switch.imagesMore', { n: 2 }))
+  })
+
+  test('a file a step names outside the brain folder is not read: its bytes are in neither the log nor the target', async () => {
+    const w = world('agy', AGY)
+    const secret = join(w.dir, 'photo.png')
+    writeFileSync(secret, pngHeader(1234, 777))
+    imagesSource(w, [{ fields: [stringField(5, secret)] }])
+    const out = await switchSession(w.ports, { item: w.item(), to: { agent: 'claude' }, trust: false, caller: {} })
+    if (!out.ok) throw new Error(out.error)
+    expect(out.text).toContain(t('switch.image.place'))
+    expect(claudeText(w, out.session)).not.toContain(Buffer.from(pngHeader(1234, 777)).toString('base64'))
+    const blobs = join(sessionLogDir(`agy-${AGY}`), 'blobs')
+    expect(existsSync(blobs) ? readdirSync(blobs) : []).toEqual([])
+  })
+
+  test('a move after one that was undone reads the lost images again: one readable now is carried, one still gone is named, no step is in the log twice (#1491)', async () => {
+    process.env.BOARD_SWITCH_READY_MS = '300'
+    try {
+      const w = world('agy', AGY)
+      const [kept, locked] = [keptImage(w, 'kept.png', 640), keptImage(w, 'locked.png', 641)]
+      const [away, old] = [keptImage(w, 'away.png', 642), keptImage(w, 'old.png', 643)]
+      imagesSource(w, [kept, locked, { fields: away.fields }, { fields: old.fields }])
+      // Windows and root read it all the same: carried by the first move there, and in the target either way.
+      chmodSync(locked.file, 0)
+      const go = () => switchSession(w.ports, { item: w.item(), to: { agent: 'claude' }, trust: false, caller: {} })
+      w.starts = false
+      expect((await go()).ok).toBe(false)
+      const log = `agy-${AGY}`
+      const readTo = markKey('agy', AGY)
+      const [first, mark] = [readSessionLog(log), readSessionHead(log)?.marks[readTo]]
+
+      chmodSync(locked.file, 0o600)
+      writeFileSync(away.file, away.bytes)
+      // In the log since the first move: its file is not needed again.
+      rmSync(kept.file)
+      w.starts = true
+      Object.assign(w.pane, { agent: 'agy', agent_status: 'idle', agent_session: { value: AGY } })
+      w.io.busy.add('w1:p1')
+      const out = await go()
+      if (!out.ok) throw new Error(out.error)
+      const list = t('switch.imageLost', { name: 'old.png', step: 6, why: t('switch.image.gone') })
+      expect(out.text.split('\n')).toContain(t('switch.imagesLost', { count: 1, list }))
+      const written = claudeText(w, out.session)
+      for (const { bytes } of [kept, locked, away]) expect(written).toContain(Buffer.from(bytes).toString('base64'))
+      expect(written.split('[Image not carried over: ')).toHaveLength(2)
+      const second = readSessionLog(log)
+      expect(second.bad).toBe(0)
+      expect(second.events.map(e => e.id)).toEqual(first.events.map(e => e.id))
+      expect(readSessionHead(log)?.marks[readTo]).toBe(mark as string)
+    } finally {
+      delete process.env.BOARD_SWITCH_READY_MS
+    }
+  })
+
+  test('a move kept as it is names the lost images too: the target slow, the commit refused, a throw once its line was typed (#1491)', async () => {
+    process.env.BOARD_SWITCH_READY_MS = '300'
+    try {
+      const kept = async (setUp: (w: World) => void) => {
+        const w = world('agy', AGY)
+        imagesSource(w, [{ fields: keptImage(w, 'old.png', 641).fields }])
+        setUp(w)
+        return switchSession(w.ports, { item: w.item(), to: { agent: 'claude' }, trust: false, caller: {} })
+      }
+      const list = t('switch.imageLost', { name: 'old.png', step: 3, why: t('switch.image.gone') })
+      const answer = (error: string) => ({
+        ok: false as const,
+        kept: true as const,
+        error: `${error}\n${t('switch.imagesLost', { count: 1, list })}`,
+      })
+      const params = { name: NAME, target: 'Claude Code (default)', pane: 'w1:p1', why: 'x' }
+      const slow = await kept(w => {
+        w.starts = false
+        w.io.on(
+          a => a[0] === 'pane' && a[1] === 'run',
+          () => {
+            w.io.busy.add('w1:p1')
+          },
+        )
+      })
+      expect(slow).toEqual(answer(t('switch.err.slowKept', params)))
+      const refused = await kept(w => {
+        w.ports.commit = async () => ({ ok: false, error: 'x' })
+      })
+      expect(refused).toEqual(answer(t('switch.err.commit', params)))
+      const thrown = await kept(w => {
+        w.io.run = async () => {
+          throw new Error('herdr is away')
+        }
+      })
+      expect(thrown).toEqual(answer('herdr is away'))
+    } finally {
+      delete process.env.BOARD_SWITCH_READY_MS
+    }
+  })
+
+  test('agy quota menu in the live pane explains how to retry the switch', async () => {
+    const w = world('agy', AGY)
+    w.ports.ready = async () => ({ ok: false, why: 'dialog' })
+    const item: SwitchItem = {
+      ...w.item(),
+      lostAccess: { kind: 'limit', source: 'agy-quota', agyPicker: true, at: 1, resetsAt: 2 },
+    }
+    const out = await switchSession(w.ports, { item, to: { agent: 'claude' }, trust: false, caller: {} })
+    expect(out).toMatchObject({ ok: false, error: expect.stringMatching(/Esc.*board sleep/) })
+    expect(runs(w)).toEqual([])
+  })
+
   test("agy to Claude: a conversation of agy's own, its log started from it", async () => {
     const w = world('agy', AGY)
     agySource(w)
@@ -638,6 +1069,194 @@ describe('a move that goes through', () => {
     expect(readCard(out.session)?.sessionLog).toBe(`agy-${AGY}`)
     expect(readSessionHead(`agy-${AGY}`)?.head).toEqual({ provider: 'claude', session: out.session })
     expect(existsSync(claudeSessionFile(w.claudeDir, PROJECT, out.session))).toBe(true)
+  })
+
+  test('agy to Claude with --model: typed as asked, named in the answer, kept on the new card as what was asked for', async () => {
+    for (const model of ['claude-opus-5-5', 'opus']) {
+      const w = world('agy', AGY)
+      agySource(w)
+      const out = await switchSession(w.ports, {
+        item: w.item(),
+        to: { agent: 'claude' },
+        model,
+        trust: false,
+        caller: {},
+      })
+      if (!out.ok) throw new Error(out.error)
+      expect(runs(w)).toEqual([`board resume ${out.session} --profile default --model ${model}`])
+      expect(out.text.split('\n')[1]).toBe(startsOn('Claude Code', model))
+      expect(readCard(out.session)?.modelWant).toBe(model)
+    }
+  })
+
+  test('to agy: the answer names the model asked for, or its default; the card keeps the one asked for (#1178, #1179)', async () => {
+    for (const model of ['gemini-4-carbon-low', undefined]) {
+      const w = world('claude', SID)
+      claudeSource(w)
+      writeCard(SID, { modelWant: 'haiku' })
+      const out = await switchSession(w.ports, {
+        item: w.item(),
+        to: { agent: 'agy' },
+        model,
+        trust: false,
+        caller: {},
+      })
+      if (!out.ok) throw new Error(out.error)
+      expect(runs(w)).toEqual([`board resume --agy ${out.session}${model ? ` --model ${model}` : ''}`])
+      expect(out.text.split('\n')[1]).toBe(startsOn('agy', model))
+      expect(readCard(out.session)?.modelWant).toBe(model)
+    }
+  })
+
+  describe('back in Claude Code with no --model (#1178)', () => {
+    interface Way {
+      settings?: Record<string, unknown>
+      program?: string[]
+      args?: string[]
+      want?: string
+      model?: string
+      /** Its first question is longer than what counts as fitting any window. */
+      long?: boolean
+      /** agy takes no turn. */
+      idle?: boolean
+    }
+    /** A session whose Claude Code turns ran on `models`, moved to agy, which takes a turn, and back. */
+    const back = async (models: string[], o: Way = {}) => {
+      const w = world('claude', SID)
+      const lines = models.flatMap((m, i) => [
+        user(`u${i}`, i ? `a${i - 1}` : null, o.long && !i ? 'Вопрос 50% '.repeat(12_000) : `Вопрос ${i}, 50%`),
+        asst(`a${i}`, `u${i}`, `m${i}`, `Ответ ${i}`, m),
+      ])
+      claudeSource(w, lines)
+      if (o.settings) writeFileSync(join(w.claudeDir, 'settings.json'), JSON.stringify(o.settings))
+      if (o.program) w.ports.claudeProgram = () => o.program ?? []
+      const { args } = o
+      const profiles = w.ports.profiles()
+      if (args) w.ports.profiles = () => profiles.map(x => ({ ...x, args }))
+      if (o.want) writeCard(SID, { modelWant: o.want })
+      const there = await switchSession(w.ports, { item: w.item(), to: { agent: 'agy' }, trust: false, caller: {} })
+      if (!there.ok) throw new Error(there.error)
+      if (!o.idle) addStep(join(w.agyRoot, 'conversations', `${there.session}.db`))
+      const out = await switchSession(w.ports, {
+        item: w.item(),
+        to: { agent: 'claude' },
+        model: o.model,
+        trust: false,
+        caller: {},
+      })
+      if (!out.ok) throw new Error(out.error)
+      const typed = runs(w).at(-1)?.replace(`board resume ${out.session} --profile default`, '').trim()
+      const [, said, next] = out.text.split('\n')
+      const [start = ''] = t('switch.notBack', { last: '\n' }).split('\n')
+      return {
+        typed,
+        said,
+        want: readCard(out.session)?.modelWant,
+        ...(next?.startsWith(start) && { notBack: next }),
+        ...(w.pinned !== readCard(out.session)?.modelWant && { pinned: w.pinned }),
+      }
+    }
+    /** The answer when nothing is typed: the profile's default, with the profile's own setting when it has one. */
+    const byDefault = (own?: string): string => {
+      const words = t('switch.modelDefault', { target: 'Claude Code (default)' })
+      return startsOn('', own ? `${own}, ${words}` : words)
+    }
+
+    test('another family than the profile starts: its alias typed and named; the last Claude Code turn decides', async () => {
+      const haiku = { typed: '--model haiku', said: startsOn('Claude Code', 'haiku'), want: undefined }
+      expect(await back(['claude-haiku-5-5'])).toEqual(haiku)
+      expect(await back(['claude-opus-5-5', 'claude-haiku-5-5'], { settings: { model: 'opus[1m]' } })).toEqual(haiku)
+      // A line Claude Code made up itself ran on no model.
+      expect(await back(['claude-haiku-5-5-20261001', '<synthetic>'], { settings: { model: 'opus' } })).toEqual(haiku)
+    })
+
+    test('the family the profile starts anyway: nothing typed, so its own setting stays ([1m] too), and it is named', async () => {
+      const stays = async (models: string[], own: string, o: Way) =>
+        expect(await back(models, o)).toEqual({ typed: '', said: byDefault(own), want: undefined })
+      await stays(['claude-haiku-5-5', 'claude-opus-5-5'], 'opus[1m]', { settings: { model: 'opus[1m]' } })
+      await stays(['claude-haiku-5-5'], 'haiku', {
+        settings: { model: 'opus' },
+        program: ['claude', '--model', 'haiku'],
+      })
+      await stays(['claude-sonnet-5-5'], 'sonnet', { program: ['claude', '--model=opus'], args: ['--model', 'sonnet'] })
+    })
+
+    test('what its start asked for comes back to the card; a full name is what it starts on', async () => {
+      expect(await back(['claude-haiku-5-5'], { settings: { model: 'opus' }, want: 'haiku' })).toEqual({
+        typed: '--model haiku',
+        said: startsOn('Claude Code', 'haiku'),
+        want: 'haiku',
+      })
+      const pin = 'claude-opus-5-5'
+      expect(await back(['claude-haiku-5-5'], { settings: { model: 'opus' }, want: pin })).toEqual({
+        typed: `--model ${pin}`,
+        said: startsOn('Claude Code', pin),
+        want: pin,
+      })
+      // [1m] does not go through the pane's shell: `board resume` reads it from the move's record.
+      for (const model of ['sonnet', 'opus[1m]'])
+        expect(await back(['claude-opus-5-5'], { settings: { model }, want: `${pin}[1m]`, long: true })).toEqual({
+          typed: '',
+          said: startsOn('Claude Code', `${pin}[1m]`),
+          want: `${pin}[1m]`,
+        })
+    })
+
+    test('a long conversation agy went on with, and a [1m] profile: its default stays, the last model is named and not kept on the card', async () => {
+      const long = { settings: { model: 'opus[1m]' }, long: true }
+      const stays = (last: string) => ({
+        typed: '',
+        said: byDefault('opus[1m]'),
+        want: undefined,
+        notBack: t('switch.notBack', { last }),
+      })
+      expect(await back(['claude-haiku-5-5'], long)).toEqual(stays('haiku'))
+      expect(await back(['claude-haiku-5-5'], { ...long, want: 'haiku' })).toEqual(stays('haiku'))
+      expect(await back(['claude-haiku-4-5'], { ...long, want: 'claude-haiku-4-5' })).toEqual(stays('claude-haiku-4-5'))
+      // No larger window to lose, or the very conversation that model had: it goes back.
+      const haiku = { typed: '--model haiku', said: startsOn('Claude Code', 'haiku'), want: undefined }
+      expect(await back(['claude-haiku-5-5'], { ...long, settings: { model: 'opus' } })).toEqual(haiku)
+      expect(await back(['claude-haiku-5-5'], { ...long, idle: true })).toEqual(haiku)
+    })
+
+    test('a line Claude Code made up after the turns in agy is no answer of the model (#1430): the long conversation still does not go back to it', async () => {
+      const w = world('claude', SID)
+      claudeSource(w, [
+        user('u0', null, 'Вопрос 50% '.repeat(12_000)),
+        asst('a0', 'u0', 'm0', 'Ответ', 'claude-haiku-5-5'),
+      ])
+      writeFileSync(join(w.claudeDir, 'settings.json'), JSON.stringify({ model: 'opus[1m]' }))
+      const go = async (agent: 'agy' | 'claude') => {
+        const out = await switchSession(w.ports, { item: w.item(), to: { agent }, trust: false, caller: {} })
+        if (!out.ok) throw new Error(out.error)
+        return out
+      }
+      const kept = t('switch.notBack', { last: 'haiku' })
+      addStep(join(w.agyRoot, 'conversations', `${(await go('agy')).session}.db`))
+      const there = await go('claude')
+      expect(there.text).toContain(kept)
+      const file = claudeSessionFile(w.claudeDir, PROJECT, there.session)
+      const last = [...linesOf(file)].map(l => JSON.parse(l)).findLast(l => typeof l.uuid === 'string')?.uuid
+      appendFileSync(file, `${asst('made-up', last, 'm9', 'No response requested.', '<synthetic>')}\n`)
+      await go('agy')
+      const back = await go('claude')
+      expect(runs(w).at(-1)).toBe(`board resume ${back.session} --profile default`)
+      expect(back.text).toContain(kept)
+    })
+
+    test("no Claude model known of it (another provider's): the profile's default, as before, and said; --model wins over all", async () => {
+      expect(await back(['claude-haiku-5-5', 'glm-5'])).toEqual({ typed: '', said: byDefault(), want: undefined })
+      expect(await back(['glm-5'], { settings: { model: 'glm-5' } })).toEqual({
+        typed: '',
+        said: byDefault('glm-5'),
+        want: undefined,
+      })
+      expect(await back(['claude-haiku-5-5'], { want: 'haiku', model: 'sonnet' })).toEqual({
+        typed: '--model sonnet',
+        said: startsOn('Claude Code', 'sonnet'),
+        want: 'sonnet',
+      })
+    })
   })
 
   test("agy to Claude: the card's name goes along as Claude Code's own records of it, at the file's end; a card without a name gets none", async () => {
@@ -811,8 +1430,10 @@ describe("what #1117's Done when asks", () => {
 })
 
 describe('--trust', () => {
-  /** agy to Claude with --trust; Claude stops at a trust dialog of `folder`, which the keys answer. */
-  async function trusted(folder: string) {
+  /** agy to Claude, stopped at a trust dialog that follows the keys sent. */
+  async function trusted(folder: string, scope?: 'repository' | 'folder', trust = true, openedFrom?: string) {
+    const screen = (selected: 'no' | 'yes') =>
+      scope ? claudeTrustScreen(scope, folder, selected, openedFrom) : trustScreen(folder, { selected })
     const w = world('agy', AGY)
     agySource(w)
     w.starts = false
@@ -824,13 +1445,13 @@ describe('--trust', () => {
         if (!m) return
         id = m[1] as string
         Object.assign(w.pane, { agent: 'claude', agent_status: 'blocked', agent_session: { value: id } })
-        w.io.screens['w1:p1'] = trustScreen(folder)
+        w.io.screens['w1:p1'] = screen('no')
       },
     )
     w.io.on(
       a => a[1] === 'send-keys' && a[3] === 'down',
       () => {
-        w.io.screens['w1:p1'] = trustScreen(folder, { selected: 'yes' })
+        w.io.screens['w1:p1'] = screen('yes')
       },
     )
     w.io.on(
@@ -842,10 +1463,29 @@ describe('--trust', () => {
         w.io.busy.add('w1:p1')
       },
     )
-    const out = await switchSession(w.ports, { item: w.item(), to: { agent: 'claude' }, trust: true, caller: {} })
+    const out = await switchSession(w.ports, { item: w.item(), to: { agent: 'claude' }, trust, caller: {} })
     const pressed = w.io.calls.filter(c => c[1] === 'send-keys' && (c[3] === 'down' || c[3] === 'enter'))
     return { out, pressed, id }
   }
+
+  test('only --trust answers a repository above the switch folder (#1352)', async () => {
+    process.env.BOARD_SWITCH_READY_MS = '400'
+    try {
+      const root = join(PROJECT, '..')
+      const repo = await trusted(root, 'repository')
+      expect(repo.out).toMatchObject({ ok: true, session: repo.id })
+      expect(repo.pressed.map(c => c[3])).toEqual(['down', 'enter'])
+      const worktree = await trusted(join(root, 'main'), 'repository', true, PROJECT)
+      expect(worktree.out).toMatchObject({ ok: true, session: worktree.id })
+      expect(worktree.pressed.map(c => c[3])).toEqual(['down', 'enter'])
+      expect((await trusted(root, 'repository', true, join(root, 'other'))).pressed).toEqual([])
+      expect((await trusted(root, 'repository', false)).pressed).toEqual([])
+      expect((await trusted(root, 'folder')).pressed).toEqual([])
+      expect((await trusted(join(root, 'other'), 'repository')).pressed).toEqual([])
+    } finally {
+      delete process.env.BOARD_SWITCH_READY_MS
+    }
+  })
 
   test("answers the trust dialog of the move's own folder, and leaves one of another folder alone", async () => {
     process.env.BOARD_SWITCH_READY_MS = '400'
@@ -1780,6 +2420,28 @@ describe('the web board takes the card along (POST /api/switch/commit)', () => {
   })
 })
 
+test('a move begun before an update, its record without what was asked for (#1178): a full Claude name its line had is what the card keeps', async () => {
+  const to = '22222222-2222-4333-8444-555555555555'
+  const kept = async (target: Partial<MoveRecord['target']>) => {
+    const w = world('agy', AGY)
+    writeCard(AGY, { name: NAME })
+    const source = { agent: 'agy', session: AGY } as const
+    createMoveRecord(
+      stale(w, 'committing', {
+        key: AGY,
+        source,
+        target: { agent: 'claude', session: to, profile: 'default', dir: w.claudeDir, ...target },
+      }),
+    )
+    expect(commitRecorded({}, AGY, to, Date.now())).toEqual({ ok: true })
+    return readCard(to)?.modelWant
+  }
+  expect(await kept({ model: 'claude-opus-5-5' })).toBe('claude-opus-5-5')
+  expect(await kept({ model: 'haiku' })).toBeUndefined()
+  expect(await kept({})).toBeUndefined()
+  expect(await kept({ model: 'haiku', want: 'claude-haiku-4-5' })).toBe('claude-haiku-4-5')
+})
+
 describe("a node's session moved: the master's schedule follows it", () => {
   test('entries and watches of the old key go to the new one; others stay', async () => {
     isolatedHome()
@@ -2095,7 +2757,9 @@ describe('a sleeper moved without waking it (#1129)', () => {
     // The line as it is in a tab just opened, its shell maybe still starting: nothing pressed first.
     expect(typedIn(w, 'w1:p7')).toEqual([['pane', 'run', 'w1:p7', `board resume --agy ${out.session}`]])
     expect(w.wakeCalls).toEqual([`hold ${SID} ${SID}`, `moved ${SID} ${SID}`])
-    expect(out.text).toBe(t('switch.ok', { name: NAME, target: 'agy', pane: 'w1:p7', session: out.session }))
+    expect(out.text).toBe(
+      `${t('switch.ok', { name: NAME, target: 'agy', pane: 'w1:p7', session: out.session })}\n${startsOn('agy')}`,
+    )
     expect(readCard(SID)).toBeNull()
     expect(readCard(out.session)?.sessionLog).toBe(`claude-${SID}`)
     expect(listMoveRecords()).toEqual([])
@@ -2241,6 +2905,43 @@ describe('a sleeper moved without waking it (#1129)', () => {
     nothing(woke)
   })
 
+  test('on its way to another device (#1169): asked once the record is there, refused with nothing changed; gone there since the board was read, and a web board that does not answer, too', async () => {
+    const item = sleeper('claude', SID, 'w1:p1')
+    const ways: [string, string, (w: World) => boolean | null][] = [
+      ['on its way', 'switch.err.leaving', () => true],
+      ['no answer', 'switch.err.webDown', () => null],
+      [
+        'just finished',
+        'switch.err.leaving',
+        () => {
+          writeCard(SID, { moved: { to: 'server-1', cwd: PROJECT, at: Date.now() } })
+          return false
+        },
+      ],
+    ]
+    for (const [what, error, answer] of ways) {
+      const w = world('claude', SID)
+      claudeSource(w)
+      sleepsIn(w, 'claude', SID)
+      const recorded: (string | undefined)[] = []
+      w.ports.leaving = async key => {
+        recorded.push(readMoveRecord(key)?.phase)
+        return answer(w)
+      }
+      const out = await switchSession(w.ports, { item, to: { agent: 'agy' }, trust: false, caller: {} })
+      expect([what, out]).toEqual([what, { ok: false, error: t(error, { name: NAME }) }])
+      expect(recorded).toEqual(['checked'])
+      expect([w.wakeCalls, typedIn(w, 'w1:p1'), listMoveRecords(), w.pane.label]).toEqual([[], [], [], DOZE])
+    }
+    // A session that runs here again after a move there and back by hand: its old mark holds nothing.
+    const w = world('claude', SID)
+    claudeSource(w)
+    writeCard(SID, { moved: { to: 'server-1', cwd: PROJECT, at: 1 } })
+    expect((await switchSession(w.ports, { item: w.item(), to: { agent: 'agy' }, trust: false, caller: {} })).ok).toBe(
+      true,
+    )
+  })
+
   test('its own pane runs something else now: refused once held, wake let go of, nothing typed', async () => {
     const w = world('claude', SID)
     claudeSource(w)
@@ -2298,7 +2999,9 @@ describe('a sleeper moved without waking it (#1129)', () => {
       caller: {},
     })
     if (!out.ok) throw new Error(out.error)
-    expect(out.text).toBe(t('switch.ok', { name: NAME, target: 'agy', pane: 'w1:p1', session: out.session }))
+    expect(out.text).toBe(
+      `${t('switch.ok', { name: NAME, target: 'agy', pane: 'w1:p1', session: out.session })}\n${startsOn('agy')}`,
+    )
     expect(w.wakeCalls).toEqual([`hold w1:p1 ${SID}`, `moved w1:p1 ${SID}`, `moved w1:p1 ${SID}`])
     expect(listMoveRecords()).toEqual([])
   })
@@ -2307,7 +3010,8 @@ describe('a sleeper moved without waking it (#1129)', () => {
     const w = world('claude', SID)
     const { session, text, wake } = await doneButWake(w)
     const unforgotten = t('switch.wakeUnforgotten', { name: NAME, target: 'agy', why: 'wake is busy' })
-    expect(text).toBe(`${t('switch.ok', { name: NAME, target: 'agy', pane: 'w1:p1', session })}\n${unforgotten}`)
+    const ok = t('switch.ok', { name: NAME, target: 'agy', pane: 'w1:p1', session })
+    expect(text).toBe(`${ok}\n${startsOn('agy')}\n${unforgotten}`)
     // Asked three times; then the pane's hold let go of, and the old session held by its id.
     const asked = `moved w1:p1 ${SID}`
     expect(wake.calls).toEqual([`hold w1:p1 ${SID}`, asked, asked, asked, `release w1:p1 ${SID}`, `hold ${SID} ${SID}`])
@@ -2402,18 +3106,37 @@ describe('a sleeper moved without waking it (#1129)', () => {
     expect(readCard(session)?.name).toBe(NAME)
   })
 
-  test("given up while wake keeps refusing, or with wake off: the record goes at the owner's word, saying wake still keeps the old session, by name and id, and it must not be woken; a look with wake off keeps it", async () => {
+  test("given up while wake keeps refusing, or with wake off: the record goes at the owner's word, the old session written down for wake to forget (#1172), said by name and id; a look with wake off keeps it", async () => {
     const w = world('claude', SID)
     await doneButWake(w)
     w.wakeCalls.length = 0
     const out = await giveUpMove({ ...w.ports, wake: w.wake }, SID)
-    const said = t('switch.gaveUp.unforgotten', { name: NAME, target: 'agy', session: SID, why: 'wake is busy' })
+    const said = t('switch.gaveUp.willForget', { name: NAME, target: 'agy', session: SID, why: 'wake is busy' })
     expect(said).toContain(NAME)
     expect(said).toContain(SID)
     expect(out).toEqual({ ok: true, lines: [said] })
-    expect(w.wakeCalls).toEqual([`moved ${SID} ${SID}`, `release ${SID} ${SID}`])
+    // The hold stays until wake forgets it.
+    expect(w.wakeCalls).toEqual([`moved ${SID} ${SID}`])
     expect(w.logs).toContain(said)
     expect(listMoveRecords()).toEqual([])
+    expect([...peekWakeForget().keys()]).toEqual([SID])
+    // The wake started next has it no more, by its id, name or pane.
+    leave(w)
+    w.io.busy.clear()
+    const engine = createWakeEngine({
+      herdr: w.io,
+      homes: createProfileHomes(),
+      profiles: () => profileSet([], w.claudeDir),
+      settings: () => wakeConfig({ enabled: true }),
+      sessionsFile: wakeSessionsFile(),
+      boardOnPath: () => true,
+      scheduled: async () => false,
+      log: () => {},
+    })
+    for (const word of [SID, NAME])
+      expect(await engine.wake(word)).toEqual({ ok: false, error: `no session named ${word} in herdr` })
+    expect((await engine.wakePane('w1:p1')).ok).toBe(false)
+    expect(existsSync(wakeForgetFile())).toBe(false)
 
     const off = world('claude', SID)
     await doneButWake(off)
@@ -2426,9 +3149,85 @@ describe('a sleeper moved without waking it (#1129)', () => {
     const gone = await giveUpMove({ ...off.ports, wake: null }, SID)
     expect(gone).toEqual({
       ok: true,
-      lines: [t('switch.gaveUp.unforgotten', { name: NAME, target: 'agy', session: SID, why: offNow })],
+      lines: [t('switch.gaveUp.willForget', { name: NAME, target: 'agy', session: SID, why: offNow })],
     })
     expect(listMoveRecords()).toEqual([])
+    expect([...peekWakeForget().keys()]).toEqual([SID])
+  })
+
+  test('given up where the old session cannot be written down for wake: its hold let go of, saying wake still keeps it and it must not be woken', async () => {
+    const w = world('claude', SID)
+    await doneButWake(w)
+    w.wakeCalls.length = 0
+    mkdirSync(join(wakeForgetFile(), 'a folder in its place'), { recursive: true })
+    expect(await giveUpMove({ ...w.ports, wake: w.wake }, SID)).toEqual({
+      ok: true,
+      lines: [t('switch.gaveUp.unforgotten', { name: NAME, target: 'agy', session: SID, why: 'wake is busy' })],
+    })
+    expect(w.wakeCalls).toEqual([`moved ${SID} ${SID}`, `release ${SID} ${SID}`])
+    expect(listMoveRecords()).toEqual([])
+  })
+
+  test('a wake that does not say it can hold a sleeper, or does not answer: the move is refused with nothing changed; a session that runs moves without asking (#1181)', async () => {
+    for (const [level, why] of [
+      [1, 'switch.err.wakeOldAsleep'],
+      [null, 'switch.err.wakeDown'],
+    ] as const) {
+      const w = world('claude', SID)
+      claudeSource(w)
+      sleepsIn(w, 'claude', SID)
+      w.wake.holdLevel = async () => level
+      const out = await switchSession(w.ports, {
+        item: sleeper('claude', SID, 'w1:p1'),
+        to: { agent: 'agy' },
+        trust: false,
+        caller: {},
+      })
+      expect(out).toEqual({ ok: false, error: t(why, { name: NAME }) })
+      expect([w.wakeCalls, runs(w), listMoveRecords(), w.pane.label]).toEqual([[], [], [], DOZE])
+      expect(readSessionHead(`claude-${SID}`)).toBeNull()
+    }
+    const w = world('claude', SID)
+    claudeSource(w)
+    w.wake.holdLevel = async () => {
+      throw new Error('asked of a session that runs')
+    }
+    const out = await switchSession(w.ports, { item: w.item(), to: { agent: 'agy' }, trust: false, caller: {} })
+    expect(out.ok).toBe(true)
+  })
+
+  test("a sleeper's record is of a version an older board does not read (#1181); a running session's stays 1", async () => {
+    const seen: unknown[] = []
+    for (const state of ['asleep', 'runs'] as const) {
+      const w = world('claude', SID)
+      claudeSource(w)
+      if (state === 'asleep') sleepsIn(w, 'claude', SID)
+      const hold = w.wake.hold
+      w.wake.hold = async (pane, session, release, renew) => {
+        const rec = readMoveRecord(SID)
+        seen.push([state, rec?.v, !!rec?.slept])
+        return hold(pane, session, release, renew)
+      }
+      const item = state === 'asleep' ? sleeper('claude', SID, 'w1:p1') : w.item()
+      const out = await switchSession(w.ports, { item, to: { agent: 'agy' }, trust: false, caller: {} })
+      if (!out.ok) throw new Error(out.error)
+    }
+    expect(seen).toEqual([
+      ['asleep', 2, true],
+      ['runs', 1, false],
+    ])
+  })
+
+  test("the pane's hold is let go of only once the record names the old session's id: a look renewing it right then lets go of the pane too (#1181)", async () => {
+    const w = world('claude', SID)
+    const hold = w.wake.hold
+    const named: unknown[] = []
+    w.wake.hold = async (pane, session, release, renew) => {
+      if (release) named.push([pane, readMoveRecord(SID)?.slept?.hold, readMoveRecord(SID)?.pane])
+      return hold(pane, session, release, renew)
+    }
+    await doneButWake(w)
+    expect(named).toEqual([['w1:p1', SID, '']])
   })
 
   test('the card that moved meanwhile: it carries the mark under its new key, saying why, its pane held by nothing; a move of it is refused, with that line', async () => {
@@ -2718,6 +3517,62 @@ describe('a sleeper moved without waking it (#1129)', () => {
     expect(w.io.calls.filter(c => c[0] === 'tab' && c[1] === 'close')).toEqual([['tab', 'close', 't7']])
     expect(runs(w)).toEqual([])
     expect(w.wakeCalls).toEqual([`release ${SID} ${SID}`])
+  })
+
+  test('cut short after its tab was opened and before its line was typed: the tab is closed while it shows its shell; one that runs something is left, and said (#1181)', async () => {
+    for (const busy of [false, true]) {
+      const w = world('claude', SID)
+      sleepsFreed(w, 'claude', SID)
+      opensTabs(w)
+      const pane = await w.ports.agyOps.newTab('w1', PROJECT, TAB)
+      if (busy) w.io.busy.add(pane)
+      createMoveRecord(
+        stale(w, 'written', { pane, label: null, terminal: 'term-7', slept: { hold: SID, opened: true } }),
+      )
+      const out = await recoverSwitches({ ...w.ports, wake: w.wake })
+      expect(out.settled).toBe(1)
+      expect(w.io.calls.filter(c => c[0] === 'tab' && c[1] === 'close')).toEqual(busy ? [] : [['tab', 'close', 't7']])
+      expect(w.logs.includes(`switch ${NAME}: ${t('switch.undone.tabLeft', { name: NAME, pane })}`)).toBe(busy)
+      expect(typedIn(w, pane)).toEqual([])
+      expect(listMoveRecords()).toEqual([])
+    }
+  })
+
+  test('its tab opened, and the move fails before it types there: a shell still starting is waited for, then the tab is closed (#1181)', async () => {
+    const w = world('claude', SID)
+    claudeSource(w)
+    sleepsFreed(w, 'claude', SID)
+    const opened = opensTabs(w)
+    // The shell starts as the tab opens, and shows its prompt at the third look at it.
+    const newTab = w.ports.agyOps.newTab
+    w.ports.agyOps.newTab = async (workspace, cwd, label) => {
+      const pane = await newTab(workspace, cwd, label)
+      w.io.busy.add(pane)
+      return pane
+    }
+    const processInfo = w.io.processInfo
+    let looks = 0
+    w.io.processInfo = async pane => {
+      if (++looks === 3) w.io.busy.delete(pane)
+      return processInfo(pane)
+    }
+    let reads = 0
+    w.ports.now = () => {
+      // The clock is read right before the line is typed, once the tab is there.
+      if (opened.length && !reads++) throw new Error('the disk went away')
+      return Date.now()
+    }
+    const out = await switchSession(w.ports, {
+      item: sleeper('claude', SID, null),
+      to: { agent: 'agy' },
+      trust: false,
+      caller: {},
+    })
+    expect(out.ok ? '' : out.error).toBe('the disk went away')
+    expect(opened).toHaveLength(1)
+    expect(runs(w)).toEqual([])
+    expect(w.io.calls.filter(c => c[0] === 'tab' && c[1] === 'close')).toEqual([['tab', 'close', 't7']])
+    expect(listMoveRecords()).toEqual([])
   })
 
   test('given up while its target runs in the tab opened for it: wake lets go of its session id, no 💤 over the target', async () => {

@@ -36,6 +36,8 @@ import {
   cardBgTask,
   cardChecklist,
   cardMeter,
+  cardPromptHeld,
+  cardStuck,
   cardWords,
   compact,
   dismissable,
@@ -76,6 +78,7 @@ import {
   Turn,
   WriteGlyph,
 } from './icons.tsx'
+import { CardConditions } from './LocalConditions.tsx'
 import { ModelTag } from './ModelTag.tsx'
 import { plainWebLinks } from './PlainWebLinks.tsx'
 import { ProfileTag } from './ProfileTag.tsx'
@@ -183,6 +186,7 @@ function CardContent({ item, launch, folding }: { item: Item; launch: LaunchSlot
     <>
       {node && <CardDeviceCorner node={node} />}
       <CardTop item={item} node={node} />
+      <CardConditions cardKey={item.key} />
       {item.teamMaster && <div className="card-meter">{t('card.teamMaster')}</div>}
       {/* A wake asked for that waits for its turn to start (#1207). */}
       {item.queued && <div className="card-meter">{turnText(item.queued, t)}</div>}
@@ -221,7 +225,14 @@ function CardTop({ item, node }: { item: Item; node: NodeLook | null }) {
   const { ui, now } = useBoardContext()
   const age = cardAge(item, now, t)
   const renamed = item.name !== item.autoName && !!item.autoName
-  const was = renamed ? t('rename.was', { name: item.autoName }) : undefined
+  // Its code (#1642), in the tooltip: what a closed profile's session calls it.
+  const was =
+    [renamed ? t('rename.was', { name: item.autoName }) : '', item.code].filter(Boolean).join('\n') || undefined
+  const status = item.projectMasterOffline
+    ? t('status.no-pane')
+    : item.dayAway
+      ? t('status.dayAway')
+      : t(`col.${item.column}`)
   return (
     <div className="card-top">
       {item.sleeping ? (
@@ -247,8 +258,14 @@ function CardTop({ item, node }: { item: Item; node: NodeLook | null }) {
       <ProfileTag item={item} mark />
       {/* Another model than config.json's `models` expects (#429). */}
       <ModelTag item={item} />
-      <span className="card-status" style={{ '--c': COLUMN_COLORS[item.column] }} title={t(`col.${item.column}`)}>
-        {t(`col.${item.column}`)}
+      <span
+        className="card-status"
+        style={{ '--c': COLUMN_COLORS[item.column] }}
+        title={
+          item.projectMasterOffline ? t('projectMaster.offline') : item.dayAway ? t('status.dayAway.title') : status
+        }
+      >
+        {status}
       </span>
       {/* A result you have not opened yet: a dot by the name. */}
       {unseenResult(item, ui.viewed) && <span className="unseen-dot" title={t('attention.unseen')} />}
@@ -467,13 +484,27 @@ function RecapLine({ item, words, checklist }: { item: Item; words: CardWords; c
 /** What it said last, what it runs, a restart, its helpers and partners, how its start goes. */
 function CardRest({ item, launch }: { item: Item; launch: LaunchSlots | undefined }) {
   const t = useT()
-  const { now } = useBoardContext()
+  const { now, data } = useBoardContext()
   const words = cardWords(item)
   const started = launchOf(item)
   const bgTask = cardBgTask(item, now, t)
+  const promptHeld = cardPromptHeld(item, data?.schedules ?? [], t)
+  const stuck = cardStuck(item, data?.schedules ?? [], now, t)
   return (
     <>
       {words.said && <div className="said">{words.said}</div>}
+      {promptHeld && (
+        <div className="now bg-task stuck prompt-held" title={promptHeld.tooltip}>
+          <ClockGlyph />
+          <span className="tool">{promptHeld.label}</span>
+        </div>
+      )}
+      {stuck && (
+        <div className="now bg-task stuck not-taken" title={stuck.tooltip}>
+          <ClockGlyph />
+          <span className="tool">{stuck.label}</span>
+        </div>
+      )}
       {item.column === 'work' ? (
         item.tool?.pending ? (
           <>
@@ -710,10 +741,10 @@ function RestartLine({ item }: { item: Item }) {
  */
 function SwitchLine({ item }: { item: Item }) {
   const t = useT()
-  const { now, canMutate, data } = useBoardContext()
+  const { canMutate, data } = useBoardContext()
   const gaveUp = useStore(gaveUpMoves).has(item.key)
   const armedAt = useStore(giveUpArmed).get(item.key) ?? null
-  const line = switchLine(item, now, t, gaveUp)
+  const line = switchLine(item, t, gaveUp)
   if (!line) return null
   // On a node's own page a kept move is given up through its master alone (switch.err.node).
   const offer = line.kind === 'kept' && !data?.nodeMaster

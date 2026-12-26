@@ -310,6 +310,40 @@ export const MIGRATIONS: readonly Migration[] = [
     store: 'threads',
     sql: 'ALTER TABLE thread_entries ADD COLUMN notified TEXT;',
   },
+  {
+    version: 14,
+    store: 'threads',
+    sql: `
+      ALTER TABLE thread_continuations ADD COLUMN agent TEXT NOT NULL DEFAULT 'codex';
+      ALTER TABLE thread_continuations ADD COLUMN input_claimed INTEGER NOT NULL DEFAULT 0;
+    `,
+  },
+  {
+    version: 15,
+    store: 'threads',
+    // An assignee hears its thread's creator (#1314); `given` is the last change looked at for that.
+    // A cursor stood still while nothing was heard, so what the creators wrote before this step would
+    // all be news now: both marks start at the newest entry. What a session was still to hear is in
+    // its pending event, which has its own start. `asked` stays: `board thread changes` lists what
+    // was not read.
+    sql: `
+      ALTER TABLE thread_cursor ADD COLUMN given INTEGER NOT NULL DEFAULT 0;
+      UPDATE thread_cursor SET
+        seq = max(seq, (SELECT coalesce(max(e.seq), 0) FROM thread_entries e)),
+        given = (SELECT coalesce(max(e.seq), 0) FROM thread_entries e);
+    `,
+  },
+  {
+    version: 16,
+    store: 'threads',
+    // The keys a session had before it moved (#1418), as JSON: each with the last change written while
+    // it was the session's. An entry keeps the author it was written by, so these say which are its own.
+    // And the terminal of a watch whose session goes by its pane (#1446).
+    sql: `
+      ALTER TABLE thread_cursor ADD COLUMN was TEXT;
+      ALTER TABLE thread_watch ADD COLUMN terminal TEXT;
+    `,
+  },
 ]
 
 /** The version the code makes a file: the last step's. */

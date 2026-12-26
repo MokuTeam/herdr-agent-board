@@ -6,7 +6,7 @@
 // without a journal row, as a time entry's billing mark does not count as a change of it.
 import { randomUUID } from 'node:crypto'
 import { MAX_WORK_N } from '../core/team-wire.ts'
-import { foldShared } from '../core/work-share.ts'
+import { foldShared, keepMoved } from '../core/work-share.ts'
 import {
   afterN,
   applyEntry,
@@ -171,7 +171,10 @@ function headOf(r: HeadRow): ThreadHead {
     ...(r.origin !== null && { origin: parse(r.origin) }),
     // Case files (#488): only once set, so the heads of a board without them are as they were.
     ...(r.ref !== null && r.ref !== '' && { ref: r.ref }),
-    ...(r.continue_local !== null && { continueLocal: r.continue_local === 1 }),
+    ...(r.continue_local !== null && {
+      continueLocal:
+        r.continue_local === 2 ? 'agy' : r.continue_local === 3 ? ('claude' as const) : r.continue_local === 1,
+    }),
     ...(stateOf(r.state) && { state: stateOf(r.state) as CaseState }),
     ...(verifyOf(r.verify) && { verify: verifyOf(r.verify) as VerifyHead }),
   }
@@ -191,6 +194,7 @@ function verifyOf(s: string | null): VerifyHead | null {
       : null,
     fails: Number(v.fails) || 0,
     last: isVerdict(v.last) ? v.last : null,
+    ...(isParty(v.asked) && { asked: v.asked }),
   }
 }
 
@@ -332,7 +336,7 @@ export function listThreads(db: BoardDb, f: ListFilter = {}): ThreadHead[] {
 export function pairedContinuationThreads(db: BoardDb): ThreadHead[] {
   return (
     db.db
-      .query(`SELECT ${HEAD_COLUMNS} FROM threads WHERE continue_local = 1
+      .query(`SELECT ${HEAD_COLUMNS} FROM threads WHERE continue_local IN (1, 2, 3)
         AND json_extract(assignee, '$.kind') = 'session' AND json_extract(assignee, '$.key') LIKE '@%:%'`)
       .all() as HeadRow[]
   )
@@ -366,6 +370,17 @@ export function verifyingThreads(db: Pick<BoardDb, 'db'>): ThreadHead[] {
     db.db
       .query(
         `SELECT ${HEAD_COLUMNS} FROM threads WHERE verify IS NOT NULL AND json_valid(verify) AND json_type(verify, '$.run') = 'object'`,
+      )
+      .all() as HeadRow[]
+  ).map(headOf)
+}
+
+/** Threads whose last verdict waits on the session that made them (#1189). */
+export function askedThreads(db: Pick<BoardDb, 'db'>): ThreadHead[] {
+  return (
+    db.db
+      .query(
+        `SELECT ${HEAD_COLUMNS} FROM threads WHERE status = 'waiting' AND verify IS NOT NULL AND json_valid(verify) AND json_type(verify, '$.asked') = 'object'`,
       )
       .all() as HeadRow[]
   ).map(headOf)
@@ -457,7 +472,7 @@ export function entriesAfter(db: BoardDb, seq: number, until = Number.MAX_SAFE_I
 }
 
 /** The threads revision: the journal seq of the last entry written (0: none yet). */
-export const threadsRev = (db: BoardDb): number =>
+export const threadsRev = (db: Pick<BoardDb, 'db'>): number =>
   (db.db.query('SELECT max(seq) AS s FROM thread_entries').get() as { s: number | null }).s ?? 0
 
 /**
@@ -549,7 +564,8 @@ export const peerEntries = (db: Pick<BoardDb, 'db'>, thread: string): number =>
 export function refoldShared(tx: Tx, id: string, me: string): ThreadHead | null {
   const row = tx.db.query(`SELECT ${HEAD_COLUMNS} FROM threads WHERE id = ?`).get(id) as HeadRow | null
   if (!row) return null
-  const head = foldShared(headOf(row), entriesOf(tx, id), me)
+  const was = headOf(row)
+  const head = keepMoved(foldShared(was, entriesOf(tx, id), me), was)
   saveHead(tx, head, false)
   return head
 }
@@ -654,7 +670,13 @@ const saveHead = (tx: Tx, h: ThreadHead, fresh: boolean): void => {
     h.ref ?? null,
     json(h.state),
     json(h.verify),
-    h.continueLocal === undefined ? null : Number(h.continueLocal),
+    h.continueLocal === undefined
+      ? null
+      : h.continueLocal === 'agy'
+        ? 2
+        : h.continueLocal === 'claude'
+          ? 3
+          : Number(h.continueLocal),
   ]
   if (fresh)
     tx.db
@@ -718,7 +740,7 @@ export function createThread(
     ref?: string
     /** It asks for verification from the start (#492); `lane`: because its lane is in verify.lanes. */
     verify?: { on: true; lane: boolean }
-    continueLocal?: true
+    continueLocal?: true | 'agy' | 'claude'
     /** Lane was only the creator's default (not given by --lane or --to) (#903). */
     laneDefault?: boolean
     /** Sessions directly notified on creation (#1192). */
@@ -755,7 +777,7 @@ export function createThread(
     ...(input.parent && { parent: input.parent }),
     ...(input.summary && { summary: input.summary }),
     ...(input.ref && { ref: input.ref }),
-    ...(input.continueLocal && { continueLocal: true }),
+    ...(input.continueLocal && { continueLocal: input.continueLocal }),
     ...(input.verify && { verify: true, ...(input.verify.lane && { verifyLane: true as const }) }),
   }
   const head = applyEntry(empty, {
@@ -837,7 +859,13 @@ export function appendEntry(
   // folds it in; an entry that came late lands where it belongs.
   if (draft.n > MAX_ENTRY_N) throw new ThreadError('counter', 'the thread has no numbers left for entries')
   const shared = sharedOf(before) !== null && me !== undefined && !later
-  const head = shared ? foldShared(before, [...entriesOf(tx, id), draft], me) : applyEntry(before, draft)
+  const head = shared
+    ? keepMoved(
+        foldShared(before, [...entriesOf(tx, id), draft], me),
+        // An entry that gives the thread to a session names the one that holds it from now on.
+        draft.set?.assignee?.kind === 'session' ? { ...before, assignee: null } : before,
+      )
+    : applyEntry(before, draft)
   saveHead(tx, head, false)
   const seq = tx.journal({
     store: 'threads',
@@ -898,8 +926,9 @@ interface WatchRow {
   wake: number
   name: string
   since: number
+  terminal: string | null
 }
-const WATCH_COLUMNS = 'session, target, what, idle, wake, name, since'
+const WATCH_COLUMNS = 'session, target, what, idle, wake, name, since, terminal'
 const watchOf = (r: WatchRow): Watch => ({
   session: r.session,
   name: r.name,
@@ -908,6 +937,7 @@ const watchOf = (r: WatchRow): Watch => ({
   idle: r.idle === 1,
   wake: r.wake === 1,
   since: r.since,
+  ...(r.terminal && { terminal: r.terminal }),
 })
 
 /** A session's watches, or every watch. */
@@ -917,6 +947,12 @@ export function watchesOf(db: BoardDb, session?: string): Watch[] {
     : db.db.query(`SELECT ${WATCH_COLUMNS} FROM thread_watch ORDER BY at`).all()
   return (rows as WatchRow[]).map(watchOf)
 }
+
+/** The watches of `target` alone. */
+export const watchesOn = (db: BoardDb, target: string): Watch[] =>
+  (db.db.query(`SELECT ${WATCH_COLUMNS} FROM thread_watch WHERE target = ? ORDER BY at`).all(target) as WatchRow[]).map(
+    watchOf,
+  )
 
 /** The watches that may concern `head`: on it, on its lane, or on `mine`. */
 export function watchesFor(db: BoardDb, head: ThreadHead): Watch[] {
@@ -932,26 +968,46 @@ export function watchesFor(db: BoardDb, head: ThreadHead): Watch[] {
  * the creator's, the assignee's) only adds to what the session already has, never narrows it.
  * A watch hears only what is written after it began (`since`, the threads revision then), also when
  * the session watched other things before; changing a watch keeps when it began. A session's first
- * watch starts its cursor there too.
+ * watch starts its cursor there too. `from`: a new watch begins there instead, before the entry
+ * that hands the thread to the session, so that entry is its first news (#1314). What was watched
+ * from another terminal of the same pane goes: that session is no more (#1446).
  */
-export function putWatch(tx: Tx, w: Omit<Watch, 'since'>, at: number, auto = false): Watch {
+export function putWatch(tx: Tx, w: Omit<Watch, 'since'>, at: number, auto = false, from?: number): Watch {
+  if (w.terminal) tx.db.query('DELETE FROM thread_watch WHERE session = ? AND terminal <> ?').run(w.session, w.terminal)
   const had = tx.db
     .query(`SELECT ${WATCH_COLUMNS} FROM thread_watch WHERE session = ? AND target = ?`)
     .get(w.session, w.target) as WatchRow | null
   const old = had ? watchOf(had) : null
-  const rev = (tx.db.query('SELECT max(seq) AS s FROM thread_entries').get() as { s: number | null }).s ?? 0
+  const rev = from ?? (tx.db.query('SELECT max(seq) AS s FROM thread_entries').get() as { s: number | null }).s ?? 0
   const next: Watch =
     auto && old
-      ? { ...old, what: wider(old.what, w.what), name: w.name || old.name }
+      ? {
+          ...old,
+          what: wider(old.what, w.what),
+          name: w.name || old.name,
+          ...(w.terminal && { terminal: w.terminal }),
+        }
       : { ...w, name: w.name || old?.name || '', since: old?.since ?? rev }
   tx.db
     .query(
-      'INSERT INTO thread_watch (session, target, what, idle, wake, name, at, since) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (session, target) DO UPDATE SET what = excluded.what, idle = excluded.idle, wake = excluded.wake, name = excluded.name',
+      'INSERT INTO thread_watch (session, target, what, idle, wake, name, at, since, terminal) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (session, target) DO UPDATE SET what = excluded.what, idle = excluded.idle, wake = excluded.wake, name = excluded.name, terminal = excluded.terminal',
     )
-    .run(next.session, next.target, next.what, next.idle ? 1 : 0, next.wake ? 1 : 0, next.name, at, next.since)
+    .run(
+      next.session,
+      next.target,
+      next.what,
+      next.idle ? 1 : 0,
+      next.wake ? 1 : 0,
+      next.name,
+      at,
+      next.since,
+      next.terminal ?? null,
+    )
   tx.db
-    .query('INSERT INTO thread_cursor (session, seq, at, asked) VALUES (?, ?, 0, ?) ON CONFLICT (session) DO NOTHING')
-    .run(next.session, rev, rev)
+    .query(
+      'INSERT INTO thread_cursor (session, seq, at, asked, given) VALUES (?1, ?2, 0, ?2, ?2) ON CONFLICT (session) DO NOTHING',
+    )
+    .run(next.session, rev)
   return next
 }
 
@@ -968,11 +1024,9 @@ export function addWatchKept(tx: Tx, w: Watch, at: number): void {
     .run(w.session, w.target, w.what, w.idle ? 1 : 0, w.wake ? 1 : 0, w.name, at, w.since)
 }
 
-/** Every watch of `session` but those on the targets `keep` names; how many went. */
-export function dropWatchesOf(tx: Tx, session: string, keep: readonly WatchTarget[] = []): number {
-  const marks = keep.map(() => '?').join(', ')
-  const sql = `DELETE FROM thread_watch WHERE session = ?${keep.length ? ` AND target NOT IN (${marks})` : ''}`
-  return tx.db.query(sql).run(session, ...keep).changes
+/** Every watch of `session`; how many went. */
+export function dropWatchesOf(tx: Tx, session: string): number {
+  return tx.db.query('DELETE FROM thread_watch WHERE session = ?').run(session).changes
 }
 
 export interface Cursor {
@@ -982,23 +1036,55 @@ export interface Cursor {
   at: number
   /** The last change `board thread changes` showed. */
   asked: number
+  /**
+   * The last change looked at for what the creators of its threads and the owner write (#1314), heard
+   * or not: what was silent then stays silent when a thread changes hands.
+   */
+  given: number
 }
 
 export function cursorOf(db: BoardDb, session: string): Cursor | null {
   return (
-    (db.db.query('SELECT seq, at, asked FROM thread_cursor WHERE session = ?').get(session) as Cursor | null) ?? null
+    (db.db.query('SELECT seq, at, asked, given FROM thread_cursor WHERE session = ?').get(session) as Cursor | null) ??
+    null
   )
+}
+
+/**
+ * The keys `session` had before it moved (rekeySession), each with the last change written while it
+ * was this session's: an entry by such a key up to there is its own (#1418). Whoever has the key
+ * later (a session started again under it) is somebody else.
+ */
+export function formerKeys(db: Pick<BoardDb, 'db'>, session: string): Map<string, number> {
+  const row = db.db.query('SELECT was FROM thread_cursor WHERE session = ?').get(session) as {
+    was: string | null
+  } | null
+  return new Map(row?.was ? Object.entries(JSON.parse(row.was) as Record<string, number>) : [])
 }
 
 /** Moves a session's cursor; a field left out stays. Never backwards. */
 export function moveCursor(tx: Tx, session: string, to: Partial<Cursor>): void {
   tx.db
     .query(
-      `INSERT INTO thread_cursor (session, seq, at, asked) VALUES (?1, coalesce(?2, 0), coalesce(?3, 0), coalesce(?4, 0))
+      `INSERT INTO thread_cursor (session, seq, at, asked, given) VALUES (?1, coalesce(?2, 0), coalesce(?3, 0), coalesce(?4, 0), coalesce(?5, 0))
        ON CONFLICT (session) DO UPDATE SET
-         seq = max(seq, coalesce(?2, seq)), at = max(at, coalesce(?3, at)), asked = max(asked, coalesce(?4, asked))`,
+         seq = max(seq, coalesce(?2, seq)), at = max(at, coalesce(?3, at)), asked = max(asked, coalesce(?4, asked)),
+         given = max(given, coalesce(?5, given))`,
     )
-    .run(session, to.seq ?? null, to.at ?? null, to.asked ?? null)
+    .run(session, to.seq ?? null, to.at ?? null, to.asked ?? null, to.given ?? null)
+}
+
+/**
+ * The changes after `seq` count as not told to the session of a pane's terminal (#1446); nothing once it
+ * watches nothing there, as another terminal's session has the pane by then.
+ */
+export function rewindCursor(tx: Tx, session: string, terminal: string, seq: number): void {
+  tx.db
+    .query(
+      `UPDATE thread_cursor SET seq = min(seq, ?3), given = min(given, ?3) WHERE session = ?1
+         AND EXISTS (SELECT 1 FROM thread_watch WHERE session = ?1 AND terminal = ?2)`,
+    )
+    .run(session, terminal, seq)
 }
 
 /** A session's cursor as given, back or forward (#403); null removes it. */
@@ -1009,41 +1095,128 @@ export function setCursor(tx: Tx, session: string, to: Cursor | null): void {
   }
   tx.db
     .query(
-      'INSERT INTO thread_cursor (session, seq, at, asked) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (session) DO UPDATE SET seq = ?2, at = ?3, asked = ?4',
+      'INSERT INTO thread_cursor (session, seq, at, asked, given) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (session) DO UPDATE SET seq = ?2, at = ?3, asked = ?4, given = ?5',
     )
-    .run(session, to.seq, to.at, to.asked)
+    .run(session, to.seq, to.at, to.asked, to.given)
+}
+
+/**
+ * The fields of a head that name a session, and where in them: who made the thread, who holds it, who
+ * said its held done, who said the one a verdict left to its creator was about (#1189).
+ */
+const PARTY_COLUMNS = { created_by: '$', assignee: '$', proposed: '$.by', verify: '$.asked' } as const
+type PartyColumn = keyof typeof PARTY_COLUMNS
+const PARTY_FIELDS = Object.keys(PARTY_COLUMNS) as PartyColumn[]
+
+/**
+ * One field of the heads that names `from` names `to` instead (`name` null: the name it has); how many
+ * rows changed. `terminal`: only where `from` is the session of that terminal (rekeySession).
+ */
+function rekeyHeads(
+  tx: Tx,
+  col: PartyColumn,
+  from: string,
+  to: string,
+  name: string | null,
+  { openOnly = false, terminal = null }: { openOnly?: boolean; terminal?: string | null } = {},
+): number {
+  const party = PARTY_COLUMNS[col]
+  return tx.db
+    .query(
+      `UPDATE threads SET ${col} = json_remove(json_set(${col}, '${party}.key', ?2, '${party}.name', coalesce(?3, json_extract(${col}, '${party}.name'))), '${party}.terminal', '${party}.missed')
+       WHERE json_extract(${col}, '${party}.kind') = 'session' AND json_extract(${col}, '${party}.key') = ?1
+         AND (?4 IS NULL OR json_extract(${col}, '${party}.terminal') = ?4)${openOnly ? " AND status NOT IN ('done', 'dropped')" : ''}`,
+    )
+    .run(from, to, name, terminal).changes
+}
+
+/** The sessions the open threads name: who made them, who holds them, who said a held done of them. */
+export function openThreadSessions(db: BoardDb): Set<string> {
+  const open = "FROM threads WHERE status NOT IN ('done', 'dropped')"
+  const rows = db.db
+    .query(
+      `SELECT json_extract(created_by, '$.key') AS key ${open}
+       UNION SELECT json_extract(assignee, '$.key') ${open}
+       UNION SELECT json_extract(proposed, '$.by.key') ${open}
+       UNION SELECT json_extract(verify, '$.asked.key') ${open}`,
+    )
+    .all() as { key: string | null }[]
+  return new Set(rows.flatMap(r => r.key ?? []))
+}
+
+/**
+ * The open threads of `from` go on with `to`, the session that follows on from it (#1358): the ones
+ * it created, holds, or said the held done of. Only the heads: each entry keeps the author it was
+ * written by, and a closed thread stays as it ended. How many heads' fields changed.
+ */
+export function followOpenThreads(tx: Tx, from: string, to: SessionParty): number {
+  if (!from || !to.key || from === to.key) return 0
+  let n = 0
+  for (const col of PARTY_FIELDS) n += rekeyHeads(tx, col, from, to.key, to.name || null, { openOnly: true })
+  return n
 }
 
 /**
  * A session known by another key from now on (#616: moved to another device, `<id>` to
- * `@<device>:<id>` and back): the threads it created or is assigned, its watches and its cursor
- * follow it. A watch or a cursor the new key has already stays as it is. How many rows changed.
+ * `@<device>:<id>` and back): the threads it created, is assigned or said the held done of, its
+ * watches and its cursor follow it. Its closed threads too, unlike followOpenThreads: it is the same
+ * session, not the next one, and they stay its own. A watch or a cursor the new key has already
+ * stays as it is. Its entries keep the key they were written under; the cursor remembers that key as
+ * the session's (formerKeys, #1418). `terminal`: `from` is a pane, and only what names the session of
+ * that terminal follows (#1446). How many rows changed.
  */
-export function rekeySession(tx: Tx, from: string, to: string, name?: string): number {
+export function rekeySession(tx: Tx, from: string, to: string, name?: string, terminal?: string): number {
   if (!from || !to || from === to) return 0
   const nextName = typeof name === 'string' && name.trim() ? name.trim() : null
+  const was = formerKeys(tx, to)
+  for (const [key, seq] of [...formerKeys(tx, from), [from, threadsRev(tx)] as const])
+    was.set(key, Math.max(seq, was.get(key) ?? 0))
+  was.delete(to)
   let n = 0
-  for (const col of ['created_by', 'assignee'] as const)
-    n += nextName
-      ? tx.db
-          .query(
-            `UPDATE threads SET ${col} = json_set(${col}, '$.key', ?2, '$.name', ?3) WHERE json_extract(${col}, '$.kind') = 'session' AND json_extract(${col}, '$.key') = ?1`,
-          )
-          .run(from, to, nextName).changes
-      : tx.db
-          .query(
-            `UPDATE threads SET ${col} = json_set(${col}, '$.key', ?2) WHERE json_extract(${col}, '$.kind') = 'session' AND json_extract(${col}, '$.key') = ?1`,
-          )
-          .run(from, to).changes
-  n += nextName
-    ? tx.db
-        .query('UPDATE OR IGNORE thread_watch SET session = ?2, name = ?3 WHERE session = ?1')
-        .run(from, to, nextName).changes
-    : tx.db.query('UPDATE OR IGNORE thread_watch SET session = ?2 WHERE session = ?1').run(from, to).changes
-  tx.db.query('DELETE FROM thread_watch WHERE session = ?1').run(from)
+  for (const col of PARTY_FIELDS) n += rekeyHeads(tx, col, from, to, nextName, { terminal: terminal ?? null })
+  const theirs = 'session = ?1 AND (?2 IS NULL OR terminal = ?2)'
+  n += tx.db
+    .query(`UPDATE OR IGNORE thread_watch SET session = ?3, name = coalesce(?4, name), terminal = NULL WHERE ${theirs}`)
+    .run(from, terminal ?? null, to, nextName).changes
+  tx.db.query(`DELETE FROM thread_watch WHERE ${theirs}`).run(from, terminal ?? null)
   n += tx.db.query('UPDATE OR IGNORE thread_cursor SET session = ?2 WHERE session = ?1').run(from, to).changes
   tx.db.query('DELETE FROM thread_cursor WHERE session = ?1').run(from)
+  tx.db.query('UPDATE thread_cursor SET was = ?2 WHERE session = ?1').run(to, JSON.stringify(Object.fromEntries(was)))
   return n
+}
+
+/**
+ * The sessions that go by their pane in threads (#1446), each with the terminal it was in: those the open
+ * threads name, and those that watch.
+ */
+export function paneSessions(db: Pick<BoardDb, 'db'>): { key: string; terminal: string }[] {
+  const named = PARTY_FIELDS.map(col => {
+    const party = PARTY_COLUMNS[col]
+    return `SELECT json_extract(${col}, '${party}.key') AS key, json_extract(${col}, '${party}.terminal') AS terminal
+      FROM threads WHERE status NOT IN ('done', 'dropped')`
+  })
+  const all = [...named, 'SELECT session, terminal FROM thread_watch'].join(' UNION ')
+  return db.db.query(`SELECT key, terminal FROM (${all}) WHERE terminal IS NOT NULL`).all() as {
+    key: string
+    terminal: string
+  }[]
+}
+
+/** The open threads handed to the session of a pane's terminal, whoever handed them over not told yet that none came. */
+export function heldInPane(db: Pick<BoardDb, 'db'>, key: string, terminal: string): ThreadHead[] {
+  return (
+    db.db
+      .query(
+        `SELECT ${HEAD_COLUMNS} FROM threads WHERE status NOT IN ('done', 'dropped') AND json_extract(assignee, '$.key') = ?
+           AND json_extract(assignee, '$.terminal') = ? AND json_extract(assignee, '$.missed') IS NULL ORDER BY created_at`,
+      )
+      .all(key, terminal) as HeadRow[]
+  ).map(headOf)
+}
+
+/** No session came to the pane the thread was handed to, and whoever handed it over is told: said once. */
+export function markMissed(tx: Tx, id: string): void {
+  tx.db.query("UPDATE threads SET assignee = json_set(assignee, '$.missed', json('true')) WHERE id = ?").run(id)
 }
 
 /** Keys of open threads currently assigned to `session`. */

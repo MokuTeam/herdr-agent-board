@@ -7,6 +7,7 @@ import {
   masterScopeBody,
   masterScopePath,
   NODE_CLI_PATH,
+  NODE_VIEWER_PATH,
   OWNER_CLI_COMMANDS,
   OWNER_THREAD_SUBS,
   ownerCliCommand,
@@ -14,11 +15,13 @@ import {
   plainPath,
   RELAY_INLINE_BYTES,
   RELAY_OWNER_SETTINGS,
+  RELAY_TABLE,
   relayChunkOf,
   relayHeadOf,
   relayMatch,
   relayOwnerSetting,
   relayRequestOf,
+  relayRuns,
   relayTablePath,
 } from '../../src/core/master-relay.ts'
 import { applyNodesEdit, nodesConfig, nodesEditOf } from '../../src/core/nodes.ts'
@@ -54,7 +57,13 @@ describe("relayMatch: the threads group and other machines' sessions, nothing el
   test("what stays local is not the relay's: other settings, local sessions, other methods", () => {
     for (const [method, path] of [
       ['POST', '/api/settings'],
-      ['POST', '/api/todos'],
+      ['POST', '/api/fs/dirs/x'],
+      ['POST', '/api/open-url'],
+      ['GET', '/api/fs/stat'],
+      ['GET', '/api/upload'],
+      ['POST', '/api/secret/0123'],
+      ['POST', '/uploads/2026-01-01/a.png'],
+      ['GET', '/uploads/a.png'],
       ['POST', '/api/profiles'],
       ['GET', '/api/feature-settings'],
       ['GET', '/api/categories'],
@@ -66,7 +75,15 @@ describe("relayMatch: the threads group and other machines' sessions, nothing el
       ['GET', '/api/board'],
       ['POST', '/api/reveal'],
       ['GET', '/api/session/pane-p1'],
-      ['GET', '/api/term/@ben:k/agent/stream'],
+      ['GET', '/api/term/pane-p1/agent/stream'],
+      ['POST', '/api/term/@ben:k/shell/focus'],
+      ['POST', '/api/term/@ben:k/agent/stream'],
+      ['GET', '/api/term/@ben:k/shell/open'],
+      ['GET', '/api/launch/@ben:l1'],
+      ['POST', '/api/browser/@ben:k/tabs'],
+      ['GET', '/api/browser/@ben:k/input'],
+      ['GET', '/api/browser/@ben:k/other'],
+      ['GET', '/api/browser/pane-p1/tabs'],
       ['PUT', '/api/threads'],
       ['ANY', '/api/threads'],
     ] as const) {
@@ -79,6 +96,39 @@ describe("relayMatch: the threads group and other machines' sessions, nothing el
     expect(relayMatch('GET', '/api/session/%40ben%3As%201', none)).toEqual({ kind: 'keyed', device: 'ben' })
     const skip = (d: string): boolean => d === 'server-1'
     expect(relayMatch('POST', '/api/session/@server-1:pane-p1/message', skip)).toBeNull()
+  })
+
+  test("another machine's terminal goes up (#830), its stream told from what opens, closes or types", () => {
+    for (const target of ['agent', 'shell']) {
+      expect(relayMatch('GET', `/api/term/%40ben%3As%201/${target}/stream`, none)).toEqual({
+        kind: 'keyed',
+        device: 'ben',
+        term: 'stream',
+      })
+      for (const op of ['open', 'close', 'input'])
+        expect(relayMatch('POST', `/api/term/@ben:k/${target}/${op}`, none)).toEqual({
+          kind: 'keyed',
+          device: 'ben',
+          term: 'write',
+        })
+    }
+    expect(relayMatch('GET', '/api/term/@ben:k/agent/stream', d => d === 'ben')).toBeNull()
+  })
+
+  test('so does the view of its browser tabs (#1605), told from its terminal', () => {
+    for (const [method, rest, term] of [
+      ['GET', 'tabs', 'tabs'],
+      ['GET', 'stream', 'stream'],
+      ['POST', 'input', 'write'],
+    ] as const) {
+      const path = `/api/browser/%40ben%3As%201/${rest}`
+      expect(relayMatch(method, path, none)).toEqual({ kind: 'keyed', device: 'ben', term, browser: true })
+      expect(relayMatch(method, path, d => d === 'ben')).toBeNull()
+      // On the master, its own session by the bare key too: for what it was matched as alone.
+      for (const p of [path, `/api/browser/s1/${rest}`])
+        expect([p, relayRuns(method, p, term), relayRuns(method, p)]).toEqual([p, true, false])
+      expect(relayRuns(method, path, term === 'write' ? 'stream' : 'write')).toBe(false)
+    }
   })
 })
 
@@ -98,16 +148,27 @@ describe('T4a groups (#780): time, calendar, journal, presence, their settings a
       ['POST', '/api/journal', 'journal'],
       ['GET', '/api/presence', 'presence'],
       ['POST', '/api/presence', 'presence'],
+      ['GET', '/api/winter', 'winter'],
+      ['POST', '/api/winter', 'winter'],
       ['POST', '/api/feature-settings', 'settings'],
       ['GET', '/api/threads-settings', 'settings'],
       ['POST', '/api/threads-settings', 'settings'],
       ['POST', '/api/categories', 'settings'],
+      ['GET', '/api/archive', 'archive'],
     ] as const) {
       const m = relayMatch(method, path, none)
       expect(m?.kind === 'table' && m.entry.group).toBe(group)
       expect(m?.kind === 'table' && m.entry.relayOnly).toBeUndefined()
       expect(relayTablePath(method, path)).toBe(true)
     }
+  })
+
+  test("a node viewer's ticket (#755) is relay-only, for no page and no session", () => {
+    const m = relayMatch('POST', NODE_VIEWER_PATH, none)
+    expect(m?.kind === 'table' && [m.entry.relayOnly, m.entry.noPage]).toEqual([true, true])
+    expect(relayMatch('GET', NODE_VIEWER_PATH, none)).toBeNull()
+    expect(relayOwnerSetting('POST', NODE_VIEWER_PATH, { kind: 'session', key: 'k' })).toBe(false)
+    expect(RELAY_TABLE.filter(e => e.noPage).map(e => e.group)).toEqual(['viewer'])
   })
 
   test('the two relay-only paths: the payload parts and a sessionless terminal', () => {
@@ -172,6 +233,46 @@ describe('masterPath: a key of the master itself loses its prefix', () => {
     expect(masterPath('/api/threads?lane=atlas', 'laptop')).toBe('/api/threads?lane=atlas')
     expect(masterPath('/api/session/@laptop:p1', '')).toBe('/api/session/@laptop:p1')
   })
+
+  test("a key in the query (#1573): the master's own goes whole, another device's stays, other paths keep theirs", () => {
+    const own = `key=${encodeURIComponent('@laptop:s 1%')}`
+    expect(masterPath(`/api/fs/raw?${own}&path=C%3A%5Ca+b.png`, 'laptop')).toBe('/api/fs/raw?path=C%3A%5Ca+b.png')
+    expect(masterPath(`/api/upload?${own}`, 'laptop')).toBe('/api/upload')
+    expect(masterPath('/uploads/2026-01-01/a.png?key=@ben:p1', 'laptop')).toBe('/uploads/2026-01-01/a.png?key=@ben:p1')
+    expect(masterPath(`/api/threads?${own}`, 'laptop')).toBe(`/api/threads?${own}`)
+  })
+
+  test("relayRuns: the table, another machine's session and one of the master's own, nothing else", () => {
+    for (const [method, path] of [
+      ['GET', '/api/threads'],
+      ['POST', '/api/session/%40ben%3Apane-1/message'],
+      ['GET', '/api/session/pane%2F1'],
+      ['POST', '/api/session/7c1d2e3f/message'],
+    ] as const)
+      expect([path, relayRuns(method, path)]).toEqual([path, true])
+    for (const [method, path] of [
+      ['GET', '/api/board'],
+      ['GET', '/api/term/pane-1/agent/stream'],
+      ['POST', '/api/term/pane-1/agent/input'],
+      ['GET', '/api/session/../board'],
+      ['GET', '/api/session/%2e%2e/board'],
+      ['GET', '/api/session/'],
+      ['GET', '/api/sessions/pane-1'],
+      ['GET', '/uploads/../a.png'],
+    ] as const)
+      expect([path, relayRuns(method, path)]).toEqual([path, false])
+  })
+
+  test('relayRuns: a terminal (#830) is for what the relay matched as one, and that alone', () => {
+    for (const key of ['pane-1', '%40ben%3Apane-1']) {
+      const [stream, input] = [`/api/term/${key}/agent/stream`, `/api/term/${key}/shell/input`]
+      expect([relayRuns('GET', stream, 'stream'), relayRuns('POST', input, 'write')]).toEqual([true, true])
+      expect([relayRuns('GET', stream), relayRuns('POST', input)]).toEqual([false, false])
+      expect([relayRuns('GET', stream, 'write'), relayRuns('POST', input, 'stream')]).toEqual([false, false])
+      expect(relayRuns('POST', `/api/term/${key}/shell/focus`, 'write')).toBe(false)
+      expect(relayRuns('GET', `/api/session/${key}`, 'stream')).toBe(false)
+    }
+  })
 })
 
 describe('the wire is read field by field', () => {
@@ -199,6 +300,16 @@ describe('the wire is read field by field', () => {
       kind: 'session',
       key: 'pane-p1',
     })
+  })
+
+  test('a file of the uploads folder is a path of the wire (#1573), nothing else outside /api/ is', () => {
+    const path = '/uploads/2026-01-01/%D1%84%D0%BE%D1%82%D0%BE.png?key=%40ben%3Ap1'
+    expect(relayRequestOf({ ...good, method: 'GET', path, headers: { Range: 'bytes=0-9' } })).toMatchObject({
+      path,
+      headers: { range: 'bytes=0-9' },
+    })
+    for (const other of ['/uploads/x', '/uploads/2026-01-01/a/b', '/app.js'])
+      expect(relayRequestOf({ ...good, path: other })).toBeNull()
   })
 
   test('junk is refused', () => {
@@ -269,6 +380,73 @@ describe("the owner switch on a device (nodes.devices.<id>.owner): on unless the
 })
 
 describe('plainPath: the path checked is the path that runs', () => {
+  const PI = 'C:\\Users\\Анна Мария\\.pi\\agent\\sessions\\--C--w--\\2026-10-20T05-10-02-695Z_100% 01a1.jsonl'
+
+  test('the key of a pi session on Windows, its file, is plain in its one spelling (#1485)', () => {
+    for (const key of [PI, `@ben:${PI}`, 'd:\\x.jsonl']) {
+      const seg = encodeURIComponent(key)
+      for (const p of [
+        `/api/session/${seg}`,
+        `/api/session/${seg}/message`,
+        `/api/term/${seg}/agent/stream`,
+        `/api/browser/${seg}/tabs`,
+      ])
+        expect([p, plainPath(p)]).toEqual([p, true])
+      expect(relayRuns('POST', `/api/term/${seg}/agent/input`, 'write')).toBe(true)
+      expect(relayRuns('POST', `/api/term/${seg}/agent/input`)).toBe(false)
+      expect(relayRuns('POST', `/api/term/${seg}/shell/focus`, 'write')).toBe(false)
+      // The same key spelled otherwise, or with more behind it that is not plain.
+      for (const p of [
+        `/api/session/${seg.replaceAll('%5C', '%5c')}`,
+        `/api/session/${seg.replaceAll('%5C', '\\')}`,
+        `/api/session/${seg.replace('jsonl', '%6asonl')}`,
+        `/api/session/${seg}/..`,
+        `/api/session/${seg}/../../board`,
+        `/api/session/${seg}/%2e%2e/board`,
+        `/api/session/${seg}/a%5Cb`,
+        `/api/session/${seg}/a\\b`,
+        `/api/session/${seg}%5C..%5C..%5Cboard`,
+        `/api/threads/${seg}`,
+        `/api/launch/${seg}/trust`,
+      ])
+        expect([p, plainPath(p)]).toEqual([p, false])
+    }
+  })
+
+  test('any other key with a backslash is not: parts of dots, another place, no pi file', () => {
+    for (const key of [
+      'C:\\a\\..\\x.jsonl',
+      'C:\\a\\.\\x.jsonl',
+      'C:\\a\\.. \\x.jsonl',
+      'C:\\a\\...\\x.jsonl',
+      'C:\\..\\x.jsonl',
+      'C:\\a\\\\x.jsonl',
+      'C:\\a/..\\x.jsonl',
+      'C:\\a\\x.jsonl/../../board',
+      'C:a\\x.jsonl',
+      'C:\\a:b\\x.jsonl',
+      'C:\\a\\x.jsonl\n',
+      'C:\\a\\\u0000x.jsonl',
+      'C:\\a\\x.json',
+      'C:\\a\\x.jsonl\\',
+      '\\\\server\\share\\x.jsonl',
+      '\\\\?\\C:\\x.jsonl',
+      '\\x.jsonl',
+      '..\\x.jsonl',
+      '..\\..\\board',
+      '@ben:C:\\a\\x.jsonl',
+    ])
+      for (const seg of [encodeURIComponent(`@ben:${key}`), ...(key.startsWith('@') ? [] : [encodeURIComponent(key)])])
+        expect([seg, plainPath(`/api/session/${seg}/message`)]).toEqual([seg, false])
+  })
+
+  test('nor is one that has no encoding, half of a character pair: said, not thrown', () => {
+    for (const half of ['\ud800', '\udc00'])
+      for (const key of [half, `%40ben%3A${half}`, `C%3A%5C${half}.jsonl`])
+        for (const area of ['session', 'term'])
+          expect([area, key, plainPath(`/api/${area}/${key}/message`)]).toEqual([area, key, false])
+  })
+
   test('a letter spelled as %XX is another spelling of a path, not plain', () => {
     expect(plainPath('/api/threads/%65vents')).toBe(false)
     expect(plainPath('/api/thr%65ads')).toBe(false)

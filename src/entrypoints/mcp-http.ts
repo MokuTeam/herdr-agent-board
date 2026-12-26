@@ -17,14 +17,20 @@
 // The tool list is fixed and short: it is part of every session's cached prefix.
 
 import { join } from 'node:path'
+import { readProfilesConfig } from '../adapters/config-file.ts'
 import { uploadsCheck } from '../adapters/own-files.ts'
 import { ownerServices } from '../adapters/owner-services.ts'
 import { audit } from '../adapters/team-store.ts'
+import { hasClosedProfile } from '../core/closed-view.ts'
+import { CODEX_AGENT } from '../core/codex.ts'
+import { SERVICE_CONFIRM, SERVICE_OK } from '../core/decisions.ts'
 import { LAUNCHER_CHILD, MCP_CALLER, OWNER_START } from '../core/launch/spawn-args.ts'
 import { localAttachmentScope, type OwnerService, ownerServiceBy, sameLocalAttachment } from '../core/owner-services.ts'
 import { MAX_TAIL_TURNS } from '../core/tail.ts'
 import { isMessageId } from '../core/team.ts'
+import { VIA_MCP } from '../services/closed-profile.ts'
 import type { readLocalAttachment } from '../services/local-attachment-read.ts'
+import { answerForOwner, auditAnswer, type ServiceAnswersApp, serviceQuestions } from '../services/service-answers.ts'
 import type { readTeamAttachment, TeamAttachmentRequest } from '../services/team-attachment-read.ts'
 import {
   Bad,
@@ -48,6 +54,15 @@ export interface Caller {
   pane?: string
   /** The session's key. */
   session?: string
+  /**
+   * The session herdr says runs in `pane` now, asked for `spawn` only: spawn-agent's limits count the
+   * caller's starts by it, as they do those it makes in its shell (#829). Nothing else goes by it.
+   */
+  paneSession?: string
+  /** The session's agent kind when known (`codex`, `claude`, ...). */
+  agent?: string
+  /** True when this caller is a MokuPilot day session. */
+  day?: boolean
   /** The folder the child runs in: the session's, when the board knows it. */
   cwd?: string
   /** The session's Claude folder as its hooks reported it: its profile, which `spawn` keeps. */
@@ -91,6 +106,16 @@ export const HTTP_TOOLS = [
         options: { type: 'array', items: { type: 'string' }, minItems: 2, maxItems: 4, description: 'ask: answers' },
         recommend: { type: 'integer', minimum: 1, maximum: 4, description: 'ask: the recommended option' },
         default_after: { type: 'string', description: 'ask: 30m, 2h; needs recommend' },
+        service_ok: {
+          type: 'boolean',
+          description:
+            'ask: an owner service may bring the answer; never mark money, logins and access, deletion, releases or messages to other people',
+        },
+        service_confirm: {
+          type: 'boolean',
+          description:
+            'ask with options: the owner may confirm through a service one release, login or access, deletion or spend, named exactly in the question; its answer holds once. Never for a password, key or secret',
+        },
         probe: { type: 'string', description: 'wait: the command' },
         every: { type: 'string', description: 'wait with probe: 10m' },
         timeout: { type: 'string', description: 'wait with probe: 20s' },
@@ -211,7 +236,7 @@ export const HTTP_TOOLS = [
         device: { type: 'string', description: 'a device id, or local' },
         lane: { type: 'string', description: 'its lane id' },
         agent: { type: 'string', enum: AGENT_KINDS },
-        trust: { type: 'boolean', description: 'answer the folder-trust dialog with Yes' },
+        trust: { type: 'boolean', description: 'answer the folder-trust dialog with Yes (unavailable for Codex)' },
       },
       required: ['name', 'cwd'],
       additionalProperties: false,
@@ -248,6 +273,11 @@ export const HTTP_TOOLS = [
         device: { type: 'string', description: 'Target device id, or local (with optional dry_run)' },
         when_free: { type: 'boolean', description: 'profile: wait until busy sessions are free' },
         dry_run: { type: 'boolean', description: 'device: show what would move without moving' },
+        into_closed: {
+          type: 'boolean',
+          description:
+            'profile: yes to a move into a closed profile, where the whole conversation goes with everything already in it',
+        },
       },
       required: ['targets'],
       additionalProperties: false,
@@ -298,6 +328,8 @@ function cardArgv(a: Record<string, unknown>): string[] {
       ...labels.flatMap(l => ['--option', l]),
       ...(recommend !== undefined ? ['--recommend', String(recommend)] : []),
       ...(after ? ['--default-after', after] : []),
+      ...(a.service_ok === true ? [SERVICE_OK] : []),
+      ...(a.service_confirm === true ? [SERVICE_CONFIRM] : []),
       '--',
       need(text, 'ask needs text: the question'),
     ]
@@ -421,6 +453,8 @@ function spawnArgv(a: Record<string, unknown>): string[] {
   const agent = str(a.agent, 'agent')
   if (agent !== undefined && !(AGENT_KINDS as readonly string[]).includes(agent))
     throw new Bad(`agent is ${AGENT_KINDS.join(', ')}`)
+  // Codex persists trust for the entire repository. An approved MCP tool must not grant it.
+  if (agent === CODEX_AGENT && a.trust === true) throw new Bad('Codex folder trust is unavailable over MCP')
   const profile = word(a.profile, 'profile')
   const device = word(a.device, 'device')
   const lane = word(a.lane, 'lane')
@@ -468,6 +502,7 @@ function moveArgv(a: Record<string, unknown>): string[] {
     ...(profile ? ['--profile', profile] : ['--device', device as string]),
     ...(a.when_free === true ? ['--when-free'] : []),
     ...(a.dry_run === true ? ['--dry-run'] : []),
+    ...(a.into_closed === true ? ['--into-closed'] : []),
     '--',
     ...targets,
   ]
@@ -500,6 +535,70 @@ export function toolRun(name: unknown, args: Record<string, unknown>): BoardRun 
   }
 }
 
+/** Listed only to a service that holds the answer grant (#1402); called in the board's own process. */
+export const OWNER_QUESTIONS_TOOL = {
+  name: 'owner_questions',
+  description:
+    "The open questions for the owner, and the owner's answer to one of them. list: each with id, session, thread, full text, options, recommendation, default time and whether you may answer it. answer: only what the owner answered to that very question; name it by id with its thread, or with its session when it has no thread, and give option (its number) or text.",
+  inputSchema: {
+    type: 'object',
+    properties: {
+      op: { type: 'string', enum: ['list', 'answer'] },
+      id: { type: 'string', description: 'answer: the question id' },
+      session: { type: 'string', description: 'answer: its session, for a question with no thread' },
+      thread: { type: 'string', description: 'answer: its thread key' },
+      option: { type: 'integer', minimum: 1, maximum: 4, description: "answer: the option's number" },
+      text: { type: 'string', description: "answer: the owner's words" },
+    },
+    required: ['op'],
+    additionalProperties: false,
+  },
+} as const
+
+/** The same tool for a service that may bring confirmations too (#1647). */
+const CONFIRM_QUESTIONS_TOOL = {
+  ...OWNER_QUESTIONS_TOOL,
+  description: OWNER_QUESTIONS_TOOL.description.replace(
+    'default time and whether you may answer it.',
+    'default time, its mark (ok: a simple question; confirm: the answer confirms what the question names, once) and whether you may answer it, plus presence: whether the owner is here, away or on a call.',
+  ),
+}
+
+/** The tools this caller lists (jsonRpcServer drops the marks nobody has a grant for). */
+function toolsFor(service: OwnerService | undefined): readonly unknown[] {
+  if (service?.answersSince === undefined) return HTTP_TOOLS
+  return [...HTTP_TOOLS, service.confirmsSince === undefined ? OWNER_QUESTIONS_TOOL : CONFIRM_QUESTIONS_TOOL]
+}
+
+async function ownerQuestions(
+  app: ServiceAnswersApp | undefined,
+  service: OwnerService | undefined,
+  args: Record<string, unknown>,
+): Promise<ToolAnswer> {
+  const say = (value: unknown, isError = false): ToolAnswer => ({
+    content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }],
+    ...(isError && { isError }),
+  })
+  const { op, ...request } = args
+  if (!app || !service) {
+    auditAnswer(service ?? null, request, { refused: 'no_service' })
+    return say('not found', true)
+  }
+  const unknown = Object.keys(request).some(k => !['id', 'session', 'thread', 'option', 'text'].includes(k))
+  if (op === 'list' && !unknown) {
+    const questions = serviceQuestions(app, service.key)
+    if (!questions) return say('not found', true)
+    // Where the owner is, and the marks, come with the confirmations (#1647).
+    return say(service.confirmsSince === undefined ? { questions } : { presence: app.presence(), questions })
+  }
+  if (op !== 'answer' || unknown) {
+    auditAnswer(service, request, { refused: 'bad' })
+    return say('op is list, or answer with id, session or thread, and option or text', true)
+  }
+  const result = await answerForOwner(app, service, request)
+  return result.ok ? say(result) : say(result, true)
+}
+
 export interface HttpMcp {
   /** One JSON-RPC message from `caller`; the answer to send, or null for a notification. */
   handle(text: string, caller: Caller | null): Promise<string | null>
@@ -508,6 +607,8 @@ export interface HttpMcp {
 export function createHttpMcp(o: {
   version: string
   run: Runner
+  /** Owner services' answers (#1402). */
+  answers?: ServiceAnswersApp
   readLocalAttachment?: typeof readLocalAttachment
   readAttachment?: (request: TeamAttachmentRequest) => ReturnType<typeof readTeamAttachment>
 }): HttpMcp {
@@ -517,8 +618,9 @@ export function createHttpMcp(o: {
     handle(text, caller) {
       return jsonRpcServer({
         version: o.version,
-        tools: HTTP_TOOLS,
+        tools: toolsFor(caller?.ownerService),
         async call(name, args): Promise<ToolAnswer> {
+          if (name === OWNER_QUESTIONS_TOOL.name) return ownerQuestions(o.answers, caller?.ownerService, args)
           if (name === 'threads' && args.op === 'file') {
             const fail = (text: string): ToolAnswer => ({ isError: true, content: [{ type: 'text', text }] })
             const service = caller?.ownerService
@@ -655,6 +757,7 @@ const CALLER_ENV = [
   'AGENT_BOARD_PATHCONV',
   'MSYS2_ARG_CONV_EXCL',
   MCP_CALLER,
+  VIA_MCP,
 ] as const
 
 /** The child's environment for `caller`. */
@@ -670,11 +773,14 @@ export function callerEnv(
     delete env[LAUNCHER_CHILD]
   }
   if (caller?.pane) env.HERDR_PANE_ID = caller.pane
-  if (caller?.session) env.CLAUDE_CODE_SESSION_ID = caller.session
+  if (caller?.session) {
+    if (caller.agent === CODEX_AGENT && caller.day && !caller.pane) env.CODEX_THREAD_ID = caller.session
+    else env.CLAUDE_CODE_SESSION_ID = caller.session
+  }
   if (caller?.configDir) env.CLAUDE_CONFIG_DIR = caller.configDir
   if (caller?.workspace) env.HERDR_WORKSPACE_ID = caller.workspace
   // A caller named by its pane alone is still a session: spawn-agent's limits hold for it (#815).
-  if (caller?.pane || caller?.session) env[MCP_CALLER] = '1'
+  if (caller?.pane || caller?.session) env[MCP_CALLER] = caller.paneSession ?? '1'
   return env
 }
 
@@ -697,10 +803,12 @@ export function childRunner(o: {
   cwd: string
   exists: (dir: string) => boolean
   /**
-   * The herdr workspace of a pane, asked only for `spawn`, which opens its tab there (spawn-agent
-   * needs one); undefined when herdr does not say.
+   * What herdr says of a pane, asked only for `spawn`: its workspace, where the new tab opens
+   * (spawn-agent needs one), and the session in it, which the start is counted for (#829).
    */
-  workspaceOf?: (pane: string) => Promise<string | undefined>
+  paneOf?: (pane: string) => Promise<{ workspace?: string; session?: string }>
+  /** The caller of a `spawn` once the board has read herdr (routes/mcp.ts); null when it could not. */
+  readCaller?: (caller: Caller) => Promise<Caller | null>
   serviceWorkspace?: () => Promise<string | undefined>
   fallbackWorkspace?: (caller: Caller) => Promise<string | undefined>
   runMs?: Partial<Record<BoardRun['program'], number>>
@@ -708,9 +816,22 @@ export function childRunner(o: {
   return async (run, given) => {
     let caller = given
     if (run.program === 'spawn-agent') {
-      if (caller?.pane && o.workspaceOf) {
-        const workspace = await o.workspaceOf(caller.pane).catch(() => undefined)
-        if (workspace) caller = { ...caller, workspace }
+      if (caller && !caller.ownerService && o.readCaller) {
+        const read = await o.readCaller(caller)
+        // Never quietly in another Claude account: only a start that names its profile goes on (#1552).
+        if (!read && !run.argv.includes('--profile'))
+          return {
+            code: 1,
+            out: [],
+            err: [
+              'spawn-agent: herdr does not answer the board, so the profile this session runs in is not known: nothing was started. Try again in a moment, or name the profile',
+            ],
+          }
+        caller = read ?? caller
+      }
+      if (caller?.pane && o.paneOf) {
+        const { workspace, session } = await o.paneOf(caller.pane).catch(() => ({ workspace: '', session: '' }))
+        caller = { ...caller, ...(workspace && { workspace }), ...(session && { paneSession: session }) }
       }
       if (!caller?.workspace) {
         const workspace =
@@ -730,7 +851,13 @@ export function childRunner(o: {
     try {
       proc = Bun.spawn([process.execPath, file, ...run.argv], {
         cwd,
-        env: callerEnv(o.env(), caller),
+        env: {
+          ...callerEnv(o.env(), caller),
+          // Only with a closed profile (#1642): who asks through here is no owner at a terminal.
+          ...(hasClosedProfile(readProfilesConfig()) && {
+            [VIA_MCP]: caller?.agent && caller.agent !== 'claude' ? caller.agent : '1',
+          }),
+        },
         stdin: 'ignore',
         stdout: 'pipe',
         stderr: 'pipe',

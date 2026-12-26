@@ -8,6 +8,7 @@
 // - Below Row 2: connection banner, optional workdesk line, and the 5 column heads.
 // On the board's own server its state's chip (components/server) sits in Row 1 before Status & Usage.
 // A board too narrow for its columns becomes a staircase (hooks/useStairs.ts, styles/stairs.css).
+
 import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { api, errorText } from '../api/client.ts'
 import { useBoardView } from '../hooks/useBoardView.ts'
@@ -19,8 +20,8 @@ import type { SettingsMenu } from '../hooks/useSettingsMenu.ts'
 import type { SetupNoteState } from '../hooks/useSetupNote.ts'
 import { useStairs } from '../hooks/useStairs.ts'
 import { useToolbarCollapse } from '../hooks/useToolbarCollapse.ts'
-import type { ToolbarMenu } from '../hooks/useToolbarMore.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
+import { narrowIdle } from '../models/board-view.ts'
 import { deviceOptions, pickedDevice } from '../models/devices.ts'
 import { litLanes } from '../models/lane-picks.ts'
 import { isMokupilotLaunchReply, launchToastLine, mokupilotToolbarTarget } from '../models/mokupilot.ts'
@@ -38,11 +39,13 @@ import { DeviceSwitch } from './devices/DeviceSwitch.tsx'
 import { NodeMasterBanner } from './devices/NodeMasterBanner.tsx'
 import { CloseIcon, FilterIcon, JournalIcon, MenuIcon, PhoneIcon, PlusIcon, SearchIcon } from './icons.tsx'
 import { Lanes } from './Lanes.tsx'
+import { LocalConditions } from './LocalConditions.tsx'
 import { NextAttention } from './NextAttention.tsx'
 import { ProfileSwitch } from './ProfileSwitch.tsx'
 import { StatusControl } from './StatusControl.tsx'
 import { Summary } from './Summary.tsx'
 import { ServerChip } from './server/ServerChip.tsx'
+import { UpdateWaits } from './UpdateWaits.tsx'
 
 export interface ToolbarProps {
   /** The status/usage button, which the popover is placed under and gives focus back to. */
@@ -56,7 +59,6 @@ export interface ToolbarProps {
   onWake?: () => void
   settings?: SettingsMenu
   picks?: SegmentPicks
-  more?: ToolbarMenu
   onTodos?: () => void
   onTime?: () => void
   onTeam?: () => void
@@ -93,8 +95,10 @@ export function Toolbar({
 }: ToolbarProps) {
   const t = useT()
   const { data, ui, dispatch, canMutate, canEdit, toast, now } = useBoardContext()
-  const { visible, categoryOf, anyProfile, anyDevice, lanes: categories } = useBoardView()
-  const lanes = data && laneOptions(categories, visible, ui.filter, categoryOf, t)
+  const { visible, categoryOf, subOf, anyProfile, anyDevice, lanes: categories } = useBoardView()
+  // Sub-lanes on (#1251): the lanes control offers them, and they count by them.
+  const subsOf = data?.subLanes ? subOf : undefined
+  const lanes = data && laneOptions(categories, visible, ui.filter, categoryOf, t, subsOf)
   const profiles = data && profileOptions(data.profiles, anyProfile, t)
   const profile = pickedProfile(ui.profile, data?.profiles)
   const devices = data && deviceOptions(data.devices, anyDevice, t)
@@ -122,10 +126,12 @@ export function Toolbar({
   const collapse = useToolbarCollapse(filters, true)
   useCollapse(filters, collapse.collapsed)
   const parts = data && summaryParts(data.items, t)
-  const heads = data ? columnHeads(data.columns, visible, ui.filter, categoryOf, t, ui.moves) : []
-  useColumnWidths(heads)
+  const heads = data ? columnHeads(data.columns, visible, ui.filter, categoryOf, t, ui.moves, subsOf) : []
+  // Idle folded to its counts (#1308) is as narrow as an empty column: no room of its own, no step.
+  const shown = narrowIdle(ui) ? heads.map(h => (h.id === 'idle' ? { ...h, vacant: true } : h)) : heads
+  useColumnWidths(shown)
   // A board too narrow for its columns: the staircase (styles/stairs.css).
-  useStairs(heads)
+  useStairs(shown)
 
   useEffect(() => {
     if (data) document.title = documentTitle(data.items)
@@ -333,6 +339,7 @@ export function Toolbar({
           data-folded={collapse.collapsed ? '' : undefined}
         >
           <Lanes options={lanes} picked={ui.filter} onPick={id => dispatch({ type: 'toggleLane', id })} picks={picks} />
+          <LocalConditions />
           <Summary parts={parts} />
         </div>
       </div>
@@ -341,6 +348,7 @@ export function Toolbar({
         {t(canEdit ? 'mobile.readOnly' : 'live.off')}
       </p>
       <NodeMasterBanner />
+      <UpdateWaits />
       {data?.workdesk && (
         <p className="workdesk-status" role="status">
           {t('workdesk.status', {
@@ -357,7 +365,12 @@ export function Toolbar({
           {data.workdesk.problem && <> · {t(`workdesk.problem.${data.workdesk.problem}`)}</>}
         </p>
       )}
-      <ColumnsHead heads={heads} only={ui.column} />
+      <ColumnsHead
+        heads={heads}
+        only={ui.column}
+        collapsed={ui.idleCollapsed}
+        onToggle={() => dispatch({ type: 'toggleIdle' })}
+      />
     </header>
   )
 }

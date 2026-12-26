@@ -70,15 +70,21 @@ const DAY_FULL = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'frida
 const at = (base: Date, dayOffset: number, { h, min }: Clock): number =>
   new Date(base.getFullYear(), base.getMonth(), base.getDate() + dayOffset, h, min).getTime()
 
-/**
- * The zone the schedule reads its times in (#806): `time.zone` of config.json when it is a zone
- * Intl knows and not the computer's own; undefined (the computer's local time) otherwise.
- */
-export function scheduleZone(time: unknown): string | undefined {
+/** `time.zone` of config.json when it is a zone Intl knows: the owner's, whatever computer reads it. */
+export function ownerZone(time: unknown): string | undefined {
   if (typeof time !== 'object' || time === null) return undefined
   const raw = (time as { zone?: unknown }).zone
   const zone = typeof raw === 'string' ? raw.trim() : ''
-  return zone && knownZone(zone) && zone !== localZone() ? zone : undefined
+  return zone && knownZone(zone) ? zone : undefined
+}
+
+/**
+ * The zone the schedule reads its times in (#806): the owner's (ownerZone) when it is not the
+ * computer's own; undefined (the computer's local time) otherwise.
+ */
+export function scheduleZone(time: unknown): string | undefined {
+  const zone = ownerZone(time)
+  return zone !== localZone() ? zone : undefined
 }
 
 /** A date by its year, month (0-11) and day, which may run past the month's end, as YYYY-MM-DD. */

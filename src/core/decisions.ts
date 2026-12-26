@@ -63,6 +63,29 @@ export interface AskSpec {
   options: string[]
   recommend: number | null
   defaultMs: number | null
+  /** The mark an owner service may bring the answer under (#1402); absent: the board only. */
+  service?: ServiceMark
+}
+
+/** `ok`: a simple question. `confirm`: the answer confirms the one action the question names. */
+export type ServiceMark = 'ok' | 'confirm'
+
+/** Both asks' flags without a value: an owner service may bring this question's answer (#1402). */
+export const SERVICE_OK = '--service-ok'
+export const SERVICE_CONFIRM = '--service-confirm'
+export const isServiceFlag = (w: string): boolean => w === SERVICE_OK || w === SERVICE_CONFIRM
+/** A confirmation's question is quoted whole in the line its session gets: it has to fit there. */
+export const CONFIRM_MAX = 1000
+export const PI_NO_CONFIRM =
+  'a pi session that does not run Claude cannot ask for a confirmation: the board does not see what you type there'
+
+/** A confirmation is answered by one of named options, never by itself and never cut. */
+export function checkConfirm(spec: AskSpec | null): void {
+  if (!spec?.options.length || spec.defaultMs !== null || spec.question.length > CONFIRM_MAX)
+    throw new DecisionError(
+      'confirm',
+      `${SERVICE_CONFIRM} needs decisions on, --option for each answer, no --default-after, and a question of at most ${CONFIRM_MAX} characters that names the action`,
+    )
 }
 
 /** "30m", "2h", "1h30m", "90 min": ms, or null for anything else. */
@@ -96,8 +119,14 @@ export function parseAsk(before: readonly string[], after: readonly string[], cf
   let recommend: string | undefined
   let after_: string | undefined
   const rest: string[] = []
+  let service: ServiceMark | undefined
   for (let i = 0; i < before.length; i++) {
     const w = before[i] as string
+    if (isServiceFlag(w)) {
+      // Both: the stricter one.
+      service = w === SERVICE_CONFIRM || service === 'confirm' ? 'confirm' : 'ok'
+      continue
+    }
     if (!(FLAGS as readonly string[]).includes(w)) {
       rest.push(w)
       continue
@@ -109,7 +138,9 @@ export function parseAsk(before: readonly string[], after: readonly string[], cf
     else if (w === '--recommend') recommend = v
     else after_ = v
   }
-  return askSpec([...rest, ...after].join(' '), options, recommend, after_, cfg)
+  const spec = askSpec([...rest, ...after].join(' '), options, recommend, after_, cfg)
+  if (service === 'confirm') checkConfirm(spec)
+  return service ? { ...spec, service } : spec
 }
 
 /** The same from words already parsed (`board thread ask`): the refusals of parseAsk. */
@@ -275,6 +306,54 @@ export function decisionAnswerOf(raw: unknown): DecisionAnswer | null {
   const { id, answer, at } = raw as Record<string, unknown>
   if (typeof id !== 'string' || !id || id.length > 64 || typeof answer !== 'string' || answer.length > 500) return null
   return typeof at === 'number' && Number.isFinite(at) ? { id, answer, at } : null
+}
+
+// An owner service's answer as the session gets it (#1402): a board reminder, so no hook takes it for
+// the owner's own words, that names the questions it answers. Its tag is its own: what another session
+// sends or schedules always starts "[board reminder from …", "[board reminder]" or "[board reminder;",
+// whatever its name and its words, so none of it can read as this.
+export const SERVICE_TAG = '[board reminder: owner service]'
+const ANSWERS = /^\[board reminder: owner service\] answer to question ([\w-]+(?:,[\w-]+)*): /
+
+export const answerLine = (ids: readonly string[], words: string): string =>
+  `answer to question ${ids.join(',')}: ${words}`
+
+/** The questions such a line answers; none for any other prompt. */
+export const answeredQuestions = (prompt: unknown): string[] =>
+  ANSWERS.exec(String(prompt ?? '').trim())?.[1]?.split(',') ?? []
+
+/** An answer's words on one line, nothing in them able to read as a line of the board's own (#1402). */
+export const serviceWords = (v: unknown): string =>
+  String(v ?? '')
+    .replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ')
+    .replace(/[[［【]\s*board/gi, '(board')
+    .replace(/</g, '‹')
+    .trim()
+
+/** A question as an owner service's line quotes it. */
+export const quotedAsk = (question: string): string => serviceWords([...question].slice(0, 200).join(''))
+
+/** The thread ask entry a card's plain question was written for; another question since, none. */
+export function askEntryOf(
+  card: { ask?: unknown; askSince?: unknown; askEntry?: unknown; decision?: unknown } | null | undefined,
+): string | undefined {
+  const of = card?.askEntry as { id?: unknown; since?: unknown } | undefined
+  return card?.ask && card.decision === undefined && of?.since === card.askSince && typeof of?.id === 'string'
+    ? of.id
+    : undefined
+}
+
+/** Whether the card still shows one of these questions, by id: a decision's, or a plain thread ask's entry. */
+export function cardShows(
+  card:
+    | { ask?: unknown; askSince?: unknown; askEntry?: unknown; decision?: unknown; decisionAnswer?: unknown }
+    | null
+    | undefined,
+  ids: readonly string[],
+): boolean {
+  const id = cardDecisionOf(card?.decision)?.id
+  if (card?.ask && id && decisionAnswerOf(card.decisionAnswer)?.id !== id && ids.includes(id)) return true
+  return ids.includes(askEntryOf(card) ?? '')
 }
 
 /** A card's decision as kept, when it reads as one. */

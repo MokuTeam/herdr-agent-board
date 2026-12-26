@@ -7,9 +7,11 @@ import type { ColumnId, Item, Translator } from '../../../src/core/types.ts'
 import { type Seen, unseenResult } from './attention.ts'
 import { colOf, type PendingMoves } from './board-view.ts'
 import { liveCount } from './helper-model.ts'
-import { type LanePicks, laneShown } from './lane-picks.ts'
+import { itemShown, type LanePicks } from './lane-picks.ts'
 
 type CategoryOf = (item: Item) => string
+/** A card's sub-lane (#1251), given only while sub-lanes are on. */
+type SubOf = (item: Item) => string
 
 /** A count in the summary line (`id`: what it counts); the sessions asleep are not in bold. */
 export type SummaryPart = { id: string; n: number; text: string; strong: boolean }
@@ -39,32 +41,52 @@ export function summaryParts(items: Item[], t: Translator): SummaryPart[] {
 /** The summary as one line of text: the title's tooltip, since a narrower toolbar hides the summary. */
 export const summaryText = (parts: SummaryPart[]): string => parts.map(p => `${p.n} ${p.text}`).join(' · ')
 
+/** Whether the lanes control shows a card: its lane, or its sub-lane while `subOf` is given (#1251). */
+const shownBy = (filter: LanePicks, categoryOf: CategoryOf, subOf?: SubOf) => (it: Item) =>
+  itemShown(filter, categoryOf(it), subOf ? subOf(it) : null)
+
 /** Cards on show that need the user: questions, and results not viewed yet. */
-export function attentionCount(visible: Item[], filter: LanePicks, categoryOf: CategoryOf, viewed: Seen): number {
-  return visible.filter(
-    it => !it.launchOnly && laneShown(filter, categoryOf(it)) && (it.column === 'me' || unseenResult(it, viewed)),
-  ).length
+export function attentionCount(
+  visible: Item[],
+  filter: LanePicks,
+  categoryOf: CategoryOf,
+  viewed: Seen,
+  subOf?: SubOf,
+): number {
+  const shown = shownBy(filter, categoryOf, subOf)
+  return visible.filter(it => !it.launchOnly && shown(it) && (it.column === 'me' || unseenResult(it, viewed))).length
 }
 
-export type LaneOption = { id: string; title: string; n: number; color?: string }
+/** `sub`: a sub-lane (#1251, its id "lane/sub"), a small option right after its lane. */
+export type LaneOption = { id: string; title: string; n: number; color?: string; sub?: true }
 
-/** The lanes control: "All", then the categories with sessions on show and those picked. */
+/**
+ * The lanes control: "All", then the categories with sessions on show and those picked. With
+ * `subOf` (sub-lanes on, #1251), each lane's sub-lanes with sessions on show or picked follow it.
+ */
 export function laneOptions(
   categories: BoardCategory[],
   visible: Item[],
   filter: LanePicks,
   categoryOf: CategoryOf,
   t: Translator,
+  subOf?: SubOf,
 ): LaneOption[] {
-  const used = categories.filter(c => visible.some(i => categoryOf(i) === c.id) || filter.includes(c.id))
+  const picked = (id: string) => filter.includes(id) || filter.some(p => p.startsWith(`${id}/`))
+  const used = categories.filter(c => visible.some(i => categoryOf(i) === c.id) || picked(c.id))
   return [
     { id: 'all', title: t('all'), n: visible.length },
-    ...used.map(c => ({
-      id: c.id,
-      title: c.title,
-      n: visible.filter(i => categoryOf(i) === c.id).length,
-      ...(c.color && { color: c.color }),
-    })),
+    ...used.flatMap(c => {
+      const own = visible.filter(i => categoryOf(i) === c.id)
+      const lane: LaneOption = { id: c.id, title: c.title, n: own.length, ...(c.color && { color: c.color }) }
+      if (!subOf || !c.subLanes?.length) return [lane]
+      const subs = c.subLanes.flatMap((s): LaneOption[] => {
+        const id = `${c.id}/${s.id}`
+        const n = own.filter(i => subOf(i) === s.id).length
+        return n || filter.includes(id) ? [{ id, title: s.title, n, color: s.color, sub: true }] : []
+      })
+      return [lane, ...subs]
+    }),
   ]
 }
 
@@ -87,8 +109,9 @@ export function columnHeads(
   categoryOf: CategoryOf,
   t: Translator,
   moves: PendingMoves,
+  subOf?: SubOf,
 ): ColumnHead[] {
-  const shown = visible.filter(i => laneShown(filter, categoryOf(i)))
+  const shown = visible.filter(shownBy(filter, categoryOf, subOf))
   return columns.map(c => ({
     id: c.id,
     title: t(`col.${c.id}`),

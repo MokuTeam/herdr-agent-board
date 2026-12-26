@@ -7,7 +7,7 @@
 // all but changes none of it: the server keeps /api/remote for this computer (core/remote.ts
 // localOnly), so the panel says where to approve instead of offering buttons that are refused.
 // The owner's desk (deskPage) answers the phones that ask and unpairs; the rest stays here.
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useState } from 'react'
 import { ADMIN_DNS } from '../../../../src/core/pwa.ts'
 import type { PwaView } from '../../../../src/core/remote.ts'
 import { api, errorText } from '../../api/client.ts'
@@ -23,21 +23,6 @@ export interface PhonesPanelProps {
   open: boolean
   onClose(): void
   back?: PanelBack | undefined
-}
-
-/** Whether the Phones panel is open; a request to pair that the page has not seen yet opens it. */
-export function usePhonesPanel(): [boolean, (open: boolean) => void] {
-  const { data } = useBoardContext()
-  const [open, setOpen] = useState(false)
-  const seen = useRef<Set<string> | null>(null)
-  const pending = data?.remote?.pending
-  useEffect(() => {
-    const ids = (pending ?? []).map(r => r.id)
-    // The requests already there when the page loaded open nothing; a new one does.
-    if (seen.current && ids.some(id => !seen.current?.has(id))) setOpen(true)
-    seen.current = new Set(ids)
-  }, [pending])
-  return [open, setOpen]
 }
 
 export function PhonesPanel({ open, onClose, back }: PhonesPanelProps) {

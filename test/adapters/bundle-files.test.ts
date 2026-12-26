@@ -281,9 +281,11 @@ describe('readProfile: hook scripts and the fence', () => {
       fileLink = false // Windows without the right to make file links
     }
     const parts = walk(dir)
-    expect(JSON.stringify(parts.files)).not.toContain('home/')
-    expect(JSON.stringify(parts.files)).not.toContain('keys')
-    expect(JSON.stringify(parts.files)).not.toContain('state.json')
+    // The bundle's own paths: a file's record has its source too, and the temp folder may be under /home (#1437).
+    const paths = JSON.stringify(parts.files.map(f => f.path))
+    expect(paths).not.toContain('home/')
+    expect(paths).not.toContain('keys')
+    expect(paths).not.toContain('state.json')
     assert.deepEqual(
       parts.skipped.find(s => s.path === 'skills/home'),
       { path: 'skills/home', why: 'link-into-profile' },

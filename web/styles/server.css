@@ -31,6 +31,8 @@
 .server-chip.stale { opacity: 0.55; }
 .server-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 @media (hover: hover) { .server-chip:hover { color: var(--label); } }
+/* a head as narrow as a phone's (toolbar.css sheds the others' words there): the chip steps out */
+@container (max-width: 780px) { .toolbar .server-chip { display: none; } }
 
 /* ---------------------------------------------------------------- the panel */
 .server-body { display: flex; flex-direction: column; gap: 6px; }

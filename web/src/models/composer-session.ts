@@ -6,6 +6,7 @@
 // draft stays stored until the session has the message, and one not sent stays at the foot with
 // Retry and Edit. The page's state and effects come in as `deps`.
 import type { Item, Translator } from '../../../src/core/types.ts'
+import { type Asked, askedKey, askedOf, typed } from './asked.ts'
 import { type Attachment, canSubmit, isUploading, sentText, uploadedPaths } from './composer.ts'
 import type { Draft, DraftBook } from './drafts.ts'
 import {
@@ -44,7 +45,14 @@ export interface OutboxEntry {
   anyway?: boolean | undefined
   /** When the session took it (0 until then). */
   sentAt: number
+  /** The question it answers from the panel's block (#1633): the board refuses it once that changed. */
+  asked?: Asked | undefined
+  /** The board refused it as for another question than the one up: sent again, it is refused again. */
+  refused?: boolean | undefined
 }
+
+/** What became of the answer to a question: on its way, taken, or not sent ('' when nothing said why). */
+export type AnswerState = { state: 'sending' | 'sent' } | { state: 'failed'; error: string }
 
 export interface ComposerPage {
   /** The open session's key, null once the sheet closed. */
@@ -94,6 +102,18 @@ export interface ComposerSession {
   opened(key: string | null, compose: boolean): void
   input(text: string): void
   send(): Promise<void>
+  /**
+   * The open session's question answered from its block (#1633): a message of its own, the box and
+   * its draft left as they are. One per question. Null: not taken (another message of the session
+   * is on its way, or an answer to this question is already here), and the caller keeps the text.
+   */
+  say(text: string, asked: Asked): Promise<void> | null
+  answer(key: string, asked: Asked): AnswerState | null
+  /**
+   * The board's cards changed: an answer taken is forgotten once its card stops showing that question,
+   * and a refused one goes into the block of the other question its card shows by then.
+   */
+  cards(): void
   discard(): void
   /**
    * The board's messages the thread of `key` shows at its foot now, the sheet open on `open` with
@@ -106,6 +126,11 @@ export interface ComposerSession {
   retry(id: string, anyway?: boolean): Promise<void>
   /** A message not sent goes back into the box, files and all, to change or drop. */
   edit(id: string): void
+  /**
+   * Whether any session has a message on its way or not sent. One of a session that left the board
+   * (`onBoard`) counts only with files: nothing shows it any more, and its text is stored as a draft.
+   */
+  unsent(onBoard: (key: string) => boolean): boolean
 }
 
 /** A message sent: the conversation is read again a little later, with the reply on its way. */
@@ -125,6 +150,9 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
   let open: string | null = null // the session open as of the last opening
   let onTheirWay: ReadonlySet<string> = new Set()
   const outbox = new Map<string, readonly OutboxEntry[]>() // session -> the board's messages its thread does not show yet
+  // The questions a session took an answer to, kept after the bubble is gone.
+  const answered = new Map<string, { key: string; asked: Asked }>()
+  const answerId = (key: string, asked: Asked): string => `${key}\n${askedKey(asked)}`
 
   function save(text: string): void {
     const key = open && identity
@@ -170,7 +198,7 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
 
   /** Send one of the board's messages (again); its bubble says how it goes. */
   async function deliver(key: string, id: string, anyway = false): Promise<void> {
-    patch(key, id, { state: 'sending', error: '', anyway: undefined })
+    patch(key, id, { state: 'sending', error: '', anyway: undefined, refused: undefined })
     const entry = find(key, id)
     if (!entry) return
     const page = deps.page()
@@ -186,6 +214,7 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
           session: it.session ?? null,
           requestId: id,
           ...(anyway && { anyway: true }),
+          ...(entry.asked && { asked: entry.asked }),
         })
       : { ok: false, error: page.t('detail.missing') }
     mark(key, false)
@@ -195,6 +224,7 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
     const onShow = openNow === key
     if (r.ok && it) {
       drafts.clear(draftKey(it), id)
+      if (entry.asked) answered.set(answerId(key, entry.asked), { key, asked: entry.asked })
       patch(key, id, { state: 'sent', sentAt: deps.now() })
       // A pane with no Claude session has no transcript to show it in.
       if (!it.session)
@@ -215,10 +245,47 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
       )
     } else {
       const error = r.ok ? '' : r.error
-      patch(key, id, { state: 'failed', error, anyway: !r.ok && r.code === 'stale' ? true : undefined })
+      patch(key, id, {
+        state: 'failed',
+        error,
+        anyway: !r.ok && r.code === 'stale' ? true : undefined,
+        refused: !r.ok && r.code === 'asked' ? true : undefined,
+      })
       if (!onShow) deps.toast(error, true)
     }
+    // The card may show the other question already.
+    giveBack()
     deps.changed()
+  }
+
+  /**
+   * A refused answer stays at the foot, where Edit has it, until its card shows another question:
+   * then its text goes into that block. True: one did.
+   */
+  function giveBack(): boolean {
+    let gave = false
+    for (const [key, list] of outbox) {
+      const it = deps.page().item(key)
+      if (it?.attention !== 'question') continue
+      for (const e of list) {
+        if (!e.refused || !e.asked || askedKey(askedOf(it)) === askedKey(e.asked)) continue
+        const now = typed.get(key)?.text
+        typed.set(key, { of: askedKey(e.asked), text: now ? `${e.text}\n${now}` : e.text })
+        put(
+          key,
+          entries(key).filter(x => x.id !== e.id),
+        )
+        gave = true
+      }
+    }
+    return gave
+  }
+
+  function answerOf(key: string, asked: Asked): AnswerState | null {
+    const of = answerId(key, asked)
+    const entry = entries(key).find(e => e.asked && answerId(key, e.asked) === of)
+    if (entry) return entry.state === 'failed' ? { state: 'failed', error: entry.error } : { state: entry.state }
+    return answered.has(of) ? { state: 'sent' } : null
   }
 
   return {
@@ -287,6 +354,51 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
       return deliver(key, entry.id)
     },
 
+    say(words, asked) {
+      const page = deps.page()
+      const key = page.open
+      const text = words.trim()
+      if (!page.canMutate || !key || !text || onTheirWay.has(key) || !page.item(key) || answerOf(key, asked))
+        return null
+      const id = `answer-${deps.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+      const entry: OutboxEntry = {
+        id,
+        text,
+        files: [],
+        attached: [],
+        full: text,
+        key: sentKey(text, `${page.t('msg.files', { n: 0 })}:`),
+        after: newestAt(page.detail) || deps.now() - 60_000,
+        state: 'sending',
+        error: '',
+        sentAt: 0,
+        asked,
+      }
+      put(key, [...entries(key), entry])
+      return deliver(key, id)
+    },
+
+    answer: answerOf,
+
+    cards() {
+      let forgot = false
+      for (const [of, { key, asked }] of answered) {
+        const it = deps.page().item(key)
+        if (it?.attention === 'question' && askedKey(askedOf(it)) === askedKey(asked)) continue
+        answered.delete(of)
+        // Its bubble may still be at the foot: it no longer stands for an answer.
+        put(
+          key,
+          entries(key).map(e =>
+            e.state === 'sent' && e.asked && answerId(key, e.asked) === of ? { ...e, asked: undefined } : e,
+          ),
+        )
+        forgot = true
+      }
+      const gave = giveBack()
+      if (forgot || gave) deps.changed()
+    },
+
     discard() {
       if (open && onTheirWay.has(open)) return
       drafts.clear(identity)
@@ -332,5 +444,8 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
       deps.changed()
       deps.focus()
     },
+
+    unsent: onBoard =>
+      [...outbox].some(([key, list]) => list.some(e => e.state !== 'sent' && (e.files.length > 0 || onBoard(key)))),
   }
 }

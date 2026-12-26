@@ -89,6 +89,8 @@ for (const [setup, wakeCfg] of [
       ['pane', 'process-info', '--pane', 'p1'],
       ['pane', 'send-keys', 'p1', 'esc'],
       ['pane', 'run', 'p1', RESUME],
+      // Up, but not called awake until its input box is drawn (#1295).
+      ['pane', 'read', 'p1', '--source', 'visible'],
       // L14: its 💤 label cleared once it runs.
       ['pane', 'rename', 'p1', '--clear'],
     ])
@@ -111,6 +113,41 @@ test('a POSIX shell gets Ctrl+U before the line, the profile folder spelled anot
   assert.deepEqual(paneCalls(box).slice(0, 3), [
     ['pane', 'process-info', '--pane', 'p1'],
     ['pane', 'send-keys', 'p1', 'ctrl+u'],
+    ['pane', 'run', 'p1', RESUME],
+  ])
+})
+
+test('a session with no card: the profile id its folder has now, not the one wake’s file kept from before a rename', async () => {
+  const box = await sandbox()
+  const { work, list } = twoProfiles(box)
+  const cwd = projectDir(box)
+  transcript(work, cwd)
+  asleepInFile(box, { cwd, profileDir: work, profile: 'office' })
+  herdrAsleep(box, cwd)
+  const { post } = await board(box, { wake: false, wakeUrl: null, profiles: list }, boardOnPath(box))
+  const r = await post(`/api/session/${SID}/wake`)
+  assert.equal(r.status, 200, JSON.stringify(r.body))
+  assert.deepEqual(
+    paneCalls(box).filter(c => c[1] === 'run'),
+    [['pane', 'run', 'p1', RESUME]],
+  )
+})
+
+test('the board’s own wake resets the keyboard modes of an exited session’s POSIX shell (#1209)', async () => {
+  const box = await sandbox()
+  const { work, list } = twoProfiles(box)
+  const cwd = projectDir(box)
+  transcript(work, cwd)
+  asleepInFile(box, { cwd, profileDir: work, profile: 'work', exited: true })
+  card(box, work)
+  herdrAsleep(box, cwd, { shell: '/usr/bin/bash' })
+  const { post } = await board(box, { wake: false, wakeUrl: null, profiles: list }, boardOnPath(box))
+  const r = await post(`/api/session/${SID}/wake`)
+  assert.equal(r.status, 200, JSON.stringify(r.body))
+  assert.deepEqual(paneCalls(box).slice(0, 4), [
+    ['pane', 'process-info', '--pane', 'p1'],
+    ['pane', 'send-keys', 'p1', 'ctrl+u'],
+    ['pane', 'run', 'p1', ":; printf '\\033[<99u\\033[>4;0m'"],
     ['pane', 'run', 'p1', RESUME],
   ])
 })

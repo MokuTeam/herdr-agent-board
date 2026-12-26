@@ -156,6 +156,7 @@ export async function prepareCaseStart(
         const head = findThread(db2, key, null, true)
         const w = setFields({ db: db2, cfg, actor: deps.actor, now: Date.now(), ownerHolds: true }, head, {
           assignee: { kind: 'session', key: id, name },
+          briefed: true,
         })
         return `${w.head.key} assigned to ${partyName(w.head.assignee)}`
       } catch (err) {

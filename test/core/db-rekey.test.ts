@@ -127,11 +127,25 @@ test('rekeyColumnValue handles every ColumnRekeyKind', () => {
   )
   expect(verify.changed).toBe(true)
   expect(JSON.parse(verify.value ?? '').run.key).toBe(UUID)
+  // A verdict left to the creator (#1189) keeps who said the done it was about, with no verifier running.
+  const asked = { on: true, accept: [], run: null, fails: 0, last: 'fail' }
+  const left = rekeyColumnValue(
+    'json-verify',
+    JSON.stringify({ ...asked, asked: { kind: 'session', key: UUID, name: 'Anna' } }),
+    'laptop',
+    'server-1',
+  )
+  expect(JSON.parse(left.value ?? '')).toEqual({
+    ...asked,
+    asked: { kind: 'session', key: `@laptop:${UUID}`, name: 'Anna' },
+  })
+  expect(rekeyColumnValue('json-verify', JSON.stringify(asked), 'laptop', 'server-1').changed).toBe(false)
 
   const entrySet = rekeyColumnValue(
     'json-entry-set',
     JSON.stringify({
       assignee: { kind: 'session', key: UUID, name: 'Anna' },
+      back: { kind: 'session', key: `@server-1:${PANE}`, name: 'Ben' },
       verifier: { key: `@server-1:${PANE}`, name: 'Verifier', at: 6, until: 7 },
     }),
     'laptop',
@@ -140,6 +154,7 @@ test('rekeyColumnValue handles every ColumnRekeyKind', () => {
   expect(entrySet.changed).toBe(true)
   expect(JSON.parse(entrySet.value ?? '')).toEqual({
     assignee: { kind: 'session', key: `@laptop:${UUID}`, name: 'Anna' },
+    back: { kind: 'session', key: PANE, name: 'Ben' },
     verifier: { key: PANE, name: 'Verifier', at: 6, until: 7 },
   })
 })

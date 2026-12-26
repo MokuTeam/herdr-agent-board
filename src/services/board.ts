@@ -5,59 +5,86 @@
 import { readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
-import { allCards, writeCard } from '../adapters/cards.ts'
-import type { ClaudeHome } from '../adapters/claude-home.ts'
+import { quotaOnPane } from '../adapters/agy-quota.ts'
+import { allCards, readCard, rewriteCard, writeCard } from '../adapters/cards.ts'
+import { type ClaudeHome, runsInTerminal } from '../adapters/claude-home.ts'
 import { helpersOf } from '../adapters/helpers.ts'
-import { paneTerminals, snapshot } from '../adapters/herdr.ts'
+import { commandLineSession, herdrText, paneTerminals, snapshot } from '../adapters/herdr.ts'
 import { isRecord } from '../adapters/json-store.ts'
 import type { LinksIndex } from '../adapters/links.ts'
 import { callAgentsGate, taskBoard } from '../adapters/mokupilot-call.ts'
-import { dayGate } from '../adapters/mokupilot-day.ts'
+import { dayGate, dayPredecessors } from '../adapters/mokupilot-day.ts'
 import { ownerServices } from '../adapters/owner-services.ts'
 import { knobMs } from '../adapters/pacing.ts'
 import { contextDir } from '../adapters/paths.ts'
 import type { LiveHit } from '../adapters/profile-homes.ts'
 import { peekWakeSessions } from '../adapters/wake-files.ts'
-import { AGY_AGENT, agyPaneName, isAgyItem, isAgySession } from '../core/agy.ts'
+import { AGY_AGENT, agyDisplayName, agyEffortOf, agyPaneName, isAgyItem, isAgySession } from '../core/agy.ts'
 import { bgTaskFromFooter, bgTaskStuckMin, summarizeBgTasks } from '../core/bg-task.ts'
 import { attentionOf, busy, claudeTurnStopped, columnOf, isAgentStatus, PINS } from '../core/board.ts'
 import { besideParents, type CallAgent, type CallView } from '../core/call-agent.ts'
-import { CALL_WAIT_TTL_MS, cardCallWaitsOf, effectiveCardCallWait } from '../core/call-start.ts'
-import { chainField, earlierSessions } from '../core/card-chain.ts'
-import { categoryFor } from '../core/categories.ts'
+import { CALL_WAIT_TTL_MS, cardCallWaitsOf, effectiveCardCallWait, UUID_RE } from '../core/call-start.ts'
+import { chainField, chainOf, earlierSessions } from '../core/card-chain.ts'
+import { categoryInfo, laneFor } from '../core/categories.ts'
 import { CODEX_AGENT, isCodexItem, isCodexSession } from '../core/codex.ts'
 import { compactView } from '../core/compact.ts'
 import {
+  askEntryOf,
   type CardDecision,
   cardDecisionOf,
   type DecisionAnswer,
   decisionAnswerOf,
   decisionsConfig,
 } from '../core/decisions.ts'
+import { resumeQuestion } from '../core/dialogs/claude-resume.ts'
+import {
+  CODEX_UPDATE_DIALOG,
+  codexComposerUp,
+  codexKeyedDialog,
+  startupDialogTitle,
+} from '../core/dialogs/codex-input.ts'
+import { trustFor } from '../core/dialogs/trust.ts'
 import { waitingTool } from '../core/held-question.ts'
 import { type HelperSummary, summarize } from '../core/helpers.ts'
 import { t } from '../core/lang.ts'
+import { isLaunchSlug, sameDir } from '../core/launch/names.ts'
 import { relate } from '../core/links.ts'
 import { lostAccessLine } from '../core/lost-access.ts'
 import { modelCheck, modelsConfig } from '../core/model-check.ts'
+import { MAX_DAY_FROM } from '../core/mokupilot-day.ts'
+import { heldMove } from '../core/move-device.ts'
 import { nodeConfig } from '../core/nodes.ts'
 import { ownerServiceBy } from '../core/owner-services.ts'
 import { isPiItem, isPiSessionFile, PI_AGENT, piSessionId } from '../core/pi.ts'
+import type { Profile } from '../core/profiles.ts'
 import { DEFAULT_PROFILE, sessionProfile } from '../core/profiles.ts'
 import { pendingOf, requestsOf, type SecretView, secretViews } from '../core/secrets.ts'
 import { type MoveView, movesOnBoard } from '../core/session-switch.ts'
+import { subId, subLanesOn } from '../core/sub-lanes.ts'
 import { teamConfig } from '../core/team.ts'
 import { serviceAgents } from '../core/team-services.ts'
 import { numberTodos, type Todo, todosOf } from '../core/todos.ts'
-import type { AgentStatus, Attention, Card, Config, Item, Pin, ToolCall, TranscriptInfo } from '../core/types.ts'
+import type {
+  AgentStatus,
+  Attention,
+  Card,
+  Config,
+  Item,
+  Pin,
+  ToolCall,
+  TranscriptInfo,
+  TrustTarget,
+} from '../core/types.ts'
 import { agySleeperPane } from '../core/wake/agy.ts'
 import { piSleeperPane } from '../core/wake/pi.ts'
 import { asciiKey, keyFor } from '../core/wake/topics.ts'
 import { scheduleZone } from '../core/when.ts'
 import { archivedFiles, getArchived, hides, isArchived, settleReturned } from './archive.ts'
 import { expireCallWaitsOnCard } from './call-start.ts'
+import { profileOfKey } from './closed-veil.ts'
 import type { Deps } from './deps.ts'
 import { secretsOf } from './secrets.ts'
+import { letGo, moveSays } from './switch-held.ts'
 
 const numberOf = (value: unknown): number | undefined => (typeof value === 'number' ? value : undefined)
 const paneTime = (value: unknown): number | null => {
@@ -84,6 +111,15 @@ const decisionField = (cfg: Config, card: Card): { decision?: CardDecision } => 
   if (card.decision === undefined || !card.ask || !decisionsConfig(cfg.decisions)) return {}
   const decision = cardDecisionOf(card.decision)
   return decision ? { decision } : {}
+}
+
+/**
+ * A Claude session is of a closed profile (#1642), or of none anyone can tell: its card, else where
+ * Claude keeps it.
+ */
+function closedHere(key: string, carded: string | null | undefined, list: readonly Profile[]): boolean {
+  const id = carded ?? profileOfKey(key)
+  return !id || !list.some(p => p.id === id && p.closed !== true)
 }
 
 /** The panes its card says wake closed as it went to sleep (#204, services/wake/follow.ts), when it has any. */
@@ -159,6 +195,8 @@ function pinOf(key: string, status: AgentStatus, card: Card): Pin | '' {
   if (!pin || !PINS.has(pin)) return ''
   const save = (patch: Partial<Card>): void => {
     try {
+      // One set since the cards were read stays.
+      if (readCard(key)?.pinAt !== card.pinAt) return
       writeCard(key, patch)
     } catch {}
   }
@@ -178,11 +216,14 @@ function askedText(
   info: TranscriptInfo,
   tool: ToolCall | null,
   lostLine = '',
+  startupDialog = '',
 ): string {
   if (attention === 'access') return lostLine
   if (attention === 'ask') return card.ask || secretAsk(card)
   if (attention === 'question') return info.question ?? ''
-  if (attention !== 'decision' || !tool?.pending) return ''
+  if (attention !== 'decision') return ''
+  // Codex asks it before it goes on with the conversation: a tool that conversation ended in is not what waits.
+  if (!tool?.pending || startupDialog === CODEX_UPDATE_DIALOG) return startupDialog
   return tool.name === 'AskUserQuestion'
     ? (tool.detail ?? '')
     : t('note.permission', { what: `${tool.label}${tool.detail ? ` · ${tool.detail}` : ''}` })
@@ -196,6 +237,227 @@ interface ContextFile {
   model: string | undefined
   /** The effort its last run reported; null: that run had none; undefined: written before effort was kept. */
   effort: string | null | undefined
+}
+
+const STARTUP_DIALOG_CACHE_MS = 10_000
+const startupDialogCacheMs = (): number => knobMs('BOARD_STARTUP_DIALOG_MS', STARTUP_DIALOG_CACHE_MS)
+const MAX_WAKING_DIALOG_PROBES = 4
+/**
+ * When a resumed Codex pane is left alone (#1370): after its composer in two reads in a row, as the first may
+ * see what an earlier Codex left on the screen, or after six in a row with no dialog, whatever they show.
+ */
+const COMPOSER_LOOKS = 2
+const MAX_BLANK_LOOKS = 6
+const startupDialogCache = new Map<
+  string,
+  {
+    terminal: string
+    session: string | null
+    at: number
+    title: string | null
+    resume: number | null | undefined
+    /** The folder or repository its trust dialog is about, read only on a node (#805). */
+    trust?: TrustTarget | null
+    /** A Codex pane resumed by its id: how many reads in a row showed no dialog. */
+    blank?: number
+    /** The same: how many in a row showed the composer. */
+    composer?: number
+    /** The same: it is not read again, unless herdr calls it blocked. */
+    over?: boolean
+  }
+>()
+const wakingDialogInFlight = new Map<string, { terminal: string; session: string; gen: number; invalidated: boolean }>()
+let wakingDialogGen = 0
+
+export function invalidateStartupDialog(pane: string): void {
+  startupDialogCache.delete(pane)
+}
+
+async function cachedStartupDialog(
+  pane: string,
+  agent: 'claude' | 'codex',
+  terminal: string,
+  session: string | null,
+  now: number,
+  /** Its folder, for what its trust dialog would trust (#805); '' reads no such thing. */
+  trustCwd: string,
+): Promise<{ title: string | null; resume: number | null | undefined; trust?: TrustTarget | null | undefined }> {
+  const hit = startupDialogCache.get(pane)
+  if (hit && hit.terminal === terminal && hit.session === session && now - hit.at < startupDialogCacheMs())
+    return { title: hit.title, resume: hit.resume, trust: hit.trust }
+  // Do not start a duplicate read while a background probe for this pane is still in-flight.
+  if (wakingDialogInFlight.has(pane)) return { title: hit?.title ?? null, resume: hit?.resume }
+  const screen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 1000).catch(() => null)
+  const title = screen ? startupDialogTitle(screen, agent) : null
+  const resume = agent !== 'claude' ? null : screen === null ? undefined : resumeQuestion(screen)
+  const asks = title && trustCwd ? trustFor(screen, agent, trustCwd) : null
+  const trust = asks && { folder: asks.folder, scope: asks.scope ?? 'folder' }
+  startupDialogCache.set(pane, { terminal, session, at: now, title, resume, trust })
+  return { title, resume, trust }
+}
+
+/**
+ * Non-blocking background startup-dialog probe for a waking Claude/Codex pane before native SID
+ * (#1252). Never awaited in collect: requires a non-empty terminal_id, returns the cached fixed
+ * label (if fresh and matching the exact terminal_id + saved SID), and schedules at most one
+ * in-flight read per pane under a global cap. Invalidation marks the token so late results are
+ * never published, while the in-flight slot is released only on actual settlement. `resumed`: for
+ * resumedCodexDialog, the reads end once the composer is up.
+ */
+export function probeWakingDialogBg(
+  pane: string,
+  agent: 'claude' | 'codex',
+  terminal: string,
+  session: string,
+  now: number,
+  read: (pane: string) => Promise<string> = p => herdrText(['agent', 'read', p, '--source', 'visible', '--ansi'], 1000),
+  resumed = false,
+): string {
+  if (!terminal) return ''
+  const hit = startupDialogCache.get(pane)
+  let current = ''
+  let blank = 0
+  let composer = 0
+  let past = false
+  if (hit && hit.terminal === terminal && hit.session === session) {
+    current = hit.title ?? ''
+    blank = hit.blank ?? 0
+    composer = hit.composer ?? 0
+    past = hit.over === true
+    if (now - hit.at < startupDialogCacheMs()) return current
+  } else if (hit) {
+    startupDialogCache.delete(pane)
+  }
+  if (wakingDialogInFlight.has(pane) || wakingDialogInFlight.size >= MAX_WAKING_DIALOG_PROBES) return current
+  const gen = ++wakingDialogGen
+  const token = { terminal, session, gen, invalidated: false }
+  wakingDialogInFlight.set(pane, token)
+  const startRead = (): Promise<string | null> => {
+    try {
+      return Promise.resolve(read(pane)).catch(() => null)
+    } catch {
+      return Promise.resolve(null)
+    }
+  }
+  void startRead()
+    .then(screen => {
+      if (token.invalidated) return
+      const cur = wakingDialogInFlight.get(pane)
+      if (!cur || cur !== token) return
+      if (resumed) {
+        // Keyed: a draft like "1. fix the parser" is no dialog.
+        const shown = startupDialogTitle(screen, 'codex', codexKeyedDialog(screen))
+        // Past its start only the update question is one: an approval is the transcript's to tell (#1342).
+        const title = past && shown !== CODEX_UPDATE_DIALOG ? null : shown
+        blank = title ? 0 : blank + 1
+        composer = codexComposerUp(screen) ? composer + 1 : 0
+        const over = past || composer >= COMPOSER_LOOKS || blank >= MAX_BLANK_LOOKS
+        const at = Date.now()
+        startupDialogCache.set(pane, { terminal, session, at, title, resume: null, blank, composer, over })
+        return
+      }
+      const title = screen ? startupDialogTitle(screen, agent) : null
+      const resume = agent !== 'claude' ? null : screen === null ? undefined : resumeQuestion(screen)
+      startupDialogCache.set(pane, { terminal, session, at: Date.now(), title, resume })
+    })
+    .finally(() => {
+      if (wakingDialogInFlight.get(pane) === token) wakingDialogInFlight.delete(pane)
+    })
+  return current
+}
+
+/**
+ * The startup dialog in a Codex pane resumed by its id (#1370), '' for none. Its session is known from
+ * its command line while the dialog is still up, and stays known that way for the pane's whole life, so
+ * its screen is read in the background only until the composer is up: for an ordinary one that is two
+ * reads. None while it works, which answers a dialog too. After that it is read only while herdr calls it
+ * blocked, for the update question (#1342). `look`: whether to read at all, or only say what an earlier
+ * read found.
+ */
+export function resumedCodexDialog(
+  pane: string,
+  terminal: string,
+  session: string,
+  status: AgentStatus,
+  now: number,
+  look: boolean,
+  read?: (pane: string) => Promise<string>,
+): string {
+  const hit = startupDialogCache.get(pane)
+  const own = hit?.terminal === terminal && hit.session === session ? hit : undefined
+  const title = own?.title ?? ''
+  if (own?.over && status !== 'blocked') {
+    own.title = null
+    return ''
+  }
+  if (status === 'working') {
+    if (title) startupDialogCache.delete(pane)
+    return ''
+  }
+  return look ? probeWakingDialogBg(pane, 'codex', terminal, session, now, read, true) : title
+}
+
+/**
+ * Codex's update question in a pane whose session herdr names and calls blocked (#1342), '' for anything
+ * else that blocks it: an approval looks the same to herdr, and the card has it from the transcript. The
+ * screen is read in the background while the pane is blocked; `look` as for resumedCodexDialog.
+ */
+export function blockedCodexUpdate(
+  pane: string,
+  terminal: string,
+  session: string,
+  now: number,
+  look: boolean,
+  read?: (pane: string) => Promise<string>,
+): string {
+  const hit = startupDialogCache.get(pane)
+  const title = look
+    ? probeWakingDialogBg(pane, 'codex', terminal, session, now, read)
+    : hit?.terminal === terminal && hit.session === session
+      ? hit.title
+      : ''
+  return title === CODEX_UPDATE_DIALOG ? title : ''
+}
+
+/**
+ * Invalidate cached/in-flight waking probes for panes that got a native SID, changed terminal, or
+ * vanished. The id from a Codex pane's command line is no native SID: its probes stand while that Codex runs.
+ * So do those of a Codex herdr names, while it is blocked (blockedCodexUpdate).
+ */
+export function pruneStartupDialogCache(
+  panes: ReadonlyArray<{
+    pane_id: string
+    terminal_id?: string | undefined
+    agent?: string | undefined
+    agent_status?: string | undefined
+    agent_session?: { value?: string | null; source?: unknown } | null
+  }>,
+  asleepByPane: ReadonlyMap<string, { session?: string | undefined; agent?: string | undefined }>,
+): void {
+  const live = new Map(panes.map(p => [p.pane_id, p]))
+  const blocked = (p: (typeof panes)[number]): string | undefined =>
+    (p.agent === CODEX_AGENT && p.agent_status === 'blocked' && p.agent_session?.value) || undefined
+  const native = (p: (typeof panes)[number]): boolean =>
+    !!p.agent_session?.value && !commandLineSession(p) && !blocked(p)
+  const expected = (p: (typeof panes)[number]): string | undefined =>
+    commandLineSession(p) ?? blocked(p) ?? asleepByPane.get(p.pane_id)?.session
+  for (const [pane, hit] of startupDialogCache) {
+    const p = live.get(pane)
+    if (!p || native(p) || (p.terminal_id ?? '') !== hit.terminal) {
+      startupDialogCache.delete(pane)
+    } else if (hit.session && expected(p) !== hit.session) {
+      startupDialogCache.delete(pane)
+    } else if (hit.blank !== undefined && !commandLineSession(p)) {
+      // Its Codex is gone, asleep in the same terminal too: the one a wake starts there may ask again (#1370).
+      startupDialogCache.delete(pane)
+    }
+  }
+  for (const [pane, tok] of wakingDialogInFlight) {
+    const p = live.get(pane)
+    if (!p || native(p) || (p.terminal_id ?? '') !== tok.terminal || expected(p) !== tok.session) {
+      tok.invalidated = true
+    }
+  }
 }
 
 const contextCache = new Map<string, { mtimeMs: number; data: ContextFile }>() // session -> file
@@ -228,6 +490,19 @@ interface ContextFill {
   modelAt: number | null
 }
 
+/**
+ * What a session's records say, without the model of a turn it did not run (#1179): one that moved
+ * from another agent (board switch) holds the source's turns, so until its own first turn its card
+ * shows the model the move asked for, or none.
+ */
+function withoutCarriedModel(info: TranscriptInfo, card: Card): TranscriptInfo {
+  const [before, head] = chainOf(card)?.slice(-2) ?? []
+  if (!info.model || !head?.from || before?.provider === head.provider || (info.modelAt ?? 0) >= head.from) return info
+  const { model: _model, modelAt: _at, effort: _effort, ...rest } = info
+  const want = card.modelWant
+  return { ...rest, ...(want && { model: want, ...(head.provider === AGY_AGENT && { effort: agyEffortOf(want) }) }) }
+}
+
 const effortCache = new Map<string, { mtimeMs: number; effort: string | null }>()
 
 /** The effort the session's profile settings give its model now (a /effort writes it there). */
@@ -255,25 +530,26 @@ function effortFromSettings(dir: string | null, model: string | null): string | 
 }
 
 function contextOf(session: string | null, info: TranscriptInfo, settingsDir: string | null = null): ContextFill {
-  const own: ContextFill = {
+  // Only where the status line did not say: every session of a profile would look at its settings.
+  const effort = (): string | null => info.effort ?? effortFromSettings(settingsDir, info.model ?? null)
+  const own = {
     context: info.context ?? null,
     contextPct: null,
     contextSize: null,
     model: info.model ?? null,
-    effort: info.effort ?? effortFromSettings(settingsDir, info.model ?? null),
     modelAt: info.model ? (info.modelAt ?? null) : null,
   }
-  if (!session) return own
+  if (!session) return { ...own, effort: effort() }
   const file = join(contextDir(), `${session.replace(/[^A-Za-z0-9_-]/g, '_')}.json`)
   const st = statSync(file, { throwIfNoEntry: false })
-  if (!st) return own
+  if (!st) return { ...own, effort: effort() }
   let hit = contextCache.get(session)
   if (!hit || hit.mtimeMs !== st.mtimeMs) {
     try {
       hit = { mtimeMs: st.mtimeMs, data: asContextFile(JSON.parse(readFileSync(file, 'utf8'))) }
       contextCache.set(session, hit)
     } catch {
-      return own
+      return { ...own, effort: effort() }
     }
   }
   const d = hit.data
@@ -288,7 +564,7 @@ function contextOf(session: string | null, info: TranscriptInfo, settingsDir: st
     // The status line's effort is the live one (a session-only /effort too, #193), and it runs again
     // on every change: what it said wins, none included, so a level it stopped reporting is not kept.
     // A file from before it was kept leaves the transcript's and the settings' as they were.
-    effort: d.effort !== undefined ? d.effort : own.effort,
+    effort: d.effort !== undefined ? d.effort : effort(),
     ...(typeof d.effort === 'string' && { effortLive: true as const }),
     // The status line rewrites the file on every run, before the first reply too (a model, no tokens).
     modelAt: d.model ? st.mtimeMs : own.modelAt,
@@ -320,6 +596,17 @@ function recordsOf(
   return { home: null, path: null }
 }
 
+/** Ignore identifiers that herdr can show in place of a title. */
+function masterName(value: string | undefined, session: string | null, pane: string | null): string {
+  const name = typeof value === 'string' ? value.trim() : ''
+  return name === pane ||
+    name === session ||
+    name === session?.slice(0, 8) ||
+    /^(?:pane-(?:w[\w]+:)?p[\w]+|w[\w]+:p[\w]+)$/.test(name)
+    ? ''
+    : name
+}
+
 /** What a pane or a sleeper tells before the card and the transcript are merged in. */
 type Base = Pick<
   Item,
@@ -332,6 +619,10 @@ type Base = Pick<
   | 'cwd'
   | 'status'
   | 'sleeping'
+  | 'unnamed'
+  | 'codexRun'
+  | 'terminal'
+  | 'trustAsk'
   | 'focused'
   | 'activity'
   | 'alive'
@@ -340,11 +631,19 @@ type Base = Pick<
   | 'pipe'
   | 'fromFile'
   | 'day'
+  | 'dayFrom'
   | 'service'
   | 'by'
   | 'bgTasks'
   | 'tgKey'
->
+  | 'projectMasterOffline'
+> & {
+  startupDialog?: string
+  /** Real native title (Claude customTitle, agy row.title without preview, pi /name): beats card.spawnName (#1248). */
+  nativeName?: string
+  /** Herdr agent name on the pane (for agyDisplayName manual Herdr rename detection, #1248). */
+  herdrName?: string
+}
 
 export interface CollectOptions {
   /** Each session's helpers (adapters/helpers.ts), for the web board. */
@@ -355,9 +654,23 @@ export interface CollectOptions {
   seen?: (panes: ReadonlyMap<string, string | null>) => void
   /** Called when a background agy footer probe observes a task count change (#676). */
   onBgChange?: () => void
-  observed?: (native: Awaited<ReturnType<typeof snapshot>>, items: readonly Item[]) => void
+  observed?: (
+    native: Awaited<ReturnType<typeof snapshot>>,
+    items: readonly Item[],
+    live: ReturnType<Deps['homes']['liveSessions']>,
+    startupResume?: ReadonlyMap<string, number | null>,
+  ) => void
+  /**
+   * Whether the caller collects again and again (the web board, the board in the terminal): what a
+   * resumed Codex pane's screen shows is read in the background, for its next time (#1370).
+   */
+  startupDialogs?: boolean
   /** Moves to the other agent under way or kept as they are (#1119), for the web board: their cards carry them. */
   moves?: readonly MoveView[] | null
+  /** How herdr is asked, for the web board (adapters/herdr-socket.ts createSnapshots); its CLI without. */
+  snapshot?: typeof snapshot
+  /** How the cards are read, for the web board (adapters/cards.ts shownCards); every file looked at without. */
+  cards?: typeof allCards
 }
 
 /**
@@ -367,21 +680,34 @@ export interface CollectOptions {
  */
 export async function collect(
   deps: Deps,
-  { helpers = false, links = null, seen: panesSeen = () => {}, onBgChange, observed, moves }: CollectOptions = {},
+  {
+    helpers = false,
+    links = null,
+    seen: panesSeen = () => {},
+    onBgChange,
+    observed,
+    startupDialogs = false,
+    moves,
+    snapshot: ask = snapshot,
+    cards: readCards = allCards,
+  }: CollectOptions = {},
 ): Promise<Item[]> {
   const { cfg } = deps
   const isNode = nodeConfig(cfg.node) !== null
   // The model rule (#429): null while config.json has none, and then nothing below reads it.
   const models = modelsConfig(cfg.models)
-  const [snap, asleep] = await Promise.all([snapshot(), deps.wake.sleepers()])
+  const asked = Date.now()
+  const [native, asleep] = await Promise.all([ask(), deps.wake.sleepers()])
   // The registries of every profile, hidden ones too (their running sessions keep their names and
   // titles), and of the folder the board's own env points to.
   const profiles = deps.profiles()
   const shownProfileCount = profiles.list.filter(p => !p.hidden).length
+  const anyClosed = profiles.list.some(p => p.closed === true)
   const dirs = [profiles.inheritedDir, ...profiles.list.map(p => p.dir)]
   const searched = [...new Set(dirs.map(dir => deps.homes.forDir(dir)))]
   const live = deps.homes.liveSessions(dirs)
-  const cards = allCards()
+  const snap = deps.panes?.own(native, live, asked) ?? native
+  const cards = readCards()
   const labels = new Map(snap.workspaces.map(w => [w.workspace_id, w.label]))
   const hasAgyPane = snap.panes.some(p => p.agent === AGY_AGENT)
   const now = Date.now()
@@ -401,12 +727,19 @@ export async function collect(
       const rawSession = p.agent_session?.value ?? null
       // If herdr's PreInvocation hook reported an agy subagent UUID, resolve back to its root conversation (#650).
       const session = rawSession ? (deps.agy.rootSession(rawSession) ?? rawSession) : null
-      const info = session ? deps.agy.transcriptInfo(session) : null
+      let info = session ? deps.agy.transcriptInfo(session) : null
+      const card = session && session === rawSession ? cards.get(session) : undefined
+      const turn = card?.agyQuotaTurn
+      if (session && turn && turn.pane === p.pane_id && turn.terminal === p.terminal_id) {
+        const step = card.agyQuotaStep ?? turn.step
+        const quota = deps.agyQuota?.(turn, step, p, session, onBgChange) ?? quotaOnPane(turn, p, session)
+        if (quota) info = { ...info, lostAccess: quota }
+      }
       const runningSubagent = !!session && deps.agy.hasRunningSubagent(session)
       const st = isAgentStatus(p.agent_status) ? p.agent_status : 'unknown'
       const footerCount =
         st !== 'blocked' && st !== 'working' && !runningSubagent && !info?.bgTasks?.length && deps.agyFooter
-          ? deps.agyFooter.peek(p.pane_id, p.terminal_id ?? '', now, onBgChange)
+          ? deps.agyFooter.peek(p.pane_id, p.terminal_id ?? '', now, onBgChange, info?.activity)
           : null
       agyMeta.set(p.pane_id, { session, info, runningSubagent, footerCount })
     }
@@ -416,11 +749,35 @@ export async function collect(
   const services = teamConfig(cfg.team) ? serviceAgents(cfg.team) : []
   const serviceLanes = new Map(services.map(s => [s.key, s.lane]))
   const archived = archivedFiles()
+  const predecessors = new Set<string>()
+  for (const [key, card] of cards) {
+    const chain = chainOf(card)
+    if (chain?.at(-1)?.session !== key) continue
+    for (const link of chain.slice(0, -1)) predecessors.add(link.session)
+  }
   const callWaitTtl = knobMs('BOARD_CALL_WAIT_TTL_MS', CALL_WAIT_TTL_MS)
 
+  /**
+   * Whether a Claude session herdr names in a pane does not run in it (#1496): it ended right after its
+   * start hooks, or it is a `claude -p`. By its own profile's registry; false when that is none the
+   * board can find (CLAUDE_CONFIG_DIR in a folder it does not know), as it may well run then.
+   */
+  const startedOnly = (base: Base, card: Card): boolean => {
+    if (base.agent !== 'claude' || !base.pane || !base.session || base.sleeping) return false
+    const hit = live.get(base.session)
+    const { home } = recordsOf(deps, card, base.session, base.cwd, hit, searched)
+    return !!home && !runsInTerminal(hit?.session ?? home.liveSessions().get(base.session))
+  }
   // A MokuPilot call agent (#326) runs with no pane and no hook: its card is told the Claude folder
   // MokuPilot started it in, where its records are, unless its own card says one.
-  const add = (base: Base, call?: CallAgent, parent?: Item, preloadedAgy?: TranscriptInfo | null): void => {
+  const add = (
+    { nativeName, herdrName, startupDialog, ...base }: Base,
+    call?: CallAgent,
+    parent?: Item,
+    preloadedAgy?: TranscriptInfo | null,
+  ): void => {
+    const rawSaved = cards.get(base.key) ?? {}
+    const master = rawSaved.teamMaster === true && !predecessors.has(base.key)
     if (isArchived(archived, base.key)) {
       const record = getArchived(base.key)
       if (hides(record, base)) return
@@ -428,11 +785,10 @@ export async function collect(
       // MokuPilot going on in it for a call (#326) is no return: it shows while the call lasts.
       if (record && !call) {
         try {
-          settleReturned(base, scheduleZone(cfg.time))
+          settleReturned(base, scheduleZone(cfg.time), startedOnly(base, rawSaved))
         } catch {} // its record is locked: the next refresh settles it
       }
     }
-    const rawSaved = cards.get(base.key) ?? {}
     const { card: saved, changed: callWaitExpired } = effectiveCardCallWait(rawSaved, now, callWaitTtl)
     if (callWaitExpired) {
       try {
@@ -444,30 +800,39 @@ export async function collect(
     // One that stays awake carries the mark in `movedTo` (#642) so the master drops it by the mark.
     let moved = movedOf(saved)
     if (base.sleeping && moved) return
+    // Asleep for a move that waits for its target's word (#1529), or that could not wake it again (#1541).
+    const says = moveSays(saved)
     const pin = pinOf(base.key, base.status, saved)
     const hit = base.session ? live.get(base.session) : undefined
     // A MokuPilot day session (#331) has no hook to report its profile either: the folder whose
     // registry runs it.
     const card: Card = {
       ...saved,
+      ...(base.sleeping && says),
       pin,
       ...(call && !saved.profileDir && { profileDir: call.configDir || join(homedir(), '.claude') }),
       ...(base.day && !saved.profileDir && hit && { profileDir: hit.home.root }),
     }
     // A pi session's records are its session file, its key: none of Claude's folders has them.
-    const pi = isPiItem(base) ? (deps.pi.transcriptInfo(base.session) ?? {}) : null
-    const codex = isCodexItem(base) ? (deps.codex.transcriptInfo(base.session) ?? {}) : null
-    const agy = isAgyItem(base)
-      ? preloadedAgy !== undefined
-        ? (preloadedAgy ?? {})
-        : (deps.agy.transcriptInfo(base.session) ?? {})
-      : null
+    const pi = !base.projectMasterOffline && isPiItem(base) ? (deps.pi.transcriptInfo(base.session) ?? {}) : null
+    const codex =
+      !base.projectMasterOffline && isCodexItem(base) ? (deps.codex.transcriptInfo(base.session) ?? {}) : null
+    const agy =
+      !base.projectMasterOffline && isAgyItem(base)
+        ? preloadedAgy !== undefined
+          ? (preloadedAgy ?? {})
+          : (deps.agy.transcriptInfo(base.session) ?? {})
+        : null
     const { home, path } =
-      pi || codex || agy ? { home: null, path: null } : recordsOf(deps, card, base.session, base.cwd, hit, searched)
-    const info = agy ?? codex ?? pi ?? home?.transcriptInfo(path) ?? {}
+      base.projectMasterOffline || pi || codex || agy
+        ? { home: null, path: null }
+        : recordsOf(deps, card, base.session, base.cwd, hit, searched)
+    const info = withoutCarriedModel(agy ?? codex ?? pi ?? home?.transcriptInfo(path) ?? {}, card)
     // The name given to a pi session (/name) is what herdr and pi know it by, as a Claude's /rename.
-    const autoName = pi?.name || base.name
-    const guess = categoryFor(cfg, base.cwd)
+    const rawName = pi?.name || base.name
+    const autoName = master ? masterName(rawName, base.session, base.pane) : rawName
+    const folder = laneFor(cfg, base.cwd)
+    const guess = folder.lane
     // A Claude session's question form can be the hook's still (core/held-question.ts).
     const tool = pi || codex || agy ? (info.tool ?? null) : waitingTool(base.status, info, card.asking)
     // A fork or call starts from copied transcript history: ignore lost-access errors recorded before it began.
@@ -496,11 +861,54 @@ export async function collect(
     // Its own words on the board, else what its task board says it does.
     const doing = card.doing || callOf?.tasks.find(x => x.status === 'doing')?.text || ''
     const { modelAt, ...context } = contextOf(codex || agy ? null : base.session, info, home?.root ?? null) // Codex and Antigravity have no Claude status line file.
-    const name = card.name || autoName
     // A call agent goes in its parent's lane, unless its own card says another.
     // A service agent (#819) is in the lane the owner gave it in the Team panel, whatever its card says.
-    const category =
-      (base.service && serviceLanes.get(base.key)) || card.category || parent?.category || guess || 'other'
+    const serviceLane = base.service && serviceLanes.get(base.key)
+    const category = serviceLane || card.category || parent?.category || guess || 'other'
+    // Its sub-lane (#1251) comes with whatever gave it its lane: its card, its parent, its folder.
+    const subLane =
+      !subLanesOn(cfg) || serviceLane
+        ? undefined
+        : card.category
+          ? subId(card.subLane)
+          : parent?.category
+            ? parent.subLane
+            : guess
+              ? folder.sub
+              : undefined
+    const priorView = card.projectMasterView?.session === base.session ? card.projectMasterView : undefined
+    // A verified rekey can carry the display name to another SID, but not its harness or folder.
+    const chainedName =
+      master &&
+      !priorView &&
+      card.projectMasterView &&
+      chainOf(card)?.some(link => link.session === card.projectMasterView?.session)
+        ? card.projectMasterView.name
+        : ''
+    const observedName = isAgyItem(base)
+      ? agyDisplayName({ spawnName: card.spawnName, nativeTitle: nativeName, herdrName, autoName })
+      : card.spawnName
+        ? pi?.name || nativeName || card.spawnName
+        : autoName
+    const savedName = master ? masterName(card.name, base.session, base.pane) : card.name
+    const name = master
+      ? savedName ||
+        (base.projectMasterOffline && (autoName || chainedName)) ||
+        masterName(observedName, base.session, base.pane) ||
+        priorView?.name ||
+        chainedName ||
+        `${categoryInfo(cfg, category).title} · ${t('projectMaster.label')}`
+      : savedName || observedName
+    if (master && base.session && base.agent && !base.projectMasterOffline && !call && !moved) {
+      const view = { session: base.session, agent: base.agent, name, cwd: base.cwd || priorView?.cwd || '' }
+      if (!priorView || priorView.name !== view.name || priorView.agent !== view.agent || priorView.cwd !== view.cwd) {
+        try {
+          rewriteCard(base.key, current =>
+            current?.teamMaster === true ? { ...current, projectMasterView: view } : undefined,
+          )
+        } catch {} // A locked card is observed again at the next refresh.
+      }
+    }
     // Its model against the rule (#429), once this start has reported one: a model read before it
     // started is the one it had before a restart or a wake.
     const fresh = !base.since || (modelAt ?? 0) >= base.since
@@ -522,9 +930,18 @@ export async function collect(
     const itemActivity = info.activity ?? base.activity ?? 0
     // Resumed locally since the move (#642): clear the stale mark so it stays a normal local card.
     if (!base.sleeping && moved && moved.at !== null && Math.max(base.since ?? 0, itemActivity) > moved.at) {
+      const { at } = moved
       moved = null
       try {
-        writeCard(base.key, { moved: '' })
+        // Moved again since the cards were read: that mark stays.
+        if (movedOf(readCard(base.key) ?? {})?.at === at) writeCard(base.key, { moved: '' })
+      } catch {} // its record is locked: the next refresh clears it
+    }
+    // Its owner woke it here: nothing holds it any more. One said to be asleep still is up again.
+    const held = heldMove(saved)
+    if (!base.sleeping && (held ? Math.max(base.since ?? 0, itemActivity) > held.at : says && base.pane)) {
+      try {
+        if (heldMove(readCard(base.key))?.at === held?.at) letGo(base.key)
       } catch {} // its record is locked: the next refresh clears it
     }
     const agyParent =
@@ -539,12 +956,14 @@ export async function collect(
     items.push({
       ...base,
       ...(moved && { movedTo: moved.to, ...(moved.at !== null && { movedAt: moved.at }) }),
+      ...(held && base.sleeping && { movingTo: held.to }),
       // A name given on the board beats the one herdr and Claude know it by; autoName is theirs.
       name,
       autoName,
       category,
       categorySet: !!card.category,
-      ...(card.teamMaster === true && { teamMaster: true as const }),
+      ...(subLane && { subLane }),
+      ...(master && { teamMaster: true as const, projectMaster: true as const }),
       ...(typeof card.serviceStartBy === 'string' && card.serviceStartBy && { by: card.serviceStartBy }),
       doing,
       // A card written before doingAt (#321): its last change, the latest the doing can be from.
@@ -572,8 +991,10 @@ export async function collect(
       ...context,
       tool,
       attention,
-      question: askedText(attention, card, told, tool, lostLine),
+      question: askedText(attention, card, told, tool, lostLine, startupDialog),
+      ...(isNode && attention !== 'ask' && (card.ask || base.status === 'working') && { nodeAsk: card.ask || '' }),
       askSince: attention === 'ask' ? (card.askSince ?? null) : attention === 'access' ? lostAccess?.at || null : null,
+      ...(isNode && askEntryOf(card) && { askEntry: askEntryOf(card) as string }),
       activity: info.activity ?? base.activity ?? 0,
       column: columnOf(base.status, card, told),
       pin, // the column the user dragged it to, or ''
@@ -607,24 +1028,130 @@ export async function collect(
       transcript: transcriptPath,
       ...formerPanes(card), // panes wake closed as it went to sleep (#204), for the links
       ...sp, // its profile, as its hooks reported it
+      // Said to the other computers too (#1642): their config does not close this one's profiles.
+      ...(anyClosed &&
+        !pi &&
+        !codex &&
+        !agy &&
+        closedHere(base.session || base.key, sp.profile, profiles.list) && { closed: true }),
       claudeRoot: home?.root ?? null, // the folder its records were read from
     })
   }
 
   // MokuPilot's day session (#331), while its Claude process runs. The pane MokuPilot runs in is
   // where herdr sees it; typing there reaches MokuPilot's console, not the session, so that pane's
-  // card is the day's, with no pane: its messages go to the day's inbox.
+  // card is the day's, with no pane: its messages go to the day's inbox. A day that is `away` (#1498)
+  // keeps its card, process or not, and says that it does not run; one that herdr names in a pane of
+  // its own (the owner's terminal day) is that pane's session meanwhile.
   const day = daySessionHere(cfg)
-  const dayReg = day ? live.get(day.session)?.session : undefined
+  const dayReg = day?.provider === 'claude' ? live.get(day.session)?.session : undefined
+  const dayProcess = day?.provider === 'claude' ? !!dayReg : day?.provider === CODEX_AGENT
+  const dayActive = dayProcess || !!day?.away
+  const dayNamed = day && cards.get(day.session)?.dayName
+  if (day && dayReg?.name && dayReg.name !== dayNamed) {
+    try {
+      writeCard(day.session, { dayName: dayReg.name })
+    } catch {} // its card is locked: the next refresh writes it
+  }
+  const sameSessionId = (a: string | null | undefined, b: string | null | undefined): boolean =>
+    !!a && !!b && a.toLowerCase() === b.toLowerCase()
   const dayPane = (p: (typeof snap.panes)[number], session: string | null): boolean =>
-    !!day && !!dayReg && (session === day.session || (!session && !!day.pane && p.pane_id === day.pane))
+    day?.provider === 'claude' &&
+    dayProcess &&
+    ((!day.away && sameSessionId(session, day.session)) || (!session && !!day.pane && p.pane_id === day.pane))
   let dayWorkspace = ''
+  // A node says what its day follows on from (#1358): its master has the threads, not the day folder.
+  const dayFrom = isNode && day && dayActive ? dayPredecessors(day.session)?.slice(-MAX_DAY_FROM) : null
+
+  // Sleeping sessions indexed by pane so a waking Claude/Codex pane blocked on a startup dialog
+  // before herdr knows its native SID keeps its saved card instead of spawning an orphan pane-<id> (#1252).
+  const asleepByPane = new Map<string, (typeof asleep)[number]>()
+  for (const s of asleep) {
+    if (s.pane && s.session && !asleepByPane.has(s.pane)) asleepByPane.set(s.pane, s)
+  }
+  pruneStartupDialogCache(snap.panes, asleepByPane)
+
+  // Probe startup dialogs in parallel ONLY for blocked Claude/Codex panes without native SID,
+  // with a short per-pane cache keyed by terminal_id + session (#1252).
+  // Waking idle panes and Codex panes resumed by their id use non-blocking background probes
+  // (probeWakingDialogBg) so collect never waits.
+  const dialogTitles = new Map<string, string>()
+  const startupResume = new Map<string, number | null>()
+  const trustAsks = new Map<string, TrustTarget & { terminal: string }>()
+  const probeList: Array<{
+    pane: string
+    agent: 'claude' | 'codex'
+    terminal: string
+    session: string | null
+    trustCwd: string
+  }> = []
+  for (const p of snap.panes) {
+    if (p.agent !== 'claude' && p.agent !== CODEX_AGENT) continue
+    const st: AgentStatus = isAgentStatus(p.agent_status) ? p.agent_status : 'unknown'
+    const resumedId = commandLineSession(p)
+    if (resumedId) {
+      const title = resumedCodexDialog(p.pane_id, p.terminal_id ?? '', resumedId, st, now, startupDialogs)
+      if (title) dialogTitles.set(p.pane_id, title)
+    } else if (p.agent === CODEX_AGENT && st === 'blocked' && p.agent_session?.value) {
+      const { value } = p.agent_session
+      const title = blockedCodexUpdate(p.pane_id, p.terminal_id ?? '', value, now, startupDialogs)
+      if (title) dialogTitles.set(p.pane_id, title)
+    }
+    if (p.agent_session?.value) continue
+    const s = asleepByPane.get(p.pane_id)
+    const waking = s?.session && (s.agent ?? 'claude') === p.agent ? s : undefined
+    // MokuPilot's own console holds no dialog of Claude's: no look at it, here or by `observed` (#1364).
+    if (dayProcess && !waking && day?.pane && p.pane_id === day.pane) {
+      startupResume.set(p.pane_id, null)
+      continue
+    }
+    if (st === 'blocked') {
+      probeList.push({
+        pane: p.pane_id,
+        agent: p.agent,
+        terminal: p.terminal_id ?? '',
+        session: waking?.session ?? null,
+        trustCwd: isNode && !waking && p.agent === 'claude' ? (p.cwd ?? '') : '',
+      })
+    } else if (waking?.session) {
+      const terminal = p.terminal_id ?? ''
+      const bgTitle = probeWakingDialogBg(p.pane_id, p.agent, terminal, waking.session, now)
+      if (bgTitle) dialogTitles.set(p.pane_id, bgTitle)
+      if (p.agent === 'claude') {
+        const hit = startupDialogCache.get(p.pane_id)
+        if (hit && hit.terminal === terminal && hit.session === waking.session && hit.resume !== undefined)
+          startupResume.set(p.pane_id, hit.resume)
+      }
+    }
+  }
+  if (probeList.length) {
+    const results = await Promise.all(
+      probeList.map(x => cachedStartupDialog(x.pane, x.agent, x.terminal, x.session, now, x.trustCwd)),
+    )
+    for (let i = 0; i < probeList.length; i++) {
+      const item = probeList[i]
+      const res = results[i]
+      if (item && res?.title) dialogTitles.set(item.pane, res.title)
+      if (item && res?.trust) trustAsks.set(item.pane, { ...res.trust, terminal: item.terminal })
+      if (item && res && item.agent === 'claude' && res.resume !== undefined) startupResume.set(item.pane, res.resume)
+    }
+  }
 
   for (const p of snap.panes) {
     if (!p.agent) continue
     const agyPane = p.agent === AGY_AGENT
     const meta = agyPane ? agyMeta.get(p.pane_id) : undefined
-    const session = agyPane ? (meta?.session ?? null) : (p.agent_session?.value ?? null)
+    const rawSession = agyPane ? (meta?.session ?? null) : (p.agent_session?.value ?? null)
+    const waking =
+      !rawSession && (p.agent === 'claude' || p.agent === CODEX_AGENT)
+        ? (() => {
+            const s = asleepByPane.get(p.pane_id)
+            if (!s?.session) return undefined
+            const sAgent = s.agent ?? 'claude'
+            return sAgent === p.agent ? s : undefined
+          })()
+        : undefined
+    const session = rawSession ?? waking?.session ?? null
     if (dayPane(p, session)) {
       dayWorkspace ||= labels.get(p.workspace_id ?? '') ?? ''
       continue
@@ -634,6 +1161,8 @@ export async function collect(
     seen.add(key)
     const reg = session ? live.get(session)?.session : null
     let status: AgentStatus = isAgentStatus(p.agent_status) ? p.agent_status : 'unknown'
+    const startupDialog = dialogTitles.get(p.pane_id) ?? ''
+    if (startupDialog) status = 'blocked'
     if (agyPane && status !== 'blocked' && meta?.runningSubagent) status = 'working'
     const footerRemaining = meta?.footerCount ? meta.footerCount - (meta.info?.daemonBgTasks?.length ?? 0) : 0
     const bgTasks = agyPane
@@ -644,10 +1173,15 @@ export async function collect(
           : null
       : null
     if (bgTasks && status !== 'blocked') status = 'working'
+    const nativeName = agyPane
+      ? (session ? deps.agy.sessionNativeTitle(session) : undefined) || undefined
+      : reg?.name || undefined
+    const herdrName = agyPane ? snap.agents?.find(a => a.pane_id === p.pane_id)?.name || p.name || undefined : undefined
     const name = agyPane
       ? agyPaneName(snap, p, session ? deps.agy.sessionTitle(session) : undefined)
-      : reg?.name || p.terminal_title_stripped || p.label || p.pane_id
+      : reg?.name || p.terminal_title_stripped || p.label || waking?.name || p.pane_id
     const tgKey = isNode && p.agent === 'claude' ? keyFor(snap, p.pane_id, p.cwd ?? reg?.cwd ?? '') : ''
+    const trustAsk = trustAsks.get(p.pane_id)
     add(
       {
         key,
@@ -656,9 +1190,14 @@ export async function collect(
         workspace: labels.get(p.workspace_id ?? '') ?? '',
         agent: p.agent,
         name,
+        ...(nativeName && { nativeName }),
+        ...(herdrName && { herdrName }),
         cwd: p.cwd ?? reg?.cwd ?? '',
         status,
         sleeping: false,
+        ...(waking && { unnamed: true as const }),
+        ...(!session && p.codex_run && { codexRun: p.codex_run }),
+        ...(p.terminal_id && { terminal: p.terminal_id }),
         focused: p.pane_id === snap.focused_pane_id,
         activity: numberOf(reg?.statusUpdatedAt) ?? 0,
         // Its Claude process: whether it runs, since when, and the pipe other sessions write to.
@@ -668,6 +1207,8 @@ export async function collect(
         pipe: typeof reg?.messagingSocketPath === 'string' ? reg.messagingSocketPath : '',
         ...(bgTasks && { bgTasks }),
         ...(tgKey && { tgKey }),
+        ...(startupDialog && { startupDialog }),
+        ...(trustAsk && { trustAsk }),
       },
       undefined,
       undefined,
@@ -675,25 +1216,55 @@ export async function collect(
     )
   }
 
-  if (day && dayReg && !seen.has(day.session)) {
+  const seenDay = !!day && (seen.has(day.session) || [...seen].some(k => k.toLowerCase() === day.session.toLowerCase()))
+  if (day && dayActive && !seenDay) {
     seen.add(day.session)
-    add({
-      key: day.session,
-      session: day.session,
-      pane: null,
-      workspace: dayWorkspace,
-      agent: 'claude',
-      name: dayReg.name || day.session.slice(0, 8),
-      cwd: dayReg.cwd ?? '',
-      status: dayReg.status === 'busy' ? 'working' : 'idle',
-      sleeping: false,
-      focused: false,
-      activity: numberOf(dayReg.statusUpdatedAt) ?? 0,
-      alive: true,
-      since: numberOf(dayReg.startedAt) ?? null,
-      pipe: typeof dayReg.messagingSocketPath === 'string' ? dayReg.messagingSocketPath : '',
-      day: true,
-    })
+    if (day.provider === CODEX_AGENT) {
+      const saved = cards.get(day.session)
+      const working =
+        typeof saved?.lastPromptAt === 'number' &&
+        saved.lastPromptAt > 0 &&
+        !(typeof saved.lastStopAt === 'number' && saved.lastStopAt >= saved.lastPromptAt)
+      add({
+        key: day.session,
+        session: day.session,
+        pane: null,
+        workspace: dayWorkspace,
+        agent: CODEX_AGENT,
+        name: day.name || day.session.slice(0, 8),
+        cwd: day.cwd || deps.codex.sessionMeta?.(day.session)?.cwd || '',
+        status: working && !day.away ? 'working' : 'idle',
+        sleeping: false,
+        focused: false,
+        activity: Math.max(saved?.lastPromptAt ?? 0, saved?.lastStopAt ?? 0, saved?.updatedAt ?? 0),
+        alive: !day.away,
+        since: null,
+        pipe: '',
+        day: true,
+        ...(day.away && { dayAway: true as const }),
+        ...(dayFrom && { dayFrom }),
+      })
+    } else {
+      add({
+        key: day.session,
+        session: day.session,
+        pane: null,
+        workspace: dayWorkspace,
+        agent: 'claude',
+        name: dayReg?.name || dayNamed || (!dayReg && day.name) || day.session.slice(0, 8),
+        cwd: dayReg ? (dayReg.cwd ?? '') : day.cwd,
+        status: dayReg?.status === 'busy' && !day.away ? 'working' : 'idle',
+        sleeping: false,
+        focused: false,
+        activity: numberOf(dayReg?.statusUpdatedAt) ?? 0,
+        alive: !!dayReg,
+        since: numberOf(dayReg?.startedAt) ?? null,
+        pipe: typeof dayReg?.messagingSocketPath === 'string' ? dayReg.messagingSocketPath : '',
+        day: true,
+        ...(day.away && { dayAway: true as const }),
+        ...(dayFrom && { dayFrom }),
+      })
+    }
   }
 
   // The owner's service agents (#819, core/team-services.ts): a card each with no pane, only while
@@ -773,12 +1344,15 @@ export async function collect(
       const cwd = s.cwd ?? ''
       const own = s.fromFile ? agySleeperPane(snap, { pane: s.pane ?? '', name, cwd })?.pane_id : s.pane
       const ws = own ? panes.get(own)?.workspace_id : undefined
+      const spawnName = s.agent === AGY_AGENT && cards.get(s.session)?.spawnName
+      const savedTitle = spawnName && !isLaunchSlug(name, spawnName) ? name : ''
       add({
         key: s.session,
         session: s.session,
         pane: own || null,
         workspace: (ws === undefined ? undefined : labels.get(ws)) ?? s.workspace ?? '',
         agent: s.agent,
+        ...(spawnName && { nativeName: deps.agy.sessionNativeTitle(s.session) || savedTitle }),
         name: name || (s.agent === AGY_AGENT ? deps.agy.sessionTitle(s.session) : undefined) || s.session.slice(0, 8),
         cwd,
         status: 'sleeping',
@@ -791,9 +1365,13 @@ export async function collect(
     }
     const pane = panes.get(s.pane ?? '')
     // One from wake's session file only where herdr shows its pane as a shell: not one whose pane
-    // runs Claude (or another agent) again, nor one whose pane is gone. Its workspace is herdr's.
+    // runs Claude (or another agent) again, nor one whose pane is gone, or is another by now (herdr
+    // gave its id again: no 💤 label, another folder). Its workspace is herdr's.
     // One whose pane wake closed (#204) has none: it wakes in a new tab, its workspace the file's.
-    if (s.fromFile && s.pane && (!pane || pane.agent)) continue
+    if (s.fromFile && s.pane) {
+      if (!pane || pane.agent) continue
+      if (s.cwd && !pane.label?.startsWith('💤') && !sameDir(pane.cwd, s.cwd)) continue
+    }
     seen.add(s.session)
     let tgKey = ''
     if (isNode) {
@@ -804,6 +1382,7 @@ export async function collect(
         tgKey = freedTopic || asciiKey(s.cwd ?? '')
       }
     }
+    const spawnName = cards.get(s.session)?.spawnName
     add({
       key: s.session,
       session: s.session,
@@ -811,6 +1390,7 @@ export async function collect(
       workspace: s.fromFile && s.pane ? (labels.get(pane?.workspace_id ?? '') ?? '') : (s.workspace ?? ''),
       agent: 'claude',
       name: s.name || s.session.slice(0, 8),
+      ...(s.name && spawnName && !isLaunchSlug(s.name, spawnName) && { nativeName: s.name }),
       cwd: pane?.cwd ?? s.cwd ?? '',
       status: 'sleeping',
       sleeping: true,
@@ -882,6 +1462,40 @@ export async function collect(
     if (shown.hide.size) items.splice(0, items.length, ...items.filter(i => !shown.hide.has(i.key)))
   }
 
+  // A role is owned by a native card on this device. A pane or wake entry can disappear
+  // independently of that card. A saved-only row is visible but is not a wake record.
+  const visible = new Set(items.map(item => item.key))
+  for (const [session, card] of cards) {
+    if (card.teamMaster !== true || visible.has(session) || predecessors.has(session) || movedOf(card)) continue
+    if (isArchived(archived, session) || (!UUID_RE.test(session) && !isPiSessionFile(session))) continue
+    const view = card.projectMasterView?.session === session ? card.projectMasterView : undefined
+    const head = chainOf(card)?.at(-1)
+    const provider = head?.session === session && head.provider !== 'unknown' ? head.provider : undefined
+    const agent =
+      view?.agent ||
+      provider ||
+      (isPiSessionFile(session)
+        ? PI_AGENT
+        : card.codexParentClaude !== undefined
+          ? CODEX_AGENT
+          : card.agyParentClaude !== undefined
+            ? AGY_AGENT
+            : 'unknown')
+    add({
+      key: session,
+      session,
+      pane: null,
+      workspace: '',
+      agent,
+      name: view?.name || '',
+      cwd: view?.cwd || '',
+      status: 'no-pane',
+      sleeping: false,
+      focused: false,
+      projectMasterOffline: true,
+    })
+  }
+
   // Favorites first in their columns, then the latest activity first; a call agent right after
   // the session it is a fork of.
   items.sort((a, b) => Number(!!b.favorite) - Number(!!a.favorite) || (b.activity ?? 0) - (a.activity ?? 0))
@@ -895,7 +1509,7 @@ export async function collect(
     }
   }
   panesSeen(paneTerminals(snap))
-  observed?.(snap, items)
+  observed?.(snap, items, live, startupResume)
   return items
 }
 

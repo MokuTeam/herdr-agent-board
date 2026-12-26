@@ -947,9 +947,9 @@ plans from the record; a missing `tunnel.setup` in config.json is filled in from
 | Case | Checked before anything of theirs changes | Applied by | Checked after | Rolled back by |
 |---|---|---|---|---|
 | 1, 1b | ports still free (call 11); image pulled | `docker run` | container running, ports held; Test connection | container, volumes, files, images removed |
-| 2 | file's hash = Look's; candidate beside it: `caddy adapt` host set = old + domain; `caddy validate` as `caddy` | in-place write; `systemctl reload caddy` | `is-active`; their hosts' statuses as before | backup written back in place; our file removed; group back; reload; statuses again |
-| 3a, 3b | hash = Look's; the helper answers the probe from their container (when it has `wget`); candidate validated inside (folder mount) | in-place write; `caddy reload` inside their container | their hosts' statuses as before | backup in place; reload; helper removed |
-| 3, file mount | hash = Look's; probe | in-place write, then validated inside at once | as above | backup in place at once (no reload has run), helper removed |
+| 2 | file's hash = Look's; candidate beside it: `caddy adapt` host set = old + domain; `caddy validate` as `caddy` | the candidate moved over their file (mode and owner kept); `systemctl reload caddy` | `is-active`; their hosts' statuses as before | backup moved back the same way; our file removed; group back; reload; statuses again |
+| 3a, 3b | hash = Look's; the helper answers the probe from their container (when it has `wget`); candidate validated inside (folder mount) | the candidate moved over their file; `caddy reload` inside their container | their hosts' statuses as before | backup moved back; reload; helper removed |
+| 3, file mount | hash = Look's; probe | in-place write (a file mount sees no other), marked while it lasts so that Undo mends one cut short; then validated inside at once | as above | backup in place at once (no reload has run), helper removed |
 | 4a | 80 free, 443 not ours, 8443 free | `docker run` | container, ports; Test connection | as 1 |
 | 4b | as 4a; `nginx -t` with the new file | new file; `systemctl reload nginx` | their hosts on 80 and 443 as before; the check path reaches our Caddy | file removed, nginx reloaded; as 1 |
 
@@ -1008,9 +1008,9 @@ new socket file (`StreamLocalBindUnlink`).
   and Look stops, as for another board's (call 30). To move the setup: put the old pair back in
   the panel, Undo, then set the new pair and Apply.
 - **A run that did not finish** (the server rebooted mid-run: the record says `running` and no lock
-  is held): Look says so; the plan first undoes what the record names, then applies.
-- **`rollback-failed`**: the panel shows exactly which items are left, each with its command;
-  "Do it myself" shows the rest of the Undo.
+  is held): Look says so and offers the Undo of what the record names; Apply waits for it.
+- **`rollback-failed`**: the run's output names what is left; "Do it myself" shows the rest of the
+  Undo.
 - **Apply after the server changed since Look (call 11):** the plan carries what it relies on (who
   holds 443 and 80, their config's hash, their container's id). The run checks them first and stops
   before changing anything if one differs: "Look again".

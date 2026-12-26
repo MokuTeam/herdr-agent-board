@@ -1,11 +1,12 @@
 // spawn-agent asks the board (#505), the pure part: which starts the placer may take, the request, and
 // what the board's payload says became of a start (core/launch/spawn-board.ts).
-import { expect, test } from 'bun:test'
+import { describe, expect, test } from 'bun:test'
 import { translator } from '../../src/core/i18n/translator.ts'
 import { parseArgs, type SpawnOptions } from '../../src/core/launch/spawn-args.ts'
 import {
   callerOf,
   type Followed,
+  ID_LOOKS,
   launchBody,
   outcomeOf,
   placeable,
@@ -40,17 +41,88 @@ test('a new session is placeable; a resume, a fork, a pane, a session id, a prof
     expect([more[0], placeable(opts(...more))]).toEqual([more[0], false])
 })
 
-test('--trust goes with a placed Claude or Antigravity start (#798, #898); with pi or codex the start stays here', () => {
+test('--trust goes with a placed Claude or Antigravity start (#798, #898), with a Codex one only to a named device (#831); with pi the start stays here', () => {
   expect(placeable(opts('--trust'))).toBe(true)
   expect(placeable(opts('--trust', '--agent', 'claude'))).toBe(true)
   expect(placeable(opts('--trust', '--agent', 'agy'))).toBe(true)
   expect(placeable(opts('--trust', '--agent', 'pi'))).toBe(false)
   expect(placeable({ ...opts('--trust'), agent: 'codex' })).toBe(false)
+  expect(placeable(opts('--trust', '--agent', 'codex', '--device', 'server-2'))).toBe(true)
+  expect(placeable(opts('--agent', 'codex'))).toBe(true)
   const facts = { cwd: '/w', message: '', workspace: { id: 'w1' } }
   expect(launchBody(opts('--trust'), facts).trust).toBe(true)
   expect(launchBody(opts('--trust', '--agent', 'agy'), facts)).toMatchObject({ agent: 'agy', trust: true })
   // Without it the request is as before: no trust key at all.
   expect('trust' in launchBody(opts(), facts)).toBe(false)
+})
+
+test('a waiting launch names its agent here and on a node (#1309)', () => {
+  for (const [agent, title] of Object.entries({ codex: 'Codex', claude: 'Claude', agy: 'Antigravity', pi: 'pi' })) {
+    const waiting = launch({ state: 'waiting', pane: 'wA:p9', agent })
+    expect(outcomeOf({ launches: [waiting] }, followed, en)).toMatchObject({
+      error: expect.stringContaining(`${title} in wA:p9 waits`),
+    })
+    const node = { ...waiting, id: `@server-1:${SID}`, device: 'server-1' }
+    expect(outcomeOf({ launches: [node] }, followed, en)).toMatchObject({
+      error: expect.stringContaining(`${title} on server-1 waits`),
+    })
+  }
+})
+
+test('a start stopped at a dialog says which one, here and on a node (#1407)', () => {
+  const said = (l: Record<string, unknown>, item?: Record<string, unknown>) =>
+    [undefined, 'server-1'].map(device => {
+      const id = device ? `@server-1:${SID}` : 'abcd1234'
+      const on = device && { device }
+      const r = outcomeOf(
+        {
+          launches: [launch({ pane: 'wA:p9', agent: 'claude', ...l, id, ...on })],
+          items: item
+            ? [
+                { key: 'other', pane: 'wA:p1' },
+                { key: 'k', pane: 'wA:p9', ...item, ...on },
+              ]
+            : [],
+        },
+        followed,
+        en,
+      )
+      return r.kind === 'failed' ? /waits for a dialog(.*?)\. Answer it on its card/.exec(r.error)?.[1] : r.kind
+    })
+  const both = (what: string) => [what, what]
+  expect(said({ state: 'trust', trustTarget: { scope: 'repository', folder: '/w' } })).toEqual(
+    both(': repository trust'),
+  )
+  // An older node sends no target: that state is the folder's dialog all the same.
+  expect(said({ state: 'trust' })).toEqual(both(': folder trust'))
+  const asks = { attention: 'decision', question: 'Claude Code Mode dialog' }
+  expect(said({ state: 'waiting' }, asks)).toEqual(both(': Claude Code Mode dialog'))
+  expect(said({ state: 'waiting', pane: null, key: 'k' }, asks)).toEqual(both(': Claude Code Mode dialog'))
+  // Not known: no guess.
+  expect(said({ state: 'waiting' })).toEqual(both(''))
+  expect(said({ state: 'waiting' }, { attention: 'question', question: 'Which one?' })).toEqual(both(''))
+})
+
+test('--trust: a start at the trust dialog is on its way while its board answers, then the owner’s (#805)', () => {
+  const trusted: Followed = { ...followed, trust: true }
+  // Codex's folder question is answered the same way (#831).
+  for (const [device, agent] of [[undefined], ['server-1'], [undefined, 'codex'], ['server-1', 'codex']]) {
+    const at = (more: Record<string, unknown>) => ({
+      items: [],
+      launches: [launch({ ...more, ...(agent && { agent }), ...(device && { id: `@server-1:${SID}`, device }) })],
+    })
+    const pending = { kind: 'pending', device: device ?? null, seen: true }
+    expect(outcomeOf(at({ state: 'trust', step: 'trust' }), trusted, en)).toEqual({ ...pending, looks: 1 } as never)
+    // Answered: the board waits for Claude, however long the start may take.
+    const answered = at({ state: 'trust', step: 'trusting' })
+    expect(outcomeOf(answered, { ...trusted, looks: 400 }, en)).toMatchObject(pending)
+    // Not answered after a while (the cursor not found, a node that knows no --trust): said as before.
+    expect(outcomeOf(at({ state: 'trust', step: 'trust' }), { ...trusted, looks: 15 }, en).kind).toBe('failed')
+    // Any other dialog, and a start without --trust, fail at once.
+    expect(outcomeOf(at({ state: 'waiting', step: 'dialog' }), trusted, en).kind).toBe('failed')
+    expect(outcomeOf(at({ state: 'trust', step: 'trust' }), followed, en).kind).toBe('failed')
+    expect(outcomeOf(answered, followed, en).kind).toBe('failed')
+  }
 })
 
 test('the caller is found by its session id (including headless day cards), else by its pane, never among a node’s items', () => {
@@ -221,7 +293,7 @@ test('outcomeOf with agent agy: names Antigravity on trust dialog and uses real 
   expect(outcomeOf(ownTrust, followed, en)).toEqual({
     kind: 'failed',
     error:
-      'Antigravity in wA:p3 waits for a dialog (folder trust?). Answer it on its card on the board, which finishes the start.',
+      'Antigravity in wA:p3 waits for a dialog: folder trust. Answer it on its card on the board, which finishes the start.',
   })
   const nodeTrust = {
     items: [],
@@ -231,7 +303,7 @@ test('outcomeOf with agent agy: names Antigravity on trust dialog and uses real 
   expect(outcomeOf(nodeTrust, { ...followed, device: 'laptop' }, en)).toEqual({
     kind: 'failed',
     error:
-      'Antigravity on Laptop waits for a dialog (folder trust?). Answer it on its card on the board, which finishes the start.',
+      'Antigravity on Laptop waits for a dialog: folder trust. Answer it on its card on the board, which finishes the start.',
   })
   const nodeDone = {
     items: [],
@@ -243,5 +315,78 @@ test('outcomeOf with agent agy: names Antigravity on trust dialog and uses real 
   expect(outcomeOf(nodeDone, { ...followed, device: 'laptop' }, en)).toEqual({
     kind: 'printed',
     line: `pane=@laptop:p7 name=Acme agent=@laptop:${REAL_AGY_ID} device=laptop session=${REAL_AGY_ID}`,
+  })
+})
+
+describe('an agent that makes its own id, called done by its node before it shows that id (#1560, #1567)', () => {
+  const OWN = '18fb0773-7c19-4e3d-8e9b-ceadaef29211'
+  const done = (agent: string | undefined, more: Record<string, unknown> = {}) =>
+    launch({ id: `@laptop:${SID}`, device: 'laptop', state: 'done', agent, pane: 'p7', message: 'Go', ...more })
+  const inPane = (agent: string, more: Record<string, unknown> = {}) => ({
+    key: `@laptop:${OWN}`,
+    session: `@laptop:${OWN}`,
+    pane: 'p7',
+    device: 'laptop',
+    agent,
+    ...more,
+  })
+  /** What the payloads say one after another, as the start is followed. */
+  const follow = (...payloads: { items?: unknown[]; launches?: unknown[] }[]) => {
+    let f: Followed = { ...followed, device: 'laptop' }
+    let last: ReturnType<typeof outcomeOf> | undefined
+    for (const p of payloads) {
+      last = outcomeOf(p, f, en)
+      if (last.kind !== 'pending') break
+      f = { ...f, ...(last.nameless && { nameless: last.nameless }) }
+    }
+    return last
+  }
+  const line = `pane=@laptop:p7 name=Acme agent=@laptop:${OWN} device=laptop session=${OWN}`
+  const named = { kind: 'printed', line } as const
+  const nameless = { kind: 'printed', line: 'pane=@laptop:p7 name=Acme device=laptop' } as const
+
+  for (const agent of ['agy', 'codex']) {
+    test(`${agent}, waited for: it comes with the launch, or with its item once the launch is off the list`, () => {
+      // With no id its card goes by its pane.
+      for (const key of [undefined, null, '@laptop:pane-p7']) {
+        const first = { launches: [done(agent, { key })] }
+        expect(follow(first)).toMatchObject({ kind: 'pending', nameless: { agent, pane: 'p7', looks: 1 } })
+        expect(follow(first, { launches: [done(agent, { key: `@laptop:${OWN}` })] })).toEqual(named)
+        expect(follow(first, { items: [], launches: [] }, { items: [inPane(agent)], launches: [] })).toEqual(named)
+      }
+    })
+
+    test(`${agent}, none in time: the line without an id, never the one the board gave the start`, () => {
+      const waits = Array.from({ length: ID_LOOKS - 1 }, () => ({ launches: [done(agent)] }))
+      expect(follow(...waits)?.kind).toBe('pending')
+      expect(follow(...waits, { launches: [done(agent)] })).toEqual(nameless)
+      expect(follow(...waits, { launches: [] })).toEqual(nameless)
+    })
+
+    test(`${agent}: the id of a sleeper that had the pane, another agent there and another device are not it`, () => {
+      const others = [
+        { items: [inPane(agent, { unnamed: true })], launches: [done(agent, { key: `@laptop:${OWN}` })] },
+        { items: [inPane(agent, { sleeping: true })], launches: [done(agent)] },
+        { items: [inPane('claude')], launches: [done(agent)] },
+        { items: [inPane(agent, { device: 'server-1' })], launches: [done(agent)] },
+      ]
+      for (const p of others) expect(follow(p)?.kind).toBe('pending')
+    })
+  }
+
+  test('a Codex with no first message has no id before its first prompt: not waited for, but printed when it shows', () => {
+    for (const message of ['', ' ']) {
+      expect(follow({ launches: [done('codex', { message })] })).toEqual(nameless)
+      expect(follow({ launches: [done('codex', { message, key: `@laptop:${OWN}` })] })).toEqual(named)
+    }
+    expect(follow({ launches: [done('agy', { message: '' })] })?.kind).toBe('pending')
+  })
+
+  test('Claude and pi are printed at once by the id the board gave them', () => {
+    for (const agent of [undefined, 'claude', 'pi'])
+      expect(follow({ launches: [done(agent)] })).toEqual({
+        kind: 'printed',
+        line: `pane=@laptop:p7 name=Acme agent=@laptop:${SID} device=laptop session=${SID}`,
+      })
   })
 })

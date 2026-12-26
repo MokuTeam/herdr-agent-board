@@ -8,7 +8,7 @@ const ESCAPES = /\x1b\[([0-9;?]*)([A-Za-z])|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x
 const RULE = /^\s*─{8,}/
 // The rule over the box carries the session's name at its right end ("──── anna ─"). A name
 // longer than the rule takes its whole start, cut with "…" and no run of dashes left (#484).
-const NAMED_RULE = /^\s*─*\s+\S.*\s─\s*$/
+export const NAMED_RULE = /^\s*─*\s+\S.*\s─\s*$/
 const width = (s: string): number => [...s.trimEnd()].length
 
 /**
@@ -44,12 +44,15 @@ export function nonDimText(line: string): string {
   return out
 }
 
-/**
- * What the user has typed into the input box: '' when it is empty or shows only a dim
- * placeholder or suggestion, null when there is no complete current input box on screen (a
- * dialog, a picker, or an incomplete capture). Never fall back to a box above a newer cursor.
- */
-export function inputDraft(ansiScreen: unknown): string | null {
+// The line Claude Code draws under its input box while it waits for the usage limit to reset, to
+// continue by itself. The box takes text then, though the line says "esc to cancel" (which cancels
+// that wait). The whole line only, wrapped or not: anything else under the box about Esc or Enter
+// is still a dialog. When the limit resets is not read from it: it has no date nor zone.
+const LIMIT_WAIT =
+  /^[ \t]*Continuing\s+automatically\s+(?:at\s+[^·]{1,40}?|shortly|when\s+the\s+limit\s+resets)\s*·\s*esc\s+to\s+cancel(?:\s*·\s*\/usage-credits\s+to\s+continue\s+now)?[ \t]*$/im
+
+/** The current input box: what is typed into it, and whether Claude waits under it for the limit. */
+function inputBox(ansiScreen: unknown): { draft: string; limit: boolean } | null {
   const lines = String(ansiScreen ?? '').split(/\r?\n/)
   const plain = (i: number): string => stripAnsi(lines[i] ?? '')
   for (let i = lines.length - 1; i > 0; i--) {
@@ -66,13 +69,14 @@ export function inputDraft(ansiScreen: unknown): string | null {
       .slice(end + 1)
       .map(stripAnsi)
       .join('\n')
+    const rest = footer.replace(LIMIT_WAIT, '')
     if (
       /^\s*❯/m.test(footer) ||
-      /\b(?:esc(?:ape)? to (?:cancel|close)|enter to (?:continue|confirm|select|submit))\b/i.test(footer)
+      /\b(?:esc(?:ape)? to (?:cancel|close)|enter to (?:continue|confirm|select|submit))\b/i.test(rest)
     )
       return null
     parts[0] = (parts[0] ?? '').replace(/^\s*❯\s?/, '')
-    return parts.join('\n').trim()
+    return { draft: parts.join('\n').trim(), limit: rest !== footer }
   }
   return null
 }
@@ -94,9 +98,19 @@ export function stillPasting(ansiScreen: unknown): boolean {
   return last >= 0 && lines.slice(last + 1).some(l => /^\s*Pasting(?:…|\.\.\.)\s*$/.test(l))
 }
 
+/** Whether the screen shows its input box with Claude waiting under it for the usage limit to reset. */
+export const limitWait = (ansiScreen: unknown): boolean => inputBox(ansiScreen)?.limit === true
+
+/**
+ * What the user has typed into the input box: '' when it is empty or shows only a dim
+ * placeholder or suggestion, null when there is no complete current input box on screen (a
+ * dialog, a picker, or an incomplete capture). Never fall back to a box above a newer cursor.
+ */
+export const inputDraft = (ansiScreen: unknown): string | null => inputBox(ansiScreen)?.draft ?? null
+
 // The line under a dialog that says how to answer it: "Enter to confirm · Esc to cancel", "Esc to
 // start without it", "Enter to select · ↑/↓ to navigate". Not a working Claude's "esc to interrupt".
-const HOW_TO_ANSWER = /\b(?:enter|esc(?:ape)?) to (?!interrupt\b)\p{L}/iu
+export const HOW_TO_ANSWER = /\b(?:enter|esc(?:ape)?) to (?!interrupt\b)\p{L}/iu
 const CHOICE = /^\s*❯\s*\S/
 
 /**

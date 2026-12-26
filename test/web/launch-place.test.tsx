@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { STRINGS } from '../../src/core/i18n/strings.ts'
 import { translator } from '../../src/core/i18n/translator.ts'
 import { deviceName } from '../../src/core/launch/place-text.ts'
+import { nodePart } from '../../src/core/node-items.ts'
 import type { LaunchView } from '../../src/core/types.ts'
 import { LaunchNote } from '../../web/src/components/launch/LaunchCard.tsx'
 import {
@@ -45,6 +46,57 @@ const launch = (fields: Partial<LaunchView> = {}): LaunchView => ({
 const look = { t: en, launcher: '', pressed: () => false }
 const markup = (l: LaunchView, t = en) => renderToStaticMarkup(<LaunchNote launch={l} look={{ ...look, t }} />)
 
+test('the trust card and a waiting fork name their own agent and dialog; without them the card reads as before (#831, #1407)', () => {
+  const trust = { state: 'trust', step: 'trust' } as const
+  const inRepo = { trustTarget: { folder: '/work/atlas', scope: 'repository' } } as const
+  for (const [agent, name] of [
+    [{ agent: 'codex' }, 'Codex'],
+    [{}, 'Claude'],
+  ] as const)
+    for (const [t, folder, repository, hint] of [
+      [en, 'asks to trust this folder', 'asks to trust this repository', 'can then read'],
+      [ru, 'спрашивает, доверять ли этой папке', 'спрашивает, доверять ли этому репозиторию', 'сможет читать'],
+    ] as const) {
+      expect(markup(launch({ ...trust, ...agent }), t)).toContain(`${name} ${folder}`)
+      const repo = markup(launch({ ...trust, ...agent, ...inRepo }), t)
+      expect(repo).toContain(`${name} ${repository}`)
+      expect(repo).toContain(`${name} ${hint}`)
+      expect(stepText(launch({ ...trust, ...agent }), t, '')).toBe(`${name} ${folder}`)
+    }
+  const waiting = launch({ state: 'waiting', step: 'dialog', agent: 'codex', pane: 'w1:p2' })
+  const dialog = 'Codex update question (Esc skips it)'
+  expect(markup(waiting)).toContain('usually whether to trust this folder')
+  for (const t of [en, ru]) expect(markup({ ...waiting, dialog }, t)).toContain(`: ${dialog}. `)
+  expect(markup({ ...waiting, dialog })).not.toContain('trust this folder')
+})
+
+test('local and node trust prompts name the checkout in both languages, older nodes keep the folder (#1352)', () => {
+  const cwd = 'C:/Work/wt/one'
+  const folder = 'C:/Work/Client Projects/Проект 50%'
+  const old = launch({ state: 'trust', step: 'trust', cwd })
+  const current = launch({ ...old, trustTarget: { folder, scope: 'repository' } })
+  const part = nodePart({ launches: [current, { ...old, id: 'L2' }] }, 'worker')
+  const remote = part?.launches[0]
+  const legacy = part?.launches[1]
+  if (!remote || !legacy) throw new Error('Missing launch from node')
+  expect(remote.trustTarget).toEqual(current.trustTarget)
+  expect(legacy.trustTarget).toBeUndefined()
+  for (const [t, repoTitle, folderTitle, busy] of [
+    [en, 'trust this repository', 'trust this folder', 'Trusting the repository'],
+    [ru, 'доверять ли этому репозиторию', 'доверять ли этой папке', 'Доверяю репозиторию'],
+  ] as const) {
+    for (const view of [current, remote]) {
+      const note = markup(view, t)
+      expect(note).toContain(repoTitle)
+      expect(note).toContain(`title="${folder}">${folder}</div>`)
+      expect(note).not.toContain(cwd)
+      expect(markup({ ...view, step: 'trusting' }, t)).toContain(busy)
+    }
+    expect(markup(legacy, t)).toContain(folderTitle)
+    expect(markup(legacy, t)).toContain(cwd)
+  }
+})
+
 test('every word of a placed start is there in English and Russian', () => {
   const keys = Object.keys(STRINGS.en).filter(k => k.startsWith('place.') || k === 'launch.err.pin')
   expect(keys.length).toBeGreaterThan(30)
@@ -64,7 +116,7 @@ test('the steps: choosing a device, cloning on it, starting on it', () => {
   )
   // A start without a place reads as before.
   const { place: _, ...plain } = launch({ step: 'agent' })
-  expect(stepText(plain, en, '')).toBe('Claude is starting…')
+  expect(stepText(plain, en, '')).toBe('Agent is starting…')
 })
 
 test('what a start waits on, why it stays here, why it was refused', () => {

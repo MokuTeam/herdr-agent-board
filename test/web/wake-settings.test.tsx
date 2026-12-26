@@ -2,7 +2,7 @@
 // (wake shipped, turned on, or sessions still asleep in its file), after Profiles… and before
 // Phones…; picked from the gear, its panel opens; the side panels draw it only then. Without wake
 // in the payload the menu and the panels are exactly as before.
-import { describe, expect, test } from 'bun:test'
+import { beforeAll, describe, expect, test } from 'bun:test'
 import { translator } from '../../src/core/i18n/translator.ts'
 import type { WakeView } from '../../src/core/wake/view.ts'
 import { SidePanels, type SidePanelsProps } from '../../web/src/components/SidePanels.tsx'
@@ -12,6 +12,9 @@ import { settingPicked, settingsMenu } from '../../web/src/models/settings-menu.
 import { PanelProvider } from '../../web/src/state/PanelProvider.tsx'
 import { board, payload, renderInBoard } from './support/board.tsx'
 import { type Element, hasClass } from './support/markup.ts'
+import { partsHere } from './support/parts.ts'
+
+beforeAll(partsHere)
 
 const WAKE: WakeView = { on: true, state: 'running', since: Date.now(), asleep: 0, port: 12421, downSince: null }
 const RECT = { left: 1300, top: 10, right: 1328, bottom: 38, width: 28, height: 28 }

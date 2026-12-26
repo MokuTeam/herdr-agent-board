@@ -17,8 +17,11 @@ import { isRecord, readJson, updateJson } from './json-store.ts'
 import { stateDir } from './paths.ts'
 import { audit } from './team-store.ts'
 
-interface Stored extends Omit<OwnerService, 'attachmentThreads' | 'localAttachments'> {
+interface Stored
+  extends Omit<OwnerService, 'attachmentThreads' | 'localAttachments' | 'answersSince' | 'confirmsSince'> {
   hash: string
+  answersSince?: unknown
+  confirmsSince?: unknown
   localAttachments?: unknown
   attachmentThreads?: unknown
 }
@@ -50,9 +53,14 @@ const localGrantsOf = (s: Stored): LocalAttachmentScope[] =>
 const identityOf = (s: Stored): OwnerService => {
   const { key, name, attachmentThreads } = s
   const localAttachments = localGrantsOf(s)
+  const answersSince = typeof s.answersSince === 'number' ? s.answersSince : null
+  // Only beside the answer grant.
+  const confirmsSince = answersSince !== null && typeof s.confirmsSince === 'number' ? s.confirmsSince : null
   return {
     key,
     name,
+    ...(answersSince !== null && { answersSince }),
+    ...(confirmsSince !== null && { confirmsSince }),
     ...(Array.isArray(attachmentThreads) && { attachmentThreads: attachmentThreads.filter(isAttachmentThread) }),
     ...(localAttachments.length > 0 && { localAttachments }),
   }
@@ -106,6 +114,51 @@ export function revokeOwnerService(key: string): boolean {
   if (!removed) return false
   audit('owner-service', null, { op: 'revoke', key, name: removed.name })
   return true
+}
+
+export const anyAnswerGrant = (): boolean => read().some(s => typeof s.answersSince === 'number')
+
+/** Some service may bring confirmations (#1647): without one, nothing speaks of them. */
+export const anyConfirmGrant = (): boolean => read().some(s => typeof s.confirmsSince === 'number')
+
+/** What a session's brief says of owner services (core/brief.ts). */
+export const serviceBriefFor = (): boolean | 'confirm' => (anyConfirmGrant() ? 'confirm' : anyAnswerGrant())
+
+/** The note to an asker who did not mark a question (core/i18n/decision-strings.ts). */
+export const markedNote = (): 'svc.marked' | 'svc.markedConfirm' =>
+  anyConfirmGrant() ? 'svc.markedConfirm' : 'svc.marked'
+
+/**
+ * The answer grant (#1402), and the further one for confirmations: when it was given, or none. Given
+ * again, the first time stays. Taking the answer grant away takes the confirmations too.
+ */
+export function setAnswerGrant(key: string, allow: boolean, now = Date.now(), confirms = false): boolean {
+  let found = false
+  let changed = false
+  mkdirSync(stateDir(), { recursive: true })
+  updateJson(
+    file(),
+    current => {
+      const service = current?.find(s => s.key === key)
+      // Confirmations only for a service that already brings answers.
+      if (!service || (confirms && allow && typeof service.answersSince !== 'number')) return undefined
+      found = true
+      const field = confirms ? 'confirmsSince' : 'answersSince'
+      if ((typeof service[field] === 'number') === allow) return undefined
+      changed = true
+      if (allow) service[field] = now
+      else {
+        delete service[field]
+        delete service.confirmsSince
+      }
+      return current
+    },
+    stored,
+    { mode: 0o600 },
+  )
+  const op = `${confirms ? 'confirm' : 'answer'}-${allow ? 'grant' : 'remove'}`
+  if (changed) audit('owner-service', null, { op, key })
+  return found
 }
 
 export function setAttachmentGrant(key: string, thread: string, allow: boolean): boolean {

@@ -9,19 +9,20 @@ import { sameDir } from '../../src/core/launch/names.ts'
 import { promptOf } from '../../src/core/schedule-rules.ts'
 import { WAKE_SHIPPED } from '../../src/core/wake/config.ts'
 import { threadsBrief, threadsConfig } from '../../src/core/work-threads.ts'
-import { unusedPort } from '../support/board-server.ts'
-import { root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
+import { serveBoard, unusedPort } from '../support/board-server.ts'
+import { registerClaude, root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
 import { notification } from '../support/task-notification.ts'
 
 setDefaultTimeout(15_000)
 
 // The Claude Code hook against a sandbox's cards and config.
 type Card = Record<string, unknown>
+const cardFile = (box: Sandbox, key: string): string => join(box.cards, `${key.replace(/[^A-Za-z0-9_-]/g, '_')}.json`)
 const cardOf = (box: Sandbox, key: string): Card | null =>
-  existsSync(join(box.cards, `${key}.json`)) ? JSON.parse(readFileSync(join(box.cards, `${key}.json`), 'utf8')) : null
+  existsSync(cardFile(box, key)) ? JSON.parse(readFileSync(cardFile(box, key), 'utf8')) : null
 function putCard(box: Sandbox, card: Card & { key: string }): void {
   mkdirSync(box.cards, { recursive: true })
-  writeFileSync(join(box.cards, `${card.key}.json`), JSON.stringify(card))
+  writeFileSync(cardFile(box, card.key), JSON.stringify(card))
 }
 const configFile = (box: Sandbox): string =>
   join(box.env.APPDATA as string, 'herdr/plugins/config/agent-board/config.json')
@@ -105,6 +106,56 @@ test('SessionStart where herdr says it is the host: the brief tells the session 
   assert.match(text, /runs in herdr, in pane w1:p3 \(tab w1:t2, workspace w1\)\..*herdr-agents skill/)
 })
 
+test('#1236 a native Claude clear rekeys only the master in the same terminal and profile', async () => {
+  const box = await sandbox()
+  englishConfig(box)
+  const master = '96dae8a6-31d8-4c8c-82db-d76fedb63c57'
+  const next = 'acf44d3b-8eb9-4303-9a7f-d2ede569ac0e'
+  const worker = 'ae81feed-8680-41bd-b3cd-49a560b08537'
+  const other = '677faf41-6e82-48af-a3ff-189833357961'
+  const reused = '797faf41-6e82-48af-a3ff-189833357962'
+  const changedProfile = '897faf41-6e82-48af-a3ff-189833357963'
+  const env = { HERDR_ENV: '1', PATH: `${box.env.PATH}${delimiter}${process.env.PATH ?? ''}` }
+  const inTerminal = (sid: string, terminal: string) =>
+    box.state({
+      'agent get': { result: { agent: { agent: 'claude', agent_session: { value: sid }, terminal_id: terminal } } },
+    })
+  const end = (sid: string, pane: string) =>
+    runHook(box, { ...sessionStart(box, sid), hook_event_name: 'SessionEnd', reason: 'clear' }, pane, env)
+  const clear = (sid: string, pane: string) => runHook(box, { ...sessionStart(box, sid), source: 'clear' }, pane, env)
+  putCard(box, { key: master, teamMaster: true, name: 'Renamed project master', category: 'acme' })
+  putCard(box, { key: worker, name: 'Renamed project master', category: 'acme' })
+  inTerminal(master, 'terminal-master')
+  await end(master, 'w1:p1')
+  inTerminal(reused, 'reused-pane-other-terminal')
+  await clear(reused, 'w1:p1')
+  expect(cardOf(box, reused)?.teamMaster).toBeUndefined()
+  inTerminal(changedProfile, 'terminal-master')
+  await runHook(box, { ...sessionStart(box, changedProfile), source: 'clear' }, 'w1:p1', {
+    ...env,
+    CLAUDE_CONFIG_DIR: profileFolder(box, '.claude extra'),
+  })
+  expect(cardOf(box, changedProfile)?.teamMaster).toBeUndefined()
+  inTerminal(worker, 'terminal-worker')
+  await end(worker, 'w1:p2')
+  inTerminal(other, 'terminal-worker')
+  await clear(other, 'w1:p2')
+  expect(cardOf(box, other)?.teamMaster).toBeUndefined()
+  inTerminal(next, 'terminal-master')
+  await clear(next, 'w1:p1')
+  await serveBoard(box, {}, { BOARD_SWITCH_LOOK_MS: '20' })
+  await until(() => cardOf(box, next)?.teamMaster === true)
+  expect(cardOf(box, next)).toMatchObject({
+    name: 'Renamed project master',
+    category: 'acme',
+    chain: [
+      { provider: 'claude', session: master },
+      { provider: 'claude', session: next },
+    ],
+  })
+  expect(cardOf(box, master)).toBeNull()
+})
+
 test('UserPromptSubmit: the brief once for a session briefed by an older version, then the wait reminder', async () => {
   const box = await sandbox()
   englishConfig(box)
@@ -169,7 +220,6 @@ test("Code Mode's background output is not the user: ask, pin and wait stay, not
 // A pi session runs Claude Code through its bridge: the hook hears of the bridge's Claude session,
 // the board shows pi's (herdr's agent_session of the pane, the session's file), where `board ask` went.
 const PI_KEY = '/home/me/.pi/agent/sessions/--home-me--/2026-10-20T05-10-02-695Z_01a1.jsonl'
-const PI_FILE = PI_KEY.replace(/[^A-Za-z0-9_-]/g, '_')
 const piPane = (box: Sandbox) =>
   box.state({
     'agent get': { result: { agent: { agent: 'pi', agent_status: 'idle', agent_session: { value: PI_KEY } } } },
@@ -178,18 +228,18 @@ const piPane = (box: Sandbox) =>
 test("a pi session: the user's answer clears the ask on pi's card, the board's, not only the bridge's", async () => {
   const box = await sandbox()
   piPane(box)
-  putCard(box, { key: PI_FILE, ask: 'Close the kit?', askSince: 1, pin: 'me', pinAt: 1 })
+  putCard(box, { key: PI_KEY, ask: 'Close the kit?', askSince: 1, pin: 'me', pinAt: 1 })
   putCard(box, { key: 'cc1', briefV: BRIEF_VERSION })
   const hook = (prompt: string) =>
     runHook(box, { hook_event_name: 'UserPromptSubmit', session_id: 'cc1', cwd: box.dir, prompt }, 'w6:p1', {
       PI_CODING_AGENT: 'true',
     })
   await hook('[board reminder from lead-session] check the CI run')
-  expect(cardOf(box, PI_FILE)).toMatchObject({ ask: 'Close the kit?', askSince: 1 })
-  expect(cardOf(box, PI_FILE)?.pin).toBeUndefined()
+  expect(cardOf(box, PI_KEY)).toMatchObject({ ask: 'Close the kit?', askSince: 1 })
+  expect(cardOf(box, PI_KEY)?.pin).toBeUndefined()
   await hook('closed it, go on')
-  expect(cardOf(box, PI_FILE)?.ask).toBeUndefined()
-  expect(cardOf(box, PI_FILE)?.askSince).toBeUndefined()
+  expect(cardOf(box, PI_KEY)?.ask).toBeUndefined()
+  expect(cardOf(box, PI_KEY)?.askSince).toBeUndefined()
   expect(box.calls()).toContainEqual(['agent', 'get', 'w6:p1'])
 })
 
@@ -197,7 +247,7 @@ test("a pi session: the wait reminder comes from pi's card", async () => {
   const box = await sandbox()
   englishConfig(box)
   piPane(box)
-  putCard(box, { key: PI_FILE, wait: 'the client' })
+  putCard(box, { key: PI_KEY, wait: 'the client' })
   putCard(box, { key: 'cc1', briefV: BRIEF_VERSION })
   const prompt = { hook_event_name: 'UserPromptSubmit', session_id: 'cc1', cwd: box.dir, prompt: 'go on' }
   useLanguage('en')
@@ -211,35 +261,35 @@ test("a pi session: pi's card is told the profile of the account its turn went t
   const home = box.env.USERPROFILE as string
   const work = profileFolder(box, '.claude-work')
   piPane(box)
-  putCard(box, { key: PI_FILE, category: 'acme', doing: 'fix the CI' })
+  putCard(box, { key: PI_KEY, category: 'acme', doing: 'fix the CI' })
   const prompt = (sid: string) => ({ hook_event_name: 'UserPromptSubmit', session_id: sid, cwd: box.dir, prompt: 'go' })
   // claude-bridge-work: the bridge runs its Claude in the work folder.
   await runHook(box, prompt('cc1'), 'w6:p1', { PI_CODING_AGENT: 'true', CLAUDE_CONFIG_DIR: work })
-  expect(cardOf(box, PI_FILE)).toMatchObject({
+  expect(cardOf(box, PI_KEY)).toMatchObject({
     category: 'acme',
     doing: 'fix the CI',
     profile: 'work',
     profileDir: work,
   })
-  const first = cardOf(box, PI_FILE)
+  const first = cardOf(box, PI_KEY)
   await Bun.sleep(5)
   await runHook(box, prompt('cc1'), 'w6:p1', { PI_CODING_AGENT: 'true', CLAUDE_CONFIG_DIR: work })
-  expect(cardOf(box, PI_FILE)).toEqual(first)
+  expect(cardOf(box, PI_KEY)).toEqual(first)
   // The session switched to the personal account: the bridge's new Claude runs in ~/.claude.
   await runHook(box, prompt('cc2'), 'w6:p1', { PI_CODING_AGENT: 'true' })
-  expect(cardOf(box, PI_FILE)?.profile).toBe('default')
-  expect(sameDir(String(cardOf(box, PI_FILE)?.profileDir), join(home, '.claude'))).toBe(true)
+  expect(cardOf(box, PI_KEY)?.profile).toBe('default')
+  expect(sameDir(String(cardOf(box, PI_KEY)?.profileDir), join(home, '.claude'))).toBe(true)
 })
 
 test('a Claude session of its own tells no other card its profile', async () => {
   const box = await sandbox()
   const work = profileFolder(box, '.claude-work')
-  putCard(box, { key: PI_FILE, category: 'acme' })
+  putCard(box, { key: PI_KEY, category: 'acme' })
   putCard(box, { key: 's1', briefV: BRIEF_VERSION })
   const prompt = { hook_event_name: 'UserPromptSubmit', session_id: 's1', cwd: box.dir, prompt: 'go' }
   await runHook(box, prompt, 'w6:p1', { CLAUDE_CONFIG_DIR: work })
   expect(cardOf(box, 's1')?.profile).toBe('work')
-  expect(cardOf(box, PI_FILE)).toEqual({ key: PI_FILE, category: 'acme' })
+  expect(cardOf(box, PI_KEY)).toEqual({ key: PI_KEY, category: 'acme' })
   expect(box.calls()).toEqual([])
 })
 
@@ -503,6 +553,7 @@ test('hook records lastPromptAt on UserPromptSubmit and lastStopAt on Stop/StopF
 const SID = '0f8fad5b-d9cb-469f-a165-70867728950e'
 const claudeIn = (session: string) => ({
   'agent get': { result: { agent: { agent: 'claude', agent_status: 'idle', agent_session: { value: session } } } },
+  'api snapshot': { result: { snapshot: { panes: [], tabs: [], workspaces: [] } } },
   'pane report-agent-session': { result: null },
 })
 
@@ -552,6 +603,7 @@ test('SessionStart of a work session in herdr: herdr is told to resume it with b
   const box = await sandbox()
   englishConfig(box)
   const work = profileFolder(box, '.claude-work')
+  registerClaude(work, SID)
   box.state(claudeIn(SID))
   const before = Date.now()
   const out = await runInHerdr(box, { CLAUDE_CONFIG_DIR: work, PATH: boardOnPath(box) })
@@ -575,10 +627,73 @@ test('SessionStart of a work session in herdr: herdr is told to resume it with b
   expect(sent.slice(9)).toEqual(['--agent-session-id', SID, '--', 'board', 'resume', SID, '--profile', 'work'])
 })
 
+/**
+ * What herdr 0.9.5 types into a pane after its restart, by the session reports it got for it, in their
+ * order: one whose seq is not greater than the last one's is dropped, another session takes the pane
+ * only from a start, and a command counts with its own session (else herdr's own claude --resume).
+ */
+function typedAfterRestart(reports: readonly (readonly string[])[]): string {
+  let last = -1n
+  let held = ''
+  let command = ''
+  for (const args of reports) {
+    const after = (flag: string): string => (args.includes(flag) ? (args[args.indexOf(flag) + 1] ?? '') : '')
+    const seq = BigInt(after('--seq'))
+    if (seq <= last) continue
+    last = seq
+    const session = after('--agent-session-id')
+    if (held && session !== held && !['clear', 'resume', 'compact'].includes(after('--session-start-source'))) continue
+    if (session !== held) command = ''
+    held = session
+    if (args.includes('--')) command = args.slice(args.indexOf('--') + 1).join(' ')
+  }
+  return command || `claude --resume ${held}`
+}
+
+test('#1511 a session of a second profile comes back in it after a herdr restart, whatever seq herdr holds from before', async () => {
+  const NEXT = '7c9e6679-7425-40de-944b-e07fc1f90ae7'
+  const box = await sandbox()
+  englishConfig(box)
+  const work = profileFolder(box, '.claude-work')
+  const env = { CLAUDE_CONFIG_DIR: work, PATH: boardOnPath(box) }
+  /** herdr's own hook at a start: nanoseconds in its sh, milliseconds in its PowerShell. */
+  const own = (
+    session: string,
+    source: string,
+    seq = `${Date.now()}${process.platform === 'win32' ? '' : '123456'}`,
+  ) => [
+    ...['pane', 'report-agent-session', 'w1:p1', '--source', 'herdr:claude', '--agent', 'claude', '--seq', seq],
+    ...['--agent-session-id', session, '--session-start-source', source],
+  ]
+  const sent = () => box.calls().filter(c => c[1] === 'report-agent-session')
+
+  registerClaude(work, SID)
+  box.state(claudeIn(SID))
+  const started = own(SID, 'startup')
+  const inMs = own(SID, 'startup', String(Date.now()))
+  await runInHerdr(box, env)
+  await until(() => sent().length === 1, 8000)
+  const [first = []] = sent()
+  expect(typedAfterRestart([started])).toBe(`claude --resume ${SID}`)
+  expect(typedAfterRestart([started, first])).toBe(`board resume ${SID} --profile work`)
+  expect(typedAfterRestart([inMs, first])).toBe(`board resume ${SID} --profile work`)
+
+  // /clear: herdr's hook, then the board's report for the new session. The first one's, late, changes nothing.
+  registerClaude(work, NEXT)
+  box.state(claudeIn(NEXT))
+  const cleared = own(NEXT, 'clear')
+  await runInHerdr(box, env, { session_id: NEXT, source: 'clear' })
+  await until(() => sent().length === 2, 8000)
+  const second = sent()[1] ?? []
+  expect(typedAfterRestart([started, first, cleared, second])).toBe(`board resume ${NEXT} --profile work`)
+  expect(typedAfterRestart([started, cleared, first, second, first])).toBe(`board resume ${NEXT} --profile work`)
+})
+
 test("herdr-wake with its default wakeCommand reports nothing, so the board's report goes", async () => {
   const box = await sandbox()
   const work = profileFolder(box, '.claude-work')
   herdrWake(box, work, 'claude --resume {session}')
+  registerClaude(work, SID)
   box.state(claudeIn(SID))
   await runInHerdr(box, { CLAUDE_CONFIG_DIR: work, PATH: boardOnPath(box) })
   await until(() => reported(box), 8000)
@@ -627,6 +742,7 @@ test('SessionStart in ~/.claude with claude-tg and Telegram on: the reporter sta
   const box = await sandbox()
   const port = await unusedPort()
   writeConfig(box, { language: 'en', launch: LAUNCHER, wake: { enabled: true, port, telegram: 'auto' } })
+  registerClaude(join(box.env.HOME as string, '.claude'), SID)
   box.state(claudeIn(SID))
   const before = Date.now()
   const out = await runInHerdr(box, { PATH: boardOnPath(box) })
@@ -686,6 +802,7 @@ test("in ~/.claude, Telegram off, plain claude or herdr-wake's own hook: herdr's
 test('a wake section with Telegram on but no enabled: reported as wake is by default', async () => {
   const box = await sandbox()
   writeConfig(box, { language: 'en', launch: LAUNCHER, wake: { port: await unusedPort(), telegram: 'auto' } })
+  registerClaude(join(box.env.HOME as string, '.claude'), SID)
   box.state(claudeIn(SID))
   await runInHerdr(box, { PATH: boardOnPath(box) })
   if (WAKE_SHIPPED) {

@@ -12,7 +12,8 @@
 
 import { type ReactNode, type Ref, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { archiveBlock } from '../../../../src/core/archive.ts'
+import { manualArchiveBlock } from '../../../../src/core/archive.ts'
+import { TEACH_HEADER } from '../../../../src/core/teach-header.ts'
 import type { AssistantTurn } from '../../../../src/core/transcript.ts'
 import { canSendNow } from '../../../../src/core/turn-keys.ts'
 import type { Item } from '../../../../src/core/types.ts'
@@ -49,7 +50,7 @@ import {
   threadPlaceholder,
 } from '../../models/sheet.ts'
 import { reducedMotion } from '../../models/spring.ts'
-import { switchHeld } from '../../models/switch.ts'
+import { heldFor, switchHeld } from '../../models/switch.ts'
 import { termButton } from '../../models/terminal.ts'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
 import type { BoardUi } from '../../state/board-ui.ts'
@@ -64,6 +65,7 @@ import { CheckGlyph, ScreenGlyph } from '../icons.tsx'
 import { plainWebLinks } from '../PlainWebLinks.tsx'
 import { Panel } from '../panel/Panel.tsx'
 import { AskedCompact } from './AskedCompact.tsx'
+import { AskedReply } from './AskedReply.tsx'
 import { BrowserFold } from './BrowserFold.tsx'
 import { Composer, type SessionButtons } from './Composer.tsx'
 import type { ScheduleActions } from './ScheduleRow.tsx'
@@ -286,6 +288,7 @@ export function Sheet(slots: SheetSlots) {
       id="sheet"
       kind="session"
       cardWindow="session"
+      chatIdentity={JSON.stringify([open, shown.item?.session, shown.item?.device])}
       open={open !== null}
       onClose={() => dispatch({ type: 'open', key: null })}
       about={() => cardOf(open)}
@@ -423,9 +426,12 @@ export function SheetView(props: SheetViewProps) {
       canMutate,
       canEdit,
       missing,
-      turn: !!openItem && inTurn(openItem),
+      turn:
+        !!openItem &&
+        inTurn(openItem) &&
+        !(openItem.status === 'blocked' && openItem.agent === 'claude' && openItem.session),
       restarting: !!open && restartPending(schedules, open),
-      archiveBlocked: !!archiveBlock(openItem, schedules),
+      archiveBlocked: !!manualArchiveBlock(openItem, schedules),
       // A session of an offline device (#502); nothing for this computer's.
       ...(openItem?.device && { unreachable: nodeLook(openItem, data?.devices, now, t)?.why ?? '' }),
       held,
@@ -448,6 +454,25 @@ export function SheetView(props: SheetViewProps) {
     browser?.onOpen(true)
     setReveal(n => n + 1)
   }
+  // The question a turn ended with is answered in its own block (#1633).
+  const reply =
+    // The teach dialog's card (services/teach-dialog.ts) asks nothing a message answers.
+    asking && item?.attention === 'question' && item.question !== TEACH_HEADER ? (
+      <AskedReply
+        key={item.key}
+        item={item}
+        conversation={detail.data?.conversation}
+        outbox={composer.outbox}
+        busy={composer.sending}
+        why={
+          missing
+            ? t('detail.missing')
+            : availability.blocked
+              ? availability.banner
+              : heldFor('message', availability.held)
+        }
+      />
+    ) : null
   // The conversation and the message box: here, or beside the browser full size while its "Chat" has them.
   const chatHost = browser?.chatHost ?? null
   const talk = (
@@ -529,7 +554,7 @@ export function SheetView(props: SheetViewProps) {
           ? form
           : asking &&
             item &&
-            (compact && !inBrowser ? (
+            (compact && !inBrowser && !reply ? (
               <AskedCompact item={item} disabled={availability.dismiss} onDismiss={props.onDismiss} />
             ) : (
               <Asked
@@ -537,6 +562,7 @@ export function SheetView(props: SheetViewProps) {
                 disabled={availability.dismiss}
                 onDismiss={props.onDismiss}
                 onBrowser={inBrowser ? openBrowser : undefined}
+                reply={reply}
               />
             ))}
         {/* Decisions (#487): the question's options, the default and Hold, under what it asks. */}
@@ -666,11 +692,13 @@ function Asked({
   disabled,
   onDismiss,
   onBrowser,
+  reply,
 }: {
   item: Item
   disabled: boolean
   onDismiss?: (() => void) | undefined
   onBrowser?: (() => void) | undefined
+  reply?: ReactNode
 }) {
   const t = useT()
   const asked = askedView(item, t)
@@ -689,7 +717,9 @@ function Asked({
   return (
     <div className="asked">
       <b>{asked.why}</b>
-      {plainWebLinks(asked.text) ?? asked.text}
+      {/* With an answer's form under it (#1633) the question is one item, whole, at every density. */}
+      {reply ? <div>{plainWebLinks(asked.text) ?? asked.text}</div> : (plainWebLinks(asked.text) ?? asked.text)}
+      {reply}
       {onBrowser ? (
         <div className="asked-actions">
           <button type="button" className="button desk-ask" data-desk="open" onClick={onBrowser}>

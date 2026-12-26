@@ -1,8 +1,9 @@
 // What a session is told about the board (see entrypoints/hook.ts and codex-hook.ts).
-import { categoryFor } from './categories.ts'
+import { laneFor, subLanesIn } from './categories.ts'
 import type { DecisionsConfig } from './decisions.ts'
 import { languageName } from './lang.ts'
 import { type Presence, presenceBrief } from './presence.ts'
+import { laneLabel, subId, subLanesOn } from './sub-lanes.ts'
 import { type TodosConfig, todosBrief } from './todos.ts'
 import type { Card, Config } from './types.ts'
 import { watchesBrief } from './watches.ts'
@@ -21,6 +22,8 @@ export interface BriefOptions {
   mcp?: boolean
   /** Session ID to match against the local Workdesk executor allowlist. */
   workdeskSession?: string
+  /** An owner service holds the answer grant (#1402): agents hear of `--service-ok`. */
+  services?: boolean | 'confirm'
   /** Whether Team is enabled on this board (or its master, on a node). */
   team?: boolean
   /** Session id for the CLI fallback line (`board --session <id> <command>`), when the shell may lack pane env. */
@@ -70,7 +73,7 @@ export function herdrLine(env: Env = process.env, agent: 'Claude' | 'Codex' | 'A
 }
 
 export function brief(
-  cfg: Pick<Config, 'categories' | 'workdesk'>,
+  cfg: Pick<Config, 'categories' | 'workdesk' | 'subLanes'>,
   card: Card | null | undefined,
   cwd: string,
   env: Env = process.env,
@@ -110,9 +113,23 @@ export function brief(
         : "  More reliable than CronCreate or ScheduleWakeup: those live in this Claude process and die when the idle session is put to sleep; the board's entries survive sleep and restarts. Use it for anything due later than a few minutes.")
   const full = agent === 'Claude' || agent === 'Antigravity'
   const cat = card?.category
-  const guess = categoryFor(cfg, cwd)
-  const now = cat ? `${cat}` : guess ? `${guess} (guessed from the folder, set it if wrong)` : 'not set, set it now'
-  const known = cfg.categories.map(c => `${c.id} (${c.title})`).join(', ')
+  // Sub-lanes (#1251), only while on: the card's with its lane, the folder's with the folder's, and
+  // each lane's own after its title.
+  const subs = subLanesOn(cfg)
+  const folder = laneFor(cfg, cwd)
+  const guess = folder.lane
+  const sub = !subs ? undefined : cat ? subId(card?.subLane) : folder.sub
+  const now = cat
+    ? laneLabel(cat, sub)
+    : guess
+      ? `${laneLabel(guess, sub)} (guessed from the folder, set it if wrong)`
+      : 'not set, set it now'
+  const known = cfg.categories
+    .map(c => {
+      const named = subs ? subLanesIn(c).map(s => laneLabel(c.id, s.id)) : []
+      return `${c.id} (${c.title}${named.length ? `; ${named.join(', ')}` : ''})`
+    })
+    .join(', ')
   const state = [
     card?.doing && `doing "${card.doing}"`,
     card?.wait && `waiting "${card.wait}"`,
@@ -136,6 +153,7 @@ export function brief(
       workdesk && workdeskQuestion,
       longWait,
       !workdesk && full && decisions && decisionsBrief(decisions, true),
+      !workdesk && opts.services && (opts.services === 'confirm' ? confirmBrief : serviceBrief),
       full && watches && watchesBrief(true),
       `- schedule: op \`remind\` (when: in 30m, in 2h, at 15:30, tomorrow 9:00, fri 17:00, 2026-10-20 14:00; text: instruction to yourself; idle: true to wait until free), \`every\` (5-field cron, >=5m), \`list\`, \`unschedule\` (id). Fires as "[board reminder] <text>"${agent === 'Claude' ? ', waking if asleep' : ''}.`,
       reminder,
@@ -168,6 +186,7 @@ export function brief(
       '- board ask "<the question, short>": before ending a turn that needs the user\'s answer or decision (approve a draft, pick an option, give data). Puts the card under "needs the user"; cleared by itself when the user replies.',
     workdesk && workdeskQuestion,
     !workdesk && full && decisions && decisionsBrief(decisions),
+    !workdesk && opts.services && (opts.services === 'confirm' ? confirmBrief : serviceBrief),
     '- board wait "<who/what>": before ending a turn blocked on something outside this chat (client reply, CI, another session, a date). The card stays in "waiting" until you run doing or done.',
     longWait,
     full && watches && watchesBrief(),
@@ -186,6 +205,13 @@ export function brief(
     .filter(Boolean)
     .join('\n')
 }
+
+const serviceBrief =
+  '  An owner service can answer only a question you ask with --service-ok (MCP: service_ok); never mark money, logins and access, deletion, releases or messages to other people.'
+
+/** The same where a service may bring confirmations too (#1647). */
+const confirmBrief =
+  '  An owner service can answer only a marked question. --service-ok (MCP: service_ok): a simple one, never money, logins and access, deletion, releases or messages to other people. --service-confirm (service_confirm) with --option: one release, login or access, deletion or spend, named exactly in the question (what, where, how much); the answer holds once. Never mark a question asking for a password, key or secret.'
 
 /** How to ask with options, a recommendation and a default (#487), while decisions are on. */
 export function decisionsBrief(cfg: DecisionsConfig, mcp = false): string {

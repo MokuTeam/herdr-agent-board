@@ -1,8 +1,9 @@
 // The page: top-level files of web/ and its styles/ by name, app.js with its source map (and
 // theme.js, the viewer's light or dark before the page paints) from the in-memory bundle of the
-// React page (web-bundle.ts), with the quick look's viewers and what they load (`dirs`: a
-// package's folders, server/viewers.ts). Last in the table: any GET no other route took. `html`
-// changes the page as it goes out: the board for a phone's browser (core/pwa.ts).
+// React page (web-bundle.ts), its parts by their whole address (page-parts.ts), with the quick look's
+// viewers and what they load (`dirs`: a package's folders, server/viewers.ts). Last in the table: any
+// GET no other route took. `html` changes the page as it goes out: its script by its build, and the
+// board for a phone's browser (core/pwa.ts).
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { extname, join } from 'node:path'
@@ -13,8 +14,10 @@ const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.webp': 'image/webp',
   '.webmanifest': 'application/manifest+json',
   '.map': 'application/json; charset=utf-8',
   // What the PDF viewer's worker loads as a PDF needs it: decoders, character maps, fonts, colors.
@@ -32,7 +35,7 @@ const PAGE_CSP =
 // Text goes out compressed when the browser takes it: app.js is a megabyte, and a phone's link is
 // slow. Each file's compressed copy is kept until the file changes, so a build is compressed once,
 // by the first request that asks for it, not by every request.
-const TEXT = new Set(['.html', '.js', '.css', '.svg', '.webmanifest', '.map', '.wasm'])
+const TEXT = new Set(['.html', '.js', '.css', '.json', '.svg', '.webmanifest', '.map', '.wasm'])
 type Encoding = 'br' | 'gzip'
 type Body = string | Buffer<ArrayBuffer>
 // Brotli's quality 5: a tenth smaller than gzip in as little time; its best takes seconds.
@@ -63,6 +66,9 @@ export function matchesTag(ifNoneMatch: string | null, etag: string): boolean {
 }
 
 const same = (a: Body, b: Body): boolean => a === b || (typeof a !== 'string' && typeof b !== 'string' && a.equals(b))
+
+/** The request's `?v=…`, by which a part of the page is asked for (page-parts.ts); a Host Bun cannot read leaves a bare path. */
+const query = (req: Request): string => /\?[^#]*/.exec(req.url)?.[0] ?? ''
 
 /** A file in one of `dirs` (served folder, two deep, to the folder it is in), or null. */
 function inDirs(name: string, dirs: Record<string, string>): string | null {
@@ -119,6 +125,8 @@ export function staticRoute(
       // Two deep only for a package's folder in `dirs`.
       const packaged = inDirs(name, dirs)
       if ((!packaged && !/^(styles\/)?[\w.-]+$/.test(name)) || !type) return json(404, { error: 'not found' })
+      // A part of the page or its texts, by the address that names its build: never another file under it.
+      const ofBuild = query(req) ? bundle.file?.(name + query(req)) : undefined
       const file =
         name === 'app.js'
           ? bundle.js()
@@ -126,7 +134,7 @@ export function staticRoute(
             ? bundle.map()
             : name === 'theme.js'
               ? bundle.early()
-              : (bundle.file?.(name) ?? (await readFile(packaged ?? join(web, name)).catch(() => null)))
+              : (ofBuild ?? bundle.file?.(name) ?? (await readFile(packaged ?? join(web, name)).catch(() => null)))
       if (!file) return json(404, { error: 'not found' })
       const body = html && name.endsWith('.html') ? html(file.toString()) : file
       const text = TEXT.has(extname(name))
@@ -136,8 +144,10 @@ export function staticRoute(
       // open (a phone's service worker too, through the browser's cache); while the build is the
       // same, the answer is a 304 with no body instead of the whole file again.
       const etag = `"${keptFor(name, body).hash}${encoding ? `-${encoding}` : ''}"`
+      // A file of one build stays as it is: the browser asks for it once, so that a part the page has
+      // fetched is there for its import() whatever becomes of the connection (web/src/parts.ts).
       const headers: Record<string, string> = {
-        'cache-control': 'no-cache',
+        'cache-control': ofBuild ? 'private, max-age=31536000, immutable' : 'no-cache',
         etag,
         // Caches keep the compressed and the plain answer apart.
         ...(text ? { vary: 'accept-encoding' } : {}),

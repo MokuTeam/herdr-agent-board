@@ -4,9 +4,13 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSyn
 import { delimiter, join } from 'node:path'
 import { createClaudeHome } from '../../src/adapters/claude-home.ts'
 import { bareShell, memoryTable, nothingUnder, treeBytes } from '../../src/adapters/pane-facts.ts'
-import { projectFolderName } from '../../src/core/resume.ts'
+import { projectFolderName, reportSeq, resumeCommand } from '../../src/core/resume.ts'
+import { agyWakeLine } from '../../src/core/wake/agy.ts'
+import { piWakeLine } from '../../src/core/wake/pi.ts'
+import { codexWakeLine } from '../../src/services/wake/codex.ts'
+import { lineFor } from '../../src/services/wake/pane-ops.ts'
 import { fakeClaudeOn } from '../support/fake-claude.ts'
-import { root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
+import { inTerminal, registerClaude, root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
 
 setDefaultTimeout(20_000)
 
@@ -19,6 +23,17 @@ const COMMAND = ['board', 'resume', SID, '--profile', 'work']
 
 const claudeIn = (session: string) => ({
   result: { agent: { agent: 'claude', agent_status: 'idle', agent_session: { value: session } } },
+})
+
+/** herdr's panes, each with the Claude session it names there. */
+const panesWith = (panes: Record<string, string>) => ({
+  result: {
+    snapshot: {
+      panes: Object.entries(panes).map(([pane_id, value]) => ({ pane_id, agent: 'claude', agent_session: { value } })),
+      tabs: [],
+      workspaces: [],
+    },
+  },
 })
 
 /**
@@ -37,19 +52,22 @@ async function report(box: Sandbox): Promise<void> {
 
 test('the reporter waits until herdr holds the session in the pane, then reports once', async () => {
   const box = await sandbox()
+  registerClaude(join(box.env.HOME as string, '.claude'), SID)
   box.state({
     'agent get': { seq: [{ result: { agent: null } }, claudeIn(SID)] },
+    'api snapshot': panesWith({ 'w1:p1': SID, 'w1:p2': OTHER }),
     'pane report-agent-session': { result: null },
   })
   const before = Date.now()
   await report(box)
   const calls = box.calls()
-  expect(calls.slice(0, 2)).toEqual([
+  expect(calls.slice(0, 3)).toEqual([
     ['agent', 'get', 'w1:p1'],
     ['agent', 'get', 'w1:p1'],
+    ['api', 'snapshot'],
   ])
-  expect(calls).toHaveLength(3)
-  const sent = calls[2] ?? []
+  expect(calls).toHaveLength(4)
+  const sent = calls[3] ?? []
   expect(sent.slice(0, 7)).toEqual([
     'pane',
     'report-agent-session',
@@ -59,17 +77,61 @@ test('the reporter waits until herdr holds the session in the pane, then reports
     '--agent',
     'claude',
   ])
-  // Newer than herdr's own report, which its hook made at the start (ms).
+  // Newer than herdr's own report, which its hook made at the start, in the hook's unit (#1511).
   expect(sent[7]).toBe('--seq')
-  expect(Number(sent[8])).toBeGreaterThan(before)
-  expect(Number(sent[8])).toBeLessThanOrEqual(Date.now())
+  expect(Number(sent[8])).toBeGreaterThan(reportSeq(before))
+  expect(Number(sent[8])).toBeLessThanOrEqual(reportSeq())
   expect(sent.slice(9)).toEqual(['--agent-session-id', SID, '--', ...COMMAND])
+})
+
+test('#1511 a report is as of when herdr named the session: one that starts before it goes has the greater seq', async () => {
+  const box = await sandbox()
+  registerClaude(join(box.env.HOME as string, '.claude'), SID)
+  const gate = join(box.dir, 'answer')
+  box.state({
+    'agent get': claudeIn(SID),
+    'api snapshot': { ...panesWith({ 'w1:p1': SID }), waitFor: gate },
+    'pane report-agent-session': { result: null },
+  })
+  const before = Date.now()
+  const done = report(box)
+  await until(() => box.calls().some(c => c[1] === 'snapshot'), 8000)
+  const cleared = Date.now()
+  writeFileSync(gate, '')
+  await done
+  const seq = Number(box.calls().at(-1)?.[8])
+  expect(seq).toBeGreaterThan(reportSeq(before))
+  expect(seq).toBeLessThanOrEqual(reportSeq(cleared))
+})
+
+test('#1496 a session herdr names in a pane while it does not run gives the pane no resume command', async () => {
+  const box = await sandbox()
+  // `claude --resume <id>` from an agent's shell: OTHER is what runs in the pane.
+  const claude = join(box.env.HOME as string, '.claude')
+  registerClaude(claude, OTHER)
+  box.state({ 'agent get': claudeIn(SID), 'pane report-agent-session': { result: null } })
+  await report(box)
+  // With -p it runs while it answers, but not in the pane.
+  registerClaude(claude, SID, { pid: process.ppid, entrypoint: 'sdk-cli' })
+  await report(box)
+  expect(new Set(box.calls().map(c => c.slice(0, 2).join(' ')))).toEqual(new Set(['agent get']))
+  // It runs, in a pane of its own.
+  registerClaude(claude, SID, { pid: process.ppid })
+  box.state({
+    'agent get': claudeIn(SID),
+    'api snapshot': panesWith({ 'w1:p1': SID, 'w1:p2': SID }),
+    'pane report-agent-session': { result: null },
+  })
+  await report(box)
+  expect(box.calls().filter(c => c[1] === 'report-agent-session')).toEqual([])
 })
 
 test('the reporter tries again when herdr refuses, and says nothing once another session has the pane', async () => {
   const box = await sandbox()
+  registerClaude(join(box.env.HOME as string, '.claude'), SID)
   box.state({
     'agent get': { seq: [claudeIn(SID), claudeIn(OTHER)] },
+    'api snapshot': panesWith({ 'w1:p1': SID }),
     'pane report-agent-session': {
       error: 'resume_argv requires the reporter to hold the pane',
       code: 'resume_not_accepted',
@@ -77,7 +139,12 @@ test('the reporter tries again when herdr refuses, and says nothing once another
   })
   await report(box)
   // A /clear since: the pane's session is another one, which this command would not resume.
-  expect(box.calls().map(c => c.slice(0, 2).join(' '))).toEqual(['agent get', 'pane report-agent-session', 'agent get'])
+  expect(box.calls().map(c => c.slice(0, 2).join(' '))).toEqual([
+    'agent get',
+    'api snapshot',
+    'pane report-agent-session',
+    'agent get',
+  ])
 })
 
 /** The board's config and a fake `claude` on PATH; `board resume` as herdr types it into a restored pane. */
@@ -107,13 +174,14 @@ async function boardResume(
   { bin, log }: { bin: string; log: string },
   env: Record<string, string> = {},
   cwd: string = box.dir,
+  terminal = inTerminal,
 ): Promise<{
   code: number
   out: string
   pid: number
   claude: { args: string[]; configDir: string | null; cwd: string; pid?: number; ppid?: number } | null
 }> {
-  const proc = Bun.spawn([process.execPath, join(root, 'src/entrypoints/cli.ts'), 'resume', ...args], {
+  const proc = Bun.spawn([process.execPath, ...terminal, join(root, 'src/entrypoints/cli.ts'), 'resume', ...args], {
     cwd,
     env: { ...box.env, PATH: `${bin}${delimiter}${box.env.PATH}`, FAKE_CLAUDE_LOG: log, FAKE_CLAUDE_EXIT: '7', ...env },
     stdout: 'pipe',
@@ -192,6 +260,7 @@ test.skipIf(process.platform === 'win32')(
         '-c',
         '"$0" "$@"; read _',
         process.execPath,
+        ...inTerminal,
         join(root, 'src/entrypoints/cli.ts'),
         'resume',
         SID,
@@ -259,6 +328,77 @@ test('board resume refuses what is not a session id, and says so', async () => {
   expect(r.claude).toBeNull()
 })
 
+// An agent that runs `board resume` from its own shell (#1496): Claude would end at once there, its
+// start hooks run by then with the agent's HERDR_PANE_ID.
+const INSTEAD = `Use spawn-agent --resume ${SID} --name "<name>" --cwd "<folder>"`
+
+test('#1496 board resume without a terminal starts nothing, asks herdr nothing and names spawn-agent --resume', async () => {
+  const box = await sandbox()
+  const s = setUp(box)
+  const r = await boardResume(box, [SID], s, { HERDR_PANE_ID: 'w1:p1' }, box.dir, [])
+  expect(r.code).toBe(1)
+  expect(r.out).toBe(`board: board resume needs a terminal to run the session in, nothing was started. ${INSTEAD}`)
+  expect(r.claude).toBeNull()
+  expect(box.calls()).toEqual([])
+  // The other agents' too; spawn-agent resumes no pi and no Codex session.
+  const agy = await boardResume(box, ['--agy', SID], s, {}, box.dir, [])
+  expect([agy.code, agy.out.split('Use ')[1]]).toEqual([
+    1,
+    `spawn-agent --agent agy --resume ${SID} --name "<name>" --cwd "<folder>"`,
+  ])
+  for (const kind of ['--pi', '--codex']) {
+    const other = await boardResume(box, [kind, SID], s, {}, box.dir, [])
+    expect([other.code, other.out]).toEqual([
+      1,
+      expect.stringMatching(/^board: board resume needs a terminal .* board send/),
+    ])
+  }
+})
+
+test('#1496 board resume in a pane where another session still runs starts nothing and says whose it is', async () => {
+  const box = await sandbox()
+  const s = setUp(box)
+  const pane = { HERDR_PANE_ID: 'w1:p1' }
+  // In whichever profile it runs.
+  registerClaude(s.work, OTHER)
+  box.state({ 'agent get': claudeIn(OTHER) })
+  const r = await boardResume(box, [SID], s, pane)
+  expect(r.code).toBe(1)
+  expect(r.out).toBe(`board: ${OTHER.slice(0, 8)} still runs in this pane (w1:p1), nothing was started. ${INSTEAD}`)
+  expect(r.claude).toBeNull()
+  expect(box.calls()).toEqual([['agent', 'get', 'w1:p1']])
+  // Codex keeps no registry: it runs while something else than this command is in front.
+  const codex = { agent: 'codex', agent_status: 'working', agent_session: { value: OTHER } }
+  const front = (foreground_processes: unknown[]) => ({
+    'agent get': { result: { agent: codex } },
+    'pane process-info': { result: { process_info: { shell_pid: 7, foreground_processes } } },
+  })
+  box.state(front([{ pid: 8, argv: ['codex'] }]))
+  expect((await boardResume(box, [SID], s, pane)).out).toStartWith('board: a session of codex still runs in this pane')
+  // This command in front of the shell (its parent here): the agent herdr names has ended.
+  box.state(front([{ pid: 7 }, { pid: process.pid, argv: ['board'] }]))
+  expect((await boardResume(box, [SID], s, pane)).code).toBe(7)
+})
+
+test('#1496 a pane that is free resumes as before: its session ended, the same one, none, or herdr silent', async () => {
+  const box = await sandbox()
+  const s = setUp(box)
+  const gone = Bun.spawnSync([process.execPath, '-e', ''])
+  registerClaude(s.work, OTHER, { pid: gone.pid })
+  registerClaude(join(box.env.USERPROFILE as string, '.claude'), SID)
+  for (const [what, state] of [
+    ['a wake into a pane whose Claude has just ended', { 'agent get': claudeIn(OTHER) }],
+    ['a pane herdr restored with this session', { 'agent get': claudeIn(SID) }],
+    ['a shell', { 'agent get': { result: { agent: null } } }],
+    ['herdr does not know the pane', { 'agent get': { error: 'pane not found', code: 'pane_not_found' } }],
+  ] as const) {
+    rmSync(s.log, { force: true })
+    box.state(state)
+    const r = await boardResume(box, [SID], s, { HERDR_PANE_ID: 'w1:p1' })
+    expect([what, r.code, r.out, r.claude?.args]).toEqual([what, 7, '', ['--resume', SID]])
+  }
+})
+
 // Which folder Claude resumes in (spec call 29): herdr restores a pane in its folder, where the
 // session's transcript is; a wake may type `board resume` into a pane in another folder.
 
@@ -280,6 +420,103 @@ function resumeIn(
   rmSync(s.log, { force: true })
   return boardResume(box, args, s, env, cwd)
 }
+
+test('#1353 wake, restart and restore leave [1m] out of the shell and pass it to Claude as one word', async () => {
+  const box = await sandbox()
+  const home = box.env.USERPROFILE as string
+  const project = join(box.dir, 'Проект 50%')
+  mkdirSync(project)
+  const s = setUp(box, { node: { id: 'target', workRoot: project, folders: 'strict' } })
+  const settings = join(s.work, 'settings.json')
+  const original = '{"model":"opus[1m]","keep":true}\n'
+  writeFileSync(settings, original)
+  writeFileSync(join(home, '.claude', 'settings.json'), '{"model":"opus"}')
+  putCard(box, SID, { profileDir: s.work, modelWant: 'sonnet' })
+  putTranscript(s.work, projectFolderName(project), SID, project)
+  const context = join(box.cards, '..', 'context')
+  mkdirSync(context, { recursive: true })
+  const status = join(context, `${SID}.json`)
+  writeFileSync(status, '{"model":"Opus 5.5"}')
+
+  // A scheduled restart wakes through the same lineFor as a direct wake.
+  const wake = lineFor(SID, 'work')
+  const restore = resumeCommand({
+    event: 'SessionStart',
+    session: SID,
+    env: { HERDR_ENV: '1' },
+    home,
+    dir: s.work,
+    profiles: [{ id: 'work', dir: s.work, title: 'Work', color: '#888888', hidden: false }],
+  })
+  expect(wake).toEqual({ line: COMMAND.join(' ') })
+  expect(restore).toEqual(COMMAND)
+  if (!('line' in wake) || !restore) throw new Error('missing resume command')
+  const commands = [
+    [wake.line.split(' '), home],
+    [restore, project],
+  ] as const
+  for (const [command, cwd] of commands) {
+    const r = await resumeIn(box, s, command.slice(2), cwd)
+    expect(r.code, r.out).toBe(7)
+    expect(r.claude?.args).toEqual(['--model', 'opus[1m]', '--resume', SID])
+    expect(r.claude?.configDir).toBe(s.work)
+    expect(realpathSync(r.claude?.cwd ?? '')).toBe(realpathSync(project))
+  }
+  writeFileSync(status, '{"model":"Sonnet 5","size":1000000}')
+  const changed = await resumeIn(box, s, [SID, '--profile', 'default'], home)
+  expect(changed.claude?.args).toEqual(['--model', 'sonnet', '--resume', SID])
+  expect(changed.claude?.configDir).toBe(s.work)
+  expect(readFileSync(settings, 'utf8')).toBe(original)
+  expect(box.calls()).toEqual([])
+})
+
+test('#1353 a transcript supplies the family without a status line, even with missing or broken settings', async () => {
+  const box = await sandbox()
+  const s = setUp(box)
+  const settings = join(s.work, 'settings.json')
+  rmSync(settings)
+  const folder = join(s.work, 'projects', projectFolderName(box.dir))
+  mkdirSync(folder, { recursive: true })
+  const message = { model: 'claude-sonnet-5-5[1m]', content: [] }
+  writeFileSync(join(folder, `${SID}.jsonl`), JSON.stringify({ type: 'assistant', message }))
+  const run = async (...extra: string[]) => (await resumeIn(box, s, [SID, ...extra], box.dir)).claude?.args
+  putCard(box, SID, { profileDir: s.work })
+  expect(await run()).toEqual(['--model', 'sonnet[1m]', '--resume', SID])
+  expect(existsSync(settings)).toBe(false)
+  writeFileSync(settings, '{')
+  expect(await run()).toEqual(['--model', 'sonnet[1m]', '--resume', SID])
+  expect(readFileSync(settings, 'utf8')).toBe('{')
+  putCard(box, SID, { profileDir: s.work, modelWant: 'claude-sonnet-5-5' })
+  expect(await run()).toEqual(['--model', 'claude-sonnet-5-5', '--resume', SID])
+  expect(await run('--model', 'haiku')).toEqual(['--model', 'haiku', '--resume', SID])
+})
+
+test("#1178 the first start of a session a move writes: the model asked for comes from the move's record, [1m] too; its card, once there, decides", async () => {
+  const box = await sandbox()
+  const s = setUp(box)
+  putTranscript(s.work, projectFolderName(box.dir), SID, box.dir)
+  const dir = join(box.cards, '..', 'switches')
+  mkdirSync(dir, { recursive: true })
+  const move = (key: string, target: Record<string, unknown>) =>
+    writeFileSync(
+      join(dir, `${key}.json`),
+      JSON.stringify({ v: 1, pid: 0, phase: 'starting', key, pane: '', log: '', source: { session: key }, target }),
+    )
+  const run = async () => (await resumeIn(box, s, [SID, '--profile', 'work'], box.dir)).claude?.args
+  move('a', { session: OTHER, want: 'claude-haiku-4-5' })
+  expect(await run()).toEqual(['--resume', SID])
+  move('b', { session: SID, want: 'claude-opus-4-6[1m]' })
+  expect(await run()).toEqual(['--model', 'claude-opus-4-6[1m]', '--resume', SID])
+  putCard(box, SID, { profileDir: s.work })
+  expect(await run()).toEqual(['--resume', SID])
+})
+
+test('#1353 other agents keep their own resume commands', () => {
+  expect(lineFor('pane-w1:p1', 'work')).toHaveProperty('error')
+  expect(agyWakeLine(SID)).toBe(`board resume --agy ${SID}`)
+  expect(codexWakeLine(SID)).toBe(`board resume --codex ${SID}`)
+  expect(piWakeLine(`C:\\Проект 50%\\t_${SID}.jsonl`)).toBe(`board resume --pi ${SID}`)
+})
 
 test('board resume stays in the pane’s folder when the transcript is there (a restored pane)', async () => {
   const box = await sandbox()
@@ -306,6 +543,29 @@ test('in a folder that is not the project, it goes to the folder the transcript 
     expect(r.code).toBe(7)
     expect(r.claude).toEqual({ args: ['--resume', session], configDir: s.work, cwd: realpathSync(project) })
     expect(r.out).toBe('')
+  }
+  expect(box.calls()).toEqual([])
+})
+
+test('a session moved here from another computer goes to its folder here, the other one there or not (#689)', async () => {
+  const box = await sandbox()
+  const s = setUp(box)
+  const home = box.env.USERPROFILE as string
+  const here = join(box.dir, 'Проект x 50%')
+  const same = join(box.dir, 'atlas')
+  for (const dir of [here, same]) mkdirSync(dir, { recursive: true })
+  for (const source of ['C:\\Work\\atlas', '/srv/no-such/atlas', same]) {
+    const session = randomUUID()
+    const dir = join(s.work, 'projects', projectFolderName(here))
+    mkdirSync(dir, { recursive: true })
+    const lines = [{ cwd: source }, { type: 'user' }, { type: 'user', cwd: here }]
+    writeFileSync(join(dir, `${session}.jsonl`), `${lines.map(l => JSON.stringify(l)).join('\n')}\n`)
+    const r = await resumeIn(box, s, [session, '--profile', 'work'], home)
+    expect(r.code).toBe(7)
+    expect([source, r.claude]).toEqual([
+      source,
+      { args: ['--resume', session], configDir: s.work, cwd: realpathSync(here) },
+    ])
   }
   expect(box.calls()).toEqual([])
 })

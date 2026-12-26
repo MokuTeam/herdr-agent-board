@@ -233,7 +233,7 @@ grace; one that had a card and is gone from the board sends the thread to the ow
 
 **Holding.** A session's done is held while `threads.verify` is set, the thread asks for it, is open
 and is not waiting on the owner (there the owner is the gate: the proposal of 3.5). The owner's done is
-never held, and the owner may confirm a held done or keep it open: it goes back to `doing`, its writer
+never held, nor is the creator's while a verdict waits on it (below), and the owner may confirm a held done or keep it open: it goes back to `doing`, its writer
 hears "atlas-13 kept open by the owner: your done is back with you" (level `answers`), and its
 verifier ends as after a verdict (its word no longer counts; archived once free). A second
 done while one is held is refused: the verifier checks the words it was given (`post --status doing`
@@ -287,9 +287,39 @@ session but the verifier reads a running verifier's id from `board thread` (it i
 the command prints); the owner's command and the page show it. This keeps a confused agent from closing
 its own work; it is no wall against a hostile process on the same computer, which can read the board's
 files. A pass needs its report and
-closes the thread done with the held done's words as its summary. A fail sends it back to `doing`; the
-second in a row goes to the owner. `unsure` goes to the owner and is no fail. Anything else the
-verifier writes is refused. The verdict moves the `verify` entry to now and into its archive phase.
+closes the thread done with the held done's words as its summary. A fail sends it back to `doing`.
+The second in a row and an `unsure`, which is no fail, are for whoever handed the work out (#1189),
+below. Anything else the verifier writes is refused. The verdict moves the `verify` entry to now and
+into its archive phase.
+
+**Who settles it (#1189).** A second fail and an `unsure` go to the session that made the thread: status
+`waiting`, waiting on "<its name>: <the verifier's line>", and a direct notice (6, `--notify`) that
+wakes it and says how to settle it. `verify.asked` in the head says the verdict waits on it, and keeps
+who said the done it was about. Its `done` accepts the work and is not held; its `doing` sends the work
+back: "atlas-13 sent back by lead: <its words>", to whoever said the done (as an answer, whether it
+holds the thread or not) and to the assignee; its words go in whole, as an owner's note does, and a line
+that must cut them ends in "… In full: board thread show atlas-13 --full". A new assignee from it or
+from the owner (the panel too) settles the verdict as well: `doing`, and only the new one is told,
+"atlas-13 (handed to you) doing: verification failed twice: <the verifier's line>. Reasons: ..." (the
+worker before it hears nothing; a line of its fail it has not read yet says who has the thread). So does
+`--verify off`: `doing`, back with its worker. Until it or the owner has settled it, a status or an
+assignee from any other session is refused, a `done` first of all: a worker faster than its creator would start one
+verifier after the other over the open question. The worker's line for that second fail says so:
+"atlas-13 verification failed, waits on lead: ...". When the creator cannot decide it asks the owner
+(`board thread ask`), and the answer puts the thread back to `waiting` on it; handed over or unverified
+meanwhile, the question stays open and the answer puts the thread back to `doing`. The owner is asked in its place (status `owner`, as before #1189) when the owner made
+the thread, when it is shared, when its creator said the held done itself, when the schedule takes no
+notice for it, and when it is not on the board under the key the thread names: archived, gone, or
+cleared (a conversation after `/clear` knows nothing of the work). The sweep looks after a verdict
+left to a creator: one off the board, or on a device that is offline, for three minutes sends the
+thread to the owner with the same line, once; the owner's own `waiting` after that stays. So does a
+notice the scheduler gives up on (`verdictOf` in its entry names the thread), and verified done being
+switched off, after which nothing sweeps. A notice still pending when the thread is settled, or the
+owner's, is taken back. A creator moved to another key, or a day gone on in a new conversation, is
+followed by the head (6.2); the new conversation gets the notice again when the earlier one had read it
+and settled nothing. A
+`timeout` and an `error` stay the owner's: no verifier judged the work. A thread that waited on the
+owner already when the board was updated stays there.
 
 **The time limit and the archive** are that one schedule entry, which the scheduler hands to the
 verifier side before anything is typed: due while the thread still waits on that verifier (30 minutes
@@ -304,8 +334,8 @@ it; an entry in that phase is left to its retries.
 verdict; its writer gets an `answers` watch. A fail is the writer's, as an answer is: "atlas-13
 verification failed: <line>. Reasons: board thread show atlas-13"; a `status` or `asks` watcher hears
 nothing of it, an `all` watcher `atlas-13 +1`. A pass is a status change: "atlas-13 done (verified):
-<summary>", said only when the entries heard hold that pass. A fail that reaches the owner, `unsure`, a
-timeout and an error are status changes to the owner, with what it waits on.
+<summary>", said only when the entries heard hold that pass. A fail or an `unsure` left to the
+creator, one that reaches the owner, a timeout and an error are status changes, with what it waits on.
 
 **A shared thread.** The held done goes to the peers as a proposal to the owner does (its note, not its
 status or summary), so a teammate's board shows the thread still `doing`. The verifier's start, a
@@ -336,8 +366,8 @@ One new migration (version 5, appended to `MIGRATIONS`) adds:
 | `threads` | the fields of 3.2, JSON for parties, scope and origin; `key` unique | One row per thread: the head. |
 | `thread_entries` | the fields of 3.3 (`set` in a column named `fields`); `seq`, the journal row it was written with; `closed` on the board's entry for a parent whose last sub-thread closed; index on `(thread, n)` and on `seq`; `out` for a shared entry's state: `queued`, `sent`, `held`, `refused` | The feed. |
 | `thread_seq` | `lane`, `n` | The per-lane counter for keys. |
-| `thread_watch` | `session`, `target`, `what`, `idle`, `wake`, `since` (the threads revision when it began), and the session's `name` for its schedule entry | Subscriptions (6.2). |
-| `thread_cursor` | `session`, `seq`, `at`, `asked` | What a session has been told and has read (6.3). |
+| `thread_watch` | `session`, `target`, `what`, `idle`, `wake`, `since` (the threads revision when it began), and the session's `name` for its schedule entry, `terminal` (#1446: of one that goes by its pane) | Subscriptions (6.2). |
+| `thread_cursor` | `session`, `seq`, `at`, `asked`, `given` (a later step, #1314), `was` (#1418: the keys the session had before it moved, each with the last change written while it was its own) | What a session has been told and has read (6.3). |
 
 Every entry also writes a row in the existing `journal` table, as time and calendar do (store
 `threads`, op `new` or `post`, the head before and after). Watches and cursors are bookkeeping of who
@@ -480,7 +510,8 @@ command does not take is refused, so a mistyped one never becomes text; text tha
 goes after a lone `--`. `done` takes `post`'s `--file`, `--link`, `--reply` and `--private`, and its
 words are the summary unless `--summary` gives one. `changes` with more than 20 threads to list
 shows the newest 20 and marks nothing read; `--all` lists them all and marks them. `--to` and
-`--assignee` take a session on the board by its name, pane or key. `--session <id|name|pane>` writes
+`--assignee` take a session on the board by its name, pane or key, or a pane where one is about to
+start (`pane-<id>`, 6.2); a pane herdr does not have is refused. `--session <id|name|pane>` writes
 as that session (MokuPilot's day session, 5.4); outside a session the command writes as the owner.
 
 On a thread shared with a peer, `show` frames the peer's entries as quoted data under a header,
@@ -567,8 +598,49 @@ A row in `thread_watch` says which session wants to hear about which threads:
   its way: waiting only delays the line, and waking is what that watch asked for.
 
 Two watches are set without asking: the session that creates a thread watches its status, and a
-thread's assignee watches for answers to its questions. A master that hands out ten threads
-therefore hears when each one closes and needs to do nothing for it.
+thread's assignee has a watch of its own (`answers`). A master that hands out ten threads
+therefore hears when each one closes and needs to do nothing for it. The assignee hears (#1314):
+
+- that the thread was handed to it, once: created with `--to`, or `set --assignee`. Its watch begins
+  at that entry, not after it. A path that briefs the session itself (`spawn-agent --thread`, a
+  Workdesk handoff) leaves the line out;
+- answers to its questions, and what the thread's creator and the owner write: words, files, links, a
+  status, a summary, an acceptance line. Not a new title, lane or parent, nor the board's own entries.
+
+What another session writes there it does not hear, nor does a session that made the thread it holds
+hear more than its creator does. A watch set with `board thread watch` on the thread takes the place
+of the assignee's own and hears what it asked for, and still that the thread was handed over.
+
+A MokuPilot day changes its session about once a day, and its open threads go with it as its watches
+do (#403, #1358), the owner watch too unless the new conversation has its own (#1375): the heads that name the earlier conversation as creator, assignee or writer of a
+held done name the new one. The heads move, rather than every reader taking the two for one party,
+because all that reads them (the owner watch, a verifier's start, a continuation, housekeeping,
+`list --mine`, a line's address) needs the session that is there now, and a session moved to another
+device or agent is followed the same way, in its closed threads too: it is the same session under
+another key, not the next one. The entries stay as they were written, so the feed shows
+which conversation wrote what. Where a head is folded from the entries again (a shared thread), the
+row's session is kept over the one an entry names; a held done sent back names its writer's present
+session in the entry (`set.back`) when that is not the one that wrote it. On a node, the day's card
+carries the conversations it had before (`dayFrom`, the newest 200), as the day folder is there and
+the threads are on the master. The conversations before are those of every earlier day MokuPilot ran
+as its agent, not of the latest one only, and one never marked as ended counts too (#1373): what a
+board that was off, or a day in the owner's own terminal (which takes nothing over), left behind
+moves with the next agent day.
+
+A session goes by its pane (`pane-<id>`) until herdr gives it an id, and `spawn-agent` prints the pane, so
+a thread may be handed to one (#1446). The head, a watch and a pending line then name the `terminal` the
+pane held too: herdr gives a pane's id out again, a terminal's never. Once a session with an id runs in
+that terminal, the web board moves all three to it, as it does for a session that changed its key
+(`rekeySession`); whoever is in another terminal of that pane gets nothing. A line still untaken with no
+agent in the terminal for 10 minutes, or with one that got no id in 30, is said once to whoever handed
+the thread over (the head's `assignee.missed`), to the owner when that one is not on the board. The thread
+stays with the pane, so a session that comes later still gets it: a line the scheduler gave up on meanwhile
+(`scheduleWaitMin`) sets the pane's cursor back to where that line began, so it is made again, and a line
+that moves starts its wait anew. The card of an agent in a pane that a sleeper had goes by the sleeper's
+id until herdr names it (`unnamed`, #1360); it may be another session, so a thread handed to that pane
+names the pane and its terminal, and nothing moves before the card has an id of its own. A pane whose
+terminal nobody says (a hand-over from before, a device whose board does not send it) stays a key like any
+other.
 
 ### 6.3 A cursor, so nothing is told twice and nothing is lost
 
@@ -577,12 +649,22 @@ session, the board computes its digest from the cursor to now: every watched thr
 between, one clause each, never the session's own changes. Ten changes while the session was busy
 are one line, and a session that was asleep for a day gets one line when it wakes.
 
-The cursor holds two marks. `seq` is the last change an event was queued for: the next event starts
+The cursor holds three marks. `seq` is the last change an event was queued for: the next event starts
 after it, so nothing is told twice. `asked` is the last change `board thread changes` showed:
 `changes` prints everything after it, so the "More: board thread changes" at the end of a line shows
-the detail of what that line said. `changes` moves both marks and takes back a pending event, which
-would say nothing new; `--peek` moves neither. A session's first watch starts both at the threads
-revision, so what came before is not news to it.
+the detail of what that line said. `changes` moves both and takes back a pending event, which would
+say nothing new; `--peek` moves neither. A session's first watch starts them at the threads revision,
+so what came before is not news to it.
+
+`given` is for what an assignee hears of its creators and the owner (#1314): the last change looked at
+for that, heard or not. `seq` stays where it is while nothing is heard, so without `given` a note
+written while another session held the thread would turn up once the thread changes hands. The pending
+event names the entries it holds as such news (`threadsNews`), and says when it holds nothing else
+(`threadsOnlyNews`): such an event is not something the session waits for, so it holds back neither
+the "still doing, no report" notice nor a continuation. It also names the entries that sent the
+session's held done back (`threadsBack`, #1365): they name the writer by the key it had then, so a line
+made again after the session moved would no longer know them as its own. The step that added `given` started it
+and `seq` at the newest entry, so a board that is updated does not tell its assignees old news.
 
 ### 6.4 Delivery
 
@@ -626,8 +708,11 @@ the session is awake.
 - A parent whose only news is that its last sub-thread closed gets no clause of its own when every
   one of its sub-threads is spelled out closed in the same line: one handed-out child that finished
   (3.7) is one clause, not two. `board thread changes` still shows the parent.
-- A clause is the key, the new status and the summary. With `what: all` and no status change it is
-  the key and the count of new entries.
+- A clause is the key, the new status and the summary. With no status change (`what: all`, a note to
+  the assignee) it is the key and the count of new entries.
+- A thread handed to the session says so after its key, with the title where there is no summary yet:
+  `atlas-13 (handed to you) doing: Map the 2019 price columns`. If another got it before the line went
+  out, it is `(handed to someone else)`.
 - The summary is included only when the entry's author is a session on this board or the owner.
   For an entry that came from a peer's board the clause is the key and the status, both of which
   the board validates, and never the peer's words. This is Team's rule for notices: a peer's text

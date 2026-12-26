@@ -12,11 +12,10 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
-import { homedir } from 'node:os'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import { readCard, writeCard } from '../../adapters/cards.ts'
 import { SLOW, statOf, within } from '../../adapters/folders.ts'
-import { gitInfo, headCommit, repoRoot } from '../../adapters/git.ts'
+import { gitEnv, gitInfo, headCommit, repoRoot } from '../../adapters/git.ts'
 import {
   agentGet,
   type HerdrAgent,
@@ -29,14 +28,22 @@ import {
   worktreeCreate,
   worktreeOpen,
 } from '../../adapters/herdr.ts'
-import { readNodeEnv } from '../../adapters/node-env.ts'
+import { readCodexNodeEnv, readNodeEnv } from '../../adapters/node-env.ts'
 import { knobMs, pause } from '../../adapters/pacing.ts'
 import { run } from '../../adapters/process.ts'
+import { forgetProfilePane } from '../../adapters/profile-panes.ts'
 import { START_CANCELLED, type StartGate } from '../../adapters/start-gate.ts'
+import { cliWakeHerdr } from '../../adapters/wake-herdr.ts'
 import { AGY_AGENT } from '../../core/agy.ts'
-import { CODEX_AGENT, isCodexSession } from '../../core/codex.ts'
+import { CODEX_AGENT, codexHooksReview, isCodexSession } from '../../core/codex.ts'
 import { compactWindowTokens } from '../../core/compact.ts'
-import { agyTrustDialog, keyTowardYes, sameFolder, type TrustDialog, trustDialog } from '../../core/dialogs/trust.ts'
+import {
+  codexChoiceDialog,
+  codexComposerUp,
+  codexKeyedDialog,
+  startupDialogTitle,
+} from '../../core/dialogs/codex-input.ts'
+import { keyTowardYes, type TrustDialog, trustFor } from '../../core/dialogs/trust.ts'
 import { t } from '../../core/lang.ts'
 import { CLAUDE_AGENT } from '../../core/launch/agents.ts'
 import { launcherError } from '../../core/launch/launcher-command.ts'
@@ -54,12 +61,24 @@ import { forkCard } from '../../core/links.ts'
 import { nodeConfig, nodesConfig } from '../../core/nodes.ts'
 import { PI_AGENT } from '../../core/pi.ts'
 import type { LaunchPlace } from '../../core/placement.ts'
-import { SESSION_ID, sessionReportArgs } from '../../core/resume.ts'
+import { reportSeq, SESSION_ID, sessionReportArgs } from '../../core/resume.ts'
+import type { SpawnTrail } from '../../core/spawn-limits.ts'
 import { START_WAIT_MAX_SEC, type StartWait } from '../../core/start-gate.ts'
-import type { Item, LaunchFailure, LaunchState, LaunchStep } from '../../core/types.ts'
+import { subLanePatch } from '../../core/sub-lanes.ts'
+import type { LaunchFailure, LaunchState, LaunchStep, TrustTarget } from '../../core/types.ts'
+import { wakeConfig } from '../../core/wake/config.ts'
 import type { Deps } from '../deps.ts'
 import { folderName } from '../node/checkout.ts'
-import { LaunchError, type LaunchEvents, launcherFor, notePane, openInProfile } from './launcher.ts'
+import { largeResume } from '../wake/resume-large.ts'
+import {
+  codexEnv,
+  LaunchError,
+  type LaunchEvents,
+  type Launcher,
+  launcherFor,
+  notePane,
+  openInProfile,
+} from './launcher.ts'
 import { projectFolders } from './project-folders.ts'
 import { agyRename, claudeRename, inputEmpty, piName, screenNow, takenNames, typeLine } from './prompt.ts'
 import type { LaunchRequest } from './request.ts'
@@ -80,8 +99,6 @@ export interface Launch extends LaunchRequest {
   step: LaunchStep
   startedAt: number
   doneAt: number | null
-  /** The panes on the board when it started: one matched to it while its launcher runs is new. */
-  knownPanes: Set<string | null>
   pane: string | null
   /**
    * The terminal `pane` held when the board opened it, null when unknown (an older herdr, a pane a
@@ -96,10 +113,14 @@ export interface Launch extends LaunchRequest {
   sessionGiven: string | null
   /** A verifier's start (#492): under `sessionGiven` or not at all (launcher.ts refuses otherwise). */
   exactSession?: boolean
+  /** A node's start from its master (#1574): the id the master has it by; none from an older one. */
+  asked?: string
   /** A master's start (#504, services/nodes/placer.ts): where it goes, as its card shows it; absent without `nodes`. */
   place?: LaunchPlace
   /** spawn-agent on a node (#760): what the node read of its folder (`remote`), for the placer's rule. */
   originFacts?: NodeFolderFacts
+  /** A session's start (#829): what its caller's limits say of it; absent for the owner's. */
+  spawned?: SpawnTrail
   /** The key whose card has its lane. */
   carded: string | null
   /** Why it waits for its turn to start (#1207, core/start-gate.ts), while it does. */
@@ -108,6 +129,8 @@ export interface Launch extends LaunchRequest {
   /** The terminal of `rootPane` when herdr said, else null. */
   rootTerminal: string | null
   rootTab: string | null
+  /** `rootPane` is in a tab the board opened for it beside `rootTab` (launcher.ts LaunchContext). */
+  ownTab?: boolean
   /** A tab the worktree came with, left over once the profile's own tab was opened. */
   spareTab: string | null
   /** The pane `spareTab` came with and its terminal, as herdr said when it opened the tab. */
@@ -117,19 +140,18 @@ export interface Launch extends LaunchRequest {
   worktreeMade: boolean
   dismissed: boolean
   closed: boolean
+  abort: AbortController
   trusting: boolean
+  trustTarget?: TrustTarget
+  /** The dialog a Codex fork waits at, by its fixed name: it has no session card to name it on yet (#1407). */
+  dialog?: string
 }
 
 /**
- * A new launch for a checked request; `items`: the board as it is now; `resume`: the session it
- * resumes; `fork`: the session whose conversation it starts with.
+ * A new launch for a checked request; `resume`: the session it resumes; `fork`: the session whose
+ * conversation it starts with.
  */
-export function newLaunch(
-  request: LaunchRequest,
-  items: Item[],
-  resume: string | null = null,
-  fork: string | null = null,
-): Launch {
+export function newLaunch(request: LaunchRequest, resume: string | null = null, fork: string | null = null): Launch {
   return {
     ...request,
     id: randomUUID().slice(0, 8),
@@ -139,7 +161,6 @@ export function newLaunch(
     step: 'prepare',
     startedAt: Date.now(),
     doneAt: null,
-    knownPanes: new Set(items.map(i => i.pane)),
     pane: null,
     terminal: null,
     key: null,
@@ -157,6 +178,7 @@ export function newLaunch(
     worktreeMade: false,
     dismissed: false,
     closed: false,
+    abort: new AbortController(),
     trusting: false,
   }
 }
@@ -171,8 +193,12 @@ export interface LaunchRunner {
 }
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
+/** How long the trust dialog has to go after its Enter, before the card asks again (#805). */
+const TRUST_TAKES_MS = 10_000
 /** How long a launch waits for a dialog to be answered in its terminal, as for any dialog on the way up. */
-const DIALOG_WAIT_MS = 15 * 60_000
+export const DIALOG_WAIT_MS = 15 * 60_000
+/** How long continuous idle without an input box (or resume question) is waited out before counting as ready (#1295). */
+const RESUME_IDLE_WAIT_MS = 60_000
 const ready = (agent: HerdrAgent | null): boolean => agent?.status === 'idle' || agent?.status === 'done'
 
 /**
@@ -203,6 +229,9 @@ function paneOf(l: Launch): string {
   if (!l.pane) throw new LaunchError(t('launch.err.paneGone'), 'other')
   return l.pane
 }
+
+const aborted = (l: Launch): boolean => l.closed || l.abort.signal.aborted
+const stopped = (l: Launch): boolean => l.dismissed || aborted(l)
 
 /** The steps past its agent's start: the launch lets go of its turn of the start gate (#1207). */
 const UP: ReadonlySet<LaunchStep> = new Set<LaunchStep>(['dialog', 'trust', 'rename', 'message'])
@@ -242,9 +271,13 @@ export function launchRunner({
     },
     session: id => {
       l.sessionId = id
+      const launchName = !l.resume && l.name.trim() ? l.name.trim() : undefined
       // A fork's card says whose fork it is, and since when (core/links.ts).
       writeCard(id, {
         category: l.category,
+        // Its sub-lane (#1251): a start of a board with sub-lanes off reads no more of the card.
+        ...(l.subLane !== undefined && subLanePatch(l.subLane, l.category, readCard(id))),
+        ...(launchName && !readCard(id)?.spawnName && { spawnName: launchName }),
         ...(l.codexFork ? { name: l.name } : l.agyFork ? {} : { profileWant: l.profile }),
         ...(l.model && { modelWant: l.model }),
         ...(l.fork && forkCard(l.fork)),
@@ -273,7 +306,7 @@ export function launchRunner({
       },
       // A card dismissed while it waits starts nothing; one that stays waits as long as anyone may,
       // its card saying why, not the few seconds a wake asked for over the network has.
-      cancelled: () => l.dismissed || l.closed,
+      cancelled: () => stopped(l),
       waitSec: START_WAIT_MAX_SEC,
     })
     delete l.turn
@@ -288,7 +321,19 @@ export function launchRunner({
     }
   }
 
+  // With `nodes` the board's own spawn-agent is marked as its child, so it never asks the board back (#505).
+  const launcherOf = (l: Launch): Launcher =>
+    launcherFor(deps.cfg.launch, {
+      resume: !!l.resume,
+      fork: !!l.fork,
+      ...(nodesConfig(deps.cfg.nodes) !== null && { mark: true }),
+      ...(l.codexFork && { codexFork: l.codexFork }),
+      ...(l.agyFork && { agyFork: l.agyFork }),
+      codex: l.agent === CODEX_AGENT,
+    })
+
   async function runLaunchNow(l: Launch): Promise<void> {
+    if (aborted(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
     const node = nodeConfig(deps.cfg.node)
     const policy = node?.folders === 'strict' ? projectFolders(node) : null
     if (policy) {
@@ -299,7 +344,8 @@ export function launchRunner({
     // The profile's env file (#507): each tab, workspace and launcher opened for it gets those
     // variables. Read on every board, node or master: a node made the master by a handover keeps the
     // file and its sessions still need it (#824). No file, nothing changes.
-    l.nodeEnv = readNodeEnv(l.profile, deps.log)
+    // A Codex has no Claude profile: it gets the default one's file, as from spawn-agent (#1588).
+    l.nodeEnv = l.agent === CODEX_AGENT ? readCodexNodeEnv(deps.log) : readNodeEnv(l.profile, deps.log)
     const compactCard = l.resume ? readCard(l.resume) : l.sessionGiven ? readCard(l.sessionGiven) : null
     l.compactWindow = l.agent === CLAUDE_AGENT ? compactWindowTokens(compactCard, deps.cfg.compact) : null
     // A resumed one has its id and its card already; the card is told the profile it is meant to
@@ -313,6 +359,7 @@ export function launchRunner({
     const linked = deps.cfg.launch?.linkedWorkspaces === true
     l.ticketNames = linked
     if (l.worktree) await makeWorktree(l, l.worktree.branch, linked, policy)
+    if (aborted(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
     if (l.newWorkspace) {
       step(l, 'workspace')
       const git = linked ? await gitInfo(l.cwd) : null
@@ -338,16 +385,10 @@ export function launchRunner({
         if (ws.pane) notePane(l, ws.pane, ws.terminal)
       }
     }
-    // With `nodes` the board's own spawn-agent is marked as its child, so it never asks the board back (#505).
-    const launcher = launcherFor(deps.cfg.launch, {
-      resume: !!l.resume,
-      fork: !!l.fork,
-      ...(nodesConfig(deps.cfg.nodes) !== null && { mark: true }),
-      ...(l.codexFork && { codexFork: l.codexFork }),
-      ...(l.agyFork && { agyFork: l.agyFork }),
-      codex: l.agent === CODEX_AGENT,
-    })
+    const launcher = launcherOf(l)
+    if (aborted(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
     const r = await launcher.start(l, events(l))
+    if (aborted(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
     if (l.codexFork) {
       if (r.failure) throw r.failure
       await finishCodexFork(l)
@@ -371,7 +412,7 @@ export function launchRunner({
         // Another dialog holds it: the user answers it in herdr, the board waits and goes on.
         l.state = 'waiting'
         step(l, 'dialog')
-        dialogAgent = await untilReady(l, DIALOG_WAIT_MS)
+        dialogAgent = await untilReady(l, knobMs('BOARD_DIALOG_WAIT_MS', DIALOG_WAIT_MS))
         kind = dialogAgent?.kind || kind
         l.state = 'starting'
       }
@@ -395,22 +436,27 @@ export function launchRunner({
   /**
    * The launch's own tab in a workspace herdr opened: the first one when it leaves the env alone,
    * else a tab of its own with the profile's env (worktree open/create take no --env), a node's env
-   * file's variables too (#507). A workspace that was already open keeps its first tab: its pane may
-   * hold a session already.
+   * file's variables too (#507), or a Codex home of its own (#1571). A workspace that was already open
+   * keeps its first tab: its pane may hold a session already. `launch.command` opens its own tab and
+   * is told of none, so none is opened for it (#1594); the first one goes once it has said its pane.
    */
   async function openLaunchTab(l: Launch, ws: HerdrWorktree, spareRootTab: boolean): Promise<void> {
     l.rootTab = ws.alreadyOpen ? null : ws.tab
     const vars = !!l.nodeEnv && Object.keys(l.nodeEnv).length > 0
     const hasCompact = l.agent === CLAUDE_AGENT && l.compactWindow != null
-    if (l.configDir === null && !vars && !hasCompact && !ws.alreadyOpen && !(l.agent === CODEX_AGENT && l.resume)) {
+    const command = launcherOf(l).kind === 'command'
+    if (!ws.alreadyOpen && (command || (l.configDir === null && !vars && !hasCompact && !codexEnv(l)))) {
       l.rootPane = ws.pane
       l.rootTerminal = ws.terminal
-      if (ws.pane) notePane(l, ws.pane, ws.terminal)
+      // Opened with no env, whatever the launch's profile.
+      if (ws.pane) forgetProfilePane(ws.pane)
       return
     }
+    if (command) return
     const opened = await openInProfile(l, env => tabCreateRoot(ws.id, l.cwd, l.label, env))
     l.rootPane = opened.pane
     l.rootTerminal = opened.terminal
+    l.ownTab = true
     if (spareRootTab && ws.tab && !ws.alreadyOpen) {
       l.spareTab = ws.tab
       l.spareRoot = { pane: ws.pane, terminal: ws.terminal }
@@ -424,9 +470,17 @@ export function launchRunner({
     l.state = 'waiting'
     step(l, 'agent')
     for (;;) {
-      if (l.dismissed || l.closed) throw new LaunchError(t('launch.err.dismissed'), 'other')
+      if (stopped(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
       const agent = await agentNow(l)
-      if (l.dismissed || l.closed) throw new LaunchError(t('launch.err.dismissed'), 'other')
+      if (agent?.kind === CODEX_AGENT && !agent.session && (agent.status === 'blocked' || ready(agent))) {
+        const screen = await codexScreen(pane)
+        const dialog = startupDialogTitle(screen, CODEX_AGENT, codexKeyedDialog(screen)) ?? ''
+        if (screen && dialog !== (l.dialog ?? '')) {
+          l.dialog = dialog
+          step(l, 'agent')
+        }
+      }
+      if (stopped(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
       if (agent?.kind && (agent.kind !== 'codex' || agent.session?.toLowerCase() === l.fork?.toLowerCase()))
         throw new LaunchError(t('fork.err.identity'), 'other')
       if (agent?.kind === 'codex' && agent.session && isCodexSession(agent.session)) {
@@ -496,7 +550,10 @@ export function launchRunner({
       // As before: a plain git worktree beside the repo; the workspace is made after it.
       if (await statOf(path)) throw new LaunchError(t('launch.err.worktreeExists', { path }), 'worktree')
       if (policy) mkdirSync(join(path, '..'), { recursive: true })
-      const r = await run('git', ['-C', git.root, 'worktree', 'add', '-b', branch, path], { timeout: 60_000 })
+      const r = await run('git', ['-C', git.root, 'worktree', 'add', '-b', branch, path], {
+        timeout: 60_000,
+        env: gitEnv(),
+      })
       if (r.code !== 0) {
         const why = launcherError(r.stdout, r.stderr).message || r.error?.message || ''
         throw new LaunchError(t('launch.err.worktreeGit', { why }), 'worktree')
@@ -523,7 +580,10 @@ export function launchRunner({
     try {
       if (policy && !existing) {
         mkdirSync(join(path, '..'), { recursive: true })
-        const made = await run('git', ['-C', root, 'worktree', 'add', '-b', branch, path, base], { timeout: 60_000 })
+        const made = await run('git', ['-C', root, 'worktree', 'add', '-b', branch, path, base], {
+          timeout: 60_000,
+          env: gitEnv(),
+        })
         if (made.code !== 0)
           throw new Error(
             launcherError(made.stdout, made.stderr).message || made.error?.message || 'git worktree add failed',
@@ -544,19 +604,57 @@ export function launchRunner({
     await openLaunchTab(l, ws, !existing)
   }
 
+  const codexScreen = (pane: string): Promise<string> =>
+    herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 3000).catch(() => '')
+
+  /**
+   * Wait until Codex shows its input line, before the first message: at a chooser or a question the Enter of
+   * that message would answer it (#1252, #831). A read that fails, or a screen that shows neither yet, is no
+   * answer and is looked at again.
+   */
+  async function untilCodexInput(l: Launch, pane: string): Promise<void> {
+    const deadline = Date.now() + knobMs('BOARD_DIALOG_WAIT_MS', DIALOG_WAIT_MS)
+    for (;;) {
+      const screen = await codexScreen(pane)
+      const asks = codexChoiceDialog(screen) || codexHooksReview(screen)
+      if (codexComposerUp(screen) && !asks) break
+      if (asks && l.state !== 'waiting') {
+        // herdr can call a Codex idle at its folder question: the card asks it here too (#831).
+        if (await trustShown(l)) {
+          await holdForTrust(l)
+          return
+        }
+        l.state = 'waiting'
+        step(l, 'dialog')
+      }
+      if (stopped(l) || Date.now() >= deadline) throw new LaunchError(t(waitEnd(l, !screen)), 'dialog')
+      await pause(1500)
+      await agentNow(l)
+    }
+    l.state = 'starting'
+  }
+
   /** Claude's /rename and the first message, once the agent herdr started waits for input. */
   async function nameAndBrief(l: Launch, kind: string): Promise<void> {
+    if (aborted(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
     const pane = paneOf(l)
     // A resumed session keeps the name it had.
     let left = false
     if (kind === 'claude' && !l.resume) {
       step(l, 'rename')
+      // Wait out any startup dialog (e.g. Code Mode) BEFORE the first /rename when a message follows;
+      // without a message, skip /rename if a dialog is up so zero input is typed into it (#1252).
+      let skipRename = false
+      if (l.message) await pastDialog(l, pane, 'rename')
+      else skipRename = (await screenNow(pane))?.kind === 'dialog'
       // The name is cosmetic and Claude runs by now: a herdr error here must not mark the launch
       // failed, or a retry would start a second session.
-      const renamed = await claudeRename(pane, l.name).catch(err => {
-        deps.log(`launch ${l.name}: /rename: ${messageOf(err)}`)
-        return false
-      })
+      const renamed = skipRename
+        ? false
+        : await claudeRename(pane, l.name).catch(err => {
+            deps.log(`launch ${l.name}: /rename: ${messageOf(err)}`)
+            return false
+          })
       // A /rename Claude did not take may still be in its box: the message would go with it as
       // one, the name eating it (#479). Asked only when no rename showed; a box herdr cannot show
       // (null) is taken for empty, as before. A dialog there is waited out first (pastDialog), and
@@ -573,7 +671,10 @@ export function launchRunner({
     } else if (kind === AGY_AGENT && !l.resume) {
       step(l, 'rename')
       await agyRename(pane, l.name).catch(err => deps.log(`launch ${l.name}: /rename: ${messageOf(err)}`))
+    } else if (kind === CODEX_AGENT && (l.message || (await trustShown(l)))) {
+      await untilCodexInput(l, pane)
     }
+    if (aborted(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
     if (l.message) {
       step(l, 'message')
       if (left) throw new LaunchError(t('launch.err.message.draft'), 'message')
@@ -597,18 +698,70 @@ export function launchRunner({
     if (kind !== CLAUDE_AGENT || !l.pane || !l.sessionId || !SESSION_ID.test(l.sessionId)) return
     const current = agent !== undefined ? agent : await agentNow(l).catch(() => null)
     if (current?.session) return
-    await herdrText(sessionReportArgs(l.pane, l.sessionId, Date.now()), 5000).catch(() => {})
+    await herdrText(sessionReportArgs(l.pane, l.sessionId, reportSeq()), 5000).catch(() => {})
   }
 
   /** Wait until the launch's agent waits for input; what herdr then says of it. */
   async function untilReady(l: Launch, limit: number): Promise<HerdrAgent | null> {
-    const deadline = Date.now() + limit
-    while (Date.now() < deadline && !l.dismissed && !l.closed) {
+    let deadline = Date.now() + limit
+    const idleLimit = knobMs('BOARD_RESUME_IDLE_WAIT_MS', RESUME_IDLE_WAIT_MS)
+    let idleAgent: HerdrAgent | null = null
+    let idleSince: number | null = null
+    let unread = false
+    const large = resumeOf(l)
+    while (Date.now() < deadline && !stopped(l)) {
       await pause(1500)
       const agent = await agentNow(l)
-      if (ready(agent)) return agent
+      const held = agent?.kind === CLAUDE_AGENT ? await large?.step(agent.status) : null
+      // herdr could not show the screen (#1433): not known, so neither idle nor a dialog; looked at again.
+      unread = held === 'unread'
+      if (unread) {
+        idleAgent = null
+        continue
+      }
+      if (held === 'waiting') {
+        idleAgent = agent
+        if (idleSince === null) idleSince = Date.now()
+        else if (Date.now() - idleSince >= idleLimit) return agent
+        continue
+      }
+      idleAgent = null
+      idleSince = null
+      if (typeof held === 'number') deadline = Math.max(deadline, held)
+      else if (held === 'blocked') {
+        if (l.state !== 'waiting') {
+          l.state = 'waiting'
+          step(l, 'dialog')
+        }
+      } else if (ready(agent)) {
+        if (agent && !agent.session && (agent.kind === CLAUDE_AGENT || agent.kind === CODEX_AGENT)) {
+          const screen = await herdrText(['agent', 'read', paneOf(l), '--source', 'visible', '--ansi'], 3000).catch(
+            () => '',
+          )
+          if (screen && startupDialogTitle(screen, agent.kind)) {
+            if (l.state !== 'waiting') {
+              l.state = 'waiting'
+              step(l, 'dialog')
+            }
+            continue
+          }
+        }
+        return agent
+      }
     }
-    throw new LaunchError(t(l.dismissed ? 'launch.err.dismissed' : 'launch.err.dialogTimeout'), 'dialog')
+    if (!stopped(l) && idleAgent) return idleAgent
+    throw new LaunchError(t(waitEnd(l, unread)), 'dialog')
+  }
+
+  /** Why a wait for the launch's agent ended without it; `unread`: herdr could not show its screen at the last look. */
+  const waitEnd = (l: Launch, unread: boolean) =>
+    stopped(l) ? 'launch.err.dismissed' : unread ? 'launch.err.screenUnread' : 'launch.err.dialogTimeout'
+
+  /** A resumed or forked session's large-session question, answered by `wake.resumeLarge` (#1226). */
+  function resumeOf(l: Launch): ReturnType<typeof largeResume> | null {
+    if (!l.resume && !l.fork) return null
+    const { resumeLarge } = wakeConfig(deps.cfg.wake)
+    return largeResume(cliWakeHerdr, paneOf(l), { resumeLarge, name: l.name, now: Date.now })
   }
 
   /**
@@ -631,8 +784,8 @@ export function launchRunner({
     const deadline = Date.now() + knobMs('BOARD_DIALOG_WAIT_MS', DIALOG_WAIT_MS)
     // Once it is answered the box takes a moment to be drawn: a screen with neither is waited out too.
     while (shown?.kind !== 'box') {
-      if (l.dismissed || l.closed || Date.now() >= deadline)
-        throw new LaunchError(t(l.dismissed ? 'launch.err.dismissed' : 'launch.err.dialogTimeout'), 'dialog')
+      if (stopped(l) || Date.now() >= deadline)
+        throw new LaunchError(t(stopped(l) ? 'launch.err.dismissed' : 'launch.err.dialogTimeout'), 'dialog')
       await pause(1500)
       await agentNow(l)
       shown = await screenNow(pane)
@@ -665,7 +818,7 @@ export function launchRunner({
   // -------------------------------------------------------------- the folder-trust dialog
 
   /**
-   * The trust dialog the launch's pane ends in, for the launch's own folder; else null. `tries`:
+   * The trust dialog for the launch's folder or its repository, else null. `tries`:
    * right after herdr calls the agent blocked, the dialog may still be drawing.
    */
   async function trustShown(l: Launch, tries = 1): Promise<TrustDialog | null> {
@@ -673,8 +826,13 @@ export function launchRunner({
     for (let i = 0; i < tries; i++) {
       if (i) await pause(700)
       const screen = await herdrText(['pane', 'read', l.pane, '--source', 'visible'], 5000).catch(() => '')
-      const d = l.agent === AGY_AGENT ? agyTrustDialog(screen) : trustDialog(screen)
-      if (d && sameFolder(d.folder, l.cwd, homedir())) return d
+      const d = trustFor(screen, l.agent, l.cwd)
+      if (!d) continue
+      // A click on the card can only approve the target the owner saw there.
+      const scope = d.scope ?? 'folder'
+      if (l.trustTarget && (l.trustTarget.folder !== d.folder || l.trustTarget.scope !== scope)) return null
+      l.trustTarget ??= { folder: d.folder, scope }
+      return d
     }
     return null
   }
@@ -687,6 +845,7 @@ export function launchRunner({
     l.state = 'trust'
     l.error = ''
     step(l, 'trust')
+    if (stopped(l)) throw new LaunchError(t('launch.err.dismissed'), 'dialog')
     // spawn-agent --trust (#798): answered here, as spawn-agent answers it; one that does not take
     // (the cursor not found) is the owner's on the card, as without it.
     if (l.trust) {
@@ -694,21 +853,61 @@ export function launchRunner({
       if (!a.ok) deps.log(`launch ${l.name}: --trust: ${a.error}`)
     }
     const deadline = Date.now() + 30 * 60_000
-    while (Date.now() < deadline && !l.dismissed && !l.closed) {
+    const idleLimit = knobMs('BOARD_RESUME_IDLE_WAIT_MS', RESUME_IDLE_WAIT_MS)
+    let idleAgent: HerdrAgent | null = null
+    let idleSince: number | null = null
+    let unread = false
+    const large = resumeOf(l)
+    while (Date.now() < deadline && !stopped(l)) {
       await pause(1500)
       const agent = await agentNow(l)
-      if (ready(agent)) {
+      // A compaction after "Resume from summary" is waited out; this wait is long enough for it.
+      const held = agent?.kind === CLAUDE_AGENT ? await large?.step(agent.status) : null
+      // Not known, as in untilReady (#1433).
+      unread = held === 'unread'
+      if (unread) {
+        idleAgent = null
+        continue
+      }
+      if (held === 'waiting') {
+        idleAgent = agent
+        if (idleSince === null) idleSince = Date.now()
+        else if (Date.now() - idleSince >= idleLimit) {
+          l.state = 'starting'
+          return agent
+        }
+        continue
+      }
+      idleAgent = null
+      idleSince = null
+      if (typeof held === 'number') continue
+      if (held === 'blocked') {
+        if (l.state === 'trust') {
+          l.state = 'waiting'
+          step(l, 'dialog')
+        }
+        continue
+      }
+      // herdr can call a Codex idle at a dialog, and what is typed there answers it: only its screen says.
+      const screen = l.agent === CODEX_AGENT ? await codexScreen(paneOf(l)) : null
+      const past = screen === null || (codexComposerUp(screen) && !codexHooksReview(screen))
+      if (ready(agent) && past) {
         l.state = 'starting'
         return agent
       }
       // Trusted, and Claude asks something else (a project's MCP servers, say): that one is
       // answered in herdr, and the card says so instead of "trusting" on and on.
-      if (l.state === 'trust' && agent?.status === 'blocked' && !(await trustShown(l))) {
+      const asks = screen === null ? agent?.status === 'blocked' : codexKeyedDialog(screen) || codexHooksReview(screen)
+      if (l.state === 'trust' && asks && !(await trustShown(l))) {
         l.state = 'waiting'
         step(l, 'dialog')
       }
     }
-    throw new LaunchError(t(l.dismissed ? 'launch.err.dismissed' : 'launch.err.dialogTimeout'), 'dialog')
+    if (!stopped(l) && idleAgent) {
+      l.state = 'starting'
+      return idleAgent
+    }
+    throw new LaunchError(t(waitEnd(l, unread)), 'dialog')
   }
 
   /**
@@ -717,6 +916,7 @@ export function launchRunner({
    * input box. A name that does not take is no failure; a message that cannot go is.
    */
   async function finishStart(l: Launch, { kind, nameAgent }: { kind: string; nameAgent: boolean }): Promise<void> {
+    if (aborted(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
     const pane = paneOf(l)
     // A resumed session has its name; its herdr name is given when the launcher did not.
     if (kind === 'claude' && l.resume) {
@@ -768,7 +968,10 @@ export function launchRunner({
       } catch (err) {
         deps.log(`launch ${l.name}: naming: ${messageOf(err)}`)
       }
+    } else if (kind === CODEX_AGENT && l.message) {
+      await untilCodexInput(l, pane)
     }
+    if (aborted(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
     if (l.message) {
       step(l, 'message')
       // The second read is of the visible screen (the first one's recent lines are refused while herdr
@@ -782,7 +985,8 @@ export function launchRunner({
   /**
    * "Trust and continue" for a launch held at the trust dialog: only on the dialog for its folder,
    * the cursor moved one key at a time to "Yes" as the screen shows it, then Enter. The launch
-   * goes on by itself once Claude is ready.
+   * goes on by itself once Claude is ready. Codex opens with "Trust and continue" marked, so it gets
+   * Enter or nothing: another mark means somebody is answering in that terminal (#831).
    */
   async function answerTrust(l: Launch): Promise<TrustAnswer> {
     if (l.trusting) return { ok: true }
@@ -793,9 +997,11 @@ export function launchRunner({
         if (!d || !l.pane) return { ok: false, error: t('launch.err.notTrust') }
         const key = keyTowardYes(d)
         if (key === null) return { ok: false, error: t('launch.err.trustCursor') }
+        if (key && l.agent === CODEX_AGENT) return { ok: false, error: t('launch.err.trustOther') }
         if (key === '') {
           await herdr(['pane', 'send-keys', l.pane, 'enter'])
           step(l, 'trusting')
+          void askAgain(l)
           return { ok: true }
         }
         await herdr(['pane', 'send-keys', l.pane, key])
@@ -806,6 +1012,15 @@ export function launchRunner({
       return { ok: false, error: t('err.send', { name: l.name, why: messageOf(err) }) }
     } finally {
       l.trusting = false
+    }
+  }
+
+  /** An Enter that did not take: with the same dialog still there, the card has its buttons again. */
+  async function askAgain(l: Launch): Promise<void> {
+    const waits = (): boolean => l.state === 'trust' && l.step === 'trusting' && !stopped(l)
+    while (waits()) {
+      await pause(TRUST_TAKES_MS)
+      if (waits() && (await trustShown(l)) && waits()) step(l, 'trust')
     }
   }
 

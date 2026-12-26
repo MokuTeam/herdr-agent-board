@@ -12,18 +12,26 @@ import {
 } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { openDb } from '../../src/adapters/db.ts'
+import { entriesOf } from '../../src/adapters/work-thread-store.ts'
 import { workdeskStore } from '../../src/adapters/workdesk-store.ts'
 import { workerRoster } from '../../src/adapters/workdesk-worker-store.ts'
 import { failureKind } from '../../src/core/launch/launcher-command.ts'
 import { CASES_HELP, drivePath, HELP, parseArgs, withConvertedPaths } from '../../src/core/launch/spawn-args.ts'
 import { profileReport, profileTag, sessionProfile } from '../../src/core/profiles.ts'
+import { reportSeq } from '../../src/core/resume.ts'
+import type { WorkdeskExecutorModel } from '../../src/core/workdesk.ts'
+import { spawnAgentLauncher } from '../../src/services/launch/launcher.ts'
 import { absoluteDir } from '../../src/services/launch/spawn-agent.ts'
+import { unusedPort } from '../support/board-server.ts'
 import { isolatedHome } from '../support/env.ts'
-import { root, type Sandbox, sandbox } from '../support/sandbox.ts'
+import { resumeScreen } from '../support/resume-screen.ts'
+import { enterSandbox, root, type Sandbox, sandbox } from '../support/sandbox.ts'
+import { trustScreen } from '../support/trust-screen.ts'
 import { workdeskThreads } from '../support/workdesk-fixture.ts'
 
 // spawn-agent end to end against the sandbox's fake herdr.
 const SPAWN = join(root, 'src', 'entrypoints', 'spawn-agent.ts')
+const EMPTY_INPUT = `${'─'.repeat(60)}\n❯ \n${'─'.repeat(60)}`
 const READY = { result: { pane: { pane_id: 'wA:p9', tab_id: 'wA:t9', agent: 'claude', agent_status: 'idle' } } }
 const STATE = {
   'tab create': { result: { tab: { tab_id: 'wA:t9' }, root_pane: { pane_id: 'wA:p9', terminal_id: 'term-9' } } },
@@ -33,7 +41,7 @@ const STATE = {
   'agent list': { result: { agents: [{ name: 'acme-invoices', pane_id: 'wB:p1' }, { pane_id: 'wA:p9' }] } },
   'agent rename': { result: null },
   'agent prompt': { result: null },
-  'pane read': { text: 'Session renamed to: Acme invoices' },
+  'pane read': { text: `Session renamed to: Acme invoices\n${EMPTY_INPUT}` },
   'pane send-keys': { result: null },
 }
 
@@ -61,6 +69,10 @@ function boardConfig(box: Sandbox, cfg: unknown) {
 const SID = '0f8fad5b-d9cb-469f-a165-70867728950e'
 const panesFile = (box: Sandbox) =>
   join(box.env.LOCALAPPDATA as string, 'herdr', 'plugins', 'agent-board', 'profile-panes.json')
+const wakeLogOf = (box: Sandbox): string => {
+  const file = join(box.env.LOCALAPPDATA as string, 'herdr', 'plugins', 'agent-board', 'wake.log')
+  return existsSync(file) ? readFileSync(file, 'utf8') : ''
+}
 const cardOf = (box: Sandbox, key: string): Record<string, unknown> | null => {
   const file = join(box.cards, `${key}.json`)
   return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null
@@ -177,6 +189,8 @@ test('spawn-agent starts Claude in a new tab, names it in herdr and Claude, send
       'pane get',
       'agent list',
       'agent rename wA:p9 acme-invoices-2',
+      // No startup dialog on its screen: only then is anything typed (#1252).
+      'agent read wA:p9 --source visible --ansi',
       'agent prompt wA:p9 /rename Acme invoices',
       'pane read wA:p9 --source visible',
       // A leading dash would read as an option to herdr: a space goes before it.
@@ -219,6 +233,30 @@ test('spawn-agent: a dialog before Claude is ready, a brief herdr calls stalled,
   assert.match(noWorkspace.stderr, /No herdr workspace/)
 }, 30_000)
 
+test('spawn-agent on a node: a start that stops at the folder trust leaves the name asked for on the card of its pane (#805)', async () => {
+  const stopped = async (cfg: Record<string, unknown>, screen: (dir: string) => string) => {
+    const box = await sandbox()
+    boardConfig(box, { language: 'en', port: await unusedPort(), wake: false, wakeUrl: '', ...cfg })
+    box.state({
+      ...STATE,
+      'pane get': {
+        result: { pane: { pane_id: 'wA:p9', terminal_id: 'term-9', agent: 'claude', agent_status: 'blocked' } },
+      },
+      'pane read': { text: screen(box.dir) },
+    })
+    const r = await runSpawn(box, ['--name', 'Atlas worker', '--cwd', box.dir, '--workspace', 'wA'])
+    assert.equal(r.code, 1, r.stderr)
+    assert.match(r.stderr, /Claude in wA:p9 waits for a dialog/)
+    const card = cardOf(box, 'pane-wA_p9')
+    return card && [card.spawnName, card.spawnTerminal]
+  }
+  const node = { node: { id: 'server-1', port: await unusedPort(), workRoot: '~/work' } }
+  assert.deepEqual(await stopped(node, trustScreen), ['Atlas worker', 'term-9'])
+  // Another dialog, or a board that is no node: no card, as before.
+  assert.equal(await stopped(node, () => 'Some other dialog'), null)
+  assert.equal(await stopped({}, trustScreen), null)
+}, 60_000)
+
 // Claude's box with a line in it, as `agent read --ansi` shows it (core/dialogs/input-box.ts).
 const boxWith = (typed: string) => `● ok\n${'─'.repeat(40)}\n❯ ${typed}\n${'─'.repeat(40)}\n  ⏵⏵ auto mode on\n`
 
@@ -235,7 +273,7 @@ test('spawn-agent: a dialog where the box should be once Claude is ready stops t
   assert.equal(failureKind(last), 'dialog')
   assert.deepEqual(
     callList(box).filter(c => c.startsWith('agent prompt')),
-    ['agent prompt wA:p9 /rename Calm'],
+    [],
   )
 }, 30_000)
 
@@ -417,6 +455,7 @@ test('unset, ~/.claude, a trailing slash and another drive case start the child 
           'pane get',
           'agent list',
           'agent rename wA:p9 acme-invoices-2',
+          'agent read wA:p9 --source visible --ansi',
           'agent prompt wA:p9 /rename Acme invoices',
           'pane read wA:p9 --source visible',
           'agent prompt wA:p9  -Check the invoices.\nThen report.',
@@ -426,7 +465,12 @@ test('unset, ~/.claude, a trailing slash and another drive case start the child 
       assert.equal(existsSync(panesFile(box)), false, String(own))
       // A start that keeps the env still says the profile it is meant to be in: herdr's env may
       // point elsewhere, and the hooks' report then shows the session in the wrong profile.
-      expect(cardOf(box, SID)).toEqual({ key: SID, profileWant: 'default', updatedAt: expect.any(Number) })
+      expect(cardOf(box, SID)).toEqual({
+        key: SID,
+        spawnName: 'Acme invoices',
+        profileWant: 'default',
+        updatedAt: expect.any(Number),
+      })
     }),
   )
 }, 60_000)
@@ -637,6 +681,7 @@ test('--profile default starts the child as before, without --env, even from a w
     'pane get',
     'agent list',
     'agent rename wA:p9 acme-invoices-2',
+    'agent read wA:p9 --source visible --ansi',
     'agent prompt wA:p9 /rename Acme invoices',
     'pane read wA:p9 --source visible',
     'agent prompt wA:p9  -Check the invoices.\nThen report.',
@@ -954,6 +999,139 @@ test('spawn-agent --resume brings a session back by its id: no /rename, no brief
   assert.deepEqual(box2.calls(), [])
 }, 30_000)
 
+test('spawn-agent --resume answers the large-session question by wake.resumeLarge and waits out the compaction (#1226)', async () => {
+  const at = (agent_status: string) => ({ result: { pane: { pane_id: 'wA:p9', agent: 'claude', agent_status } } })
+  const start = async (resumeLarge?: string) => {
+    const box = await sandbox()
+    box.state({
+      ...STATE,
+      'pane get': { seq: [at('blocked'), at('blocked'), at('working'), at('idle')] },
+      // biome-ignore lint/suspicious/noThenProperty: fake herdr's screen after Enter
+      'pane read': { text: resumeScreen(), until: ['pane send-keys'], then: { text: '' } },
+    })
+    boardConfig(box, resumeLarge ? { wake: { resumeLarge } } : {})
+    transcript(join(box.env.HOME as string, '.claude'), box.dir)
+    const r = await runSpawn(box, ['--name', 'Big', '--cwd', box.dir, '--workspace', 'wA', '--resume', SID])
+    return { ...r, box, keys: box.calls().filter(a => a[1] === 'send-keys' || a[1] === 'send-text') }
+  }
+
+  const summary = await start()
+  assert.equal(summary.code, 0, summary.stderr)
+  assert.deepEqual(summary.keys, [['pane', 'send-keys', 'wA:p9', 'enter']])
+  assert.match(wakeLogOf(summary.box), /answered the large-session resume question in Big \(wA:p9\): summary/)
+
+  const idle = await (async () => {
+    const box = await sandbox()
+    box.state({
+      ...STATE,
+      'pane get': { seq: [at('idle'), at('working'), at('idle')] },
+      // biome-ignore lint/suspicious/noThenProperty: fake herdr's screen after Enter
+      'pane read': { text: resumeScreen(), until: ['pane send-keys'], then: { text: '' } },
+    })
+    boardConfig(box, {})
+    transcript(join(box.env.HOME as string, '.claude'), box.dir)
+    const r = await runSpawn(box, ['--name', 'BigIdle', '--cwd', box.dir, '--workspace', 'wA', '--resume', SID])
+    return { ...r, box, keys: box.calls().filter(a => a[1] === 'send-keys' || a[1] === 'send-text') }
+  })()
+  assert.equal(idle.code, 0, idle.stderr)
+  assert.deepEqual(idle.keys, [['pane', 'send-keys', 'wA:p9', 'enter']])
+  assert.match(wakeLogOf(idle.box), /answered the large-session resume question in BigIdle \(wA:p9\): summary/)
+
+  const ask = await start('ask')
+  assert.equal(ask.code, 1)
+  assert.match(ask.stderr, /waits for a dialog/)
+  assert.deepEqual(ask.keys, [])
+  assert.equal(wakeLogOf(ask.box), '')
+}, 30_000)
+
+test('spawn-agent --resume waits when idle starts with an empty screen and answers a late resume question (#1295)', async () => {
+  const at = (agent_status: string) => ({ result: { pane: { pane_id: 'wA:p9', agent: 'claude', agent_status } } })
+  const box = await sandbox()
+  box.state({
+    ...STATE,
+    'pane get': { seq: [at('idle'), at('idle'), at('idle'), at('working'), at('idle')] },
+    'pane read': {
+      seq: [{ text: '' }, { text: '' }, { text: resumeScreen() }],
+      until: ['pane send-keys'],
+      // biome-ignore lint/suspicious/noThenProperty: fake herdr's screen after Enter
+      then: { text: '' },
+    },
+  })
+  boardConfig(box, {})
+  transcript(join(box.env.HOME as string, '.claude'), box.dir)
+  const r = await runSpawn(box, ['--name', 'BigLate', '--cwd', box.dir, '--workspace', 'wA', '--resume', SID])
+  const keys = box.calls().filter(a => a[1] === 'send-keys' || a[1] === 'send-text')
+  assert.equal(r.code, 0, r.stderr)
+  assert.deepEqual(keys, [['pane', 'send-keys', 'wA:p9', 'enter']])
+  assert.match(wakeLogOf(box), /answered the large-session resume question in BigLate \(wA:p9\): summary/)
+}, 30_000)
+
+test('spawn-agent --resume reads a screen herdr could not show again, and says so when it never could (#1433)', async () => {
+  const at = (agent_status: string) => ({ result: { pane: { pane_id: 'wA:p9', agent: 'claude', agent_status } } })
+  const failed = { error: 'timed out', code: 'timeout' }
+  const start = async (status: string, read: unknown, ...more: string[]) => {
+    const box = await sandbox()
+    box.state({ ...STATE, 'pane get': at(status), 'pane read': read })
+    boardConfig(box, {})
+    transcript(join(box.env.HOME as string, '.claude'), box.dir)
+    const args = ['--name', 'Big', '--cwd', box.dir, '--workspace', 'wA', '--resume', SID, ...more]
+    const r = await runSpawn(box, args)
+    return { ...r, typed: box.calls().filter(a => ['send-keys', 'send-text', 'prompt'].includes(a[1] ?? '')) }
+  }
+  const once = await start('idle', { seq: [failed, { text: EMPTY_INPUT }] })
+  assert.equal(once.code, 0, once.stderr)
+  assert.deepEqual(once.typed, [])
+  for (const status of ['idle', 'blocked']) {
+    const never = await start(status, failed, '--timeout-sec', '1')
+    assert.equal(never.code, 1)
+    assert.match(never.stderr, /Claude did not get ready in wA:p9 within 1 s: herdr could not show its screen/)
+    assert.deepEqual(never.typed, [])
+  }
+}, 30_000)
+
+test('a Return through the board’s own launcher leaves its answer in wake.log, spawn-agent’s stderr dropped (#1226)', async () => {
+  const at = (agent_status: string) => ({ result: { pane: { pane_id: 'wA:p9', agent: 'claude', agent_status } } })
+  const box = await sandbox()
+  box.state({
+    ...STATE,
+    'pane get': { seq: [at('blocked'), at('blocked'), at('working'), at('idle')] },
+    // biome-ignore lint/suspicious/noThenProperty: fake herdr's screen after Enter
+    'pane read': { text: resumeScreen(), until: ['pane send-keys'], then: { text: '' } },
+  })
+  boardConfig(box, {})
+  const claude = join(box.env.HOME as string, '.claude')
+  transcript(claude, box.dir)
+  enterSandbox(box, PACED)
+  const launched = await spawnAgentLauncher({}).start(
+    {
+      id: 'launch-1',
+      name: 'Big',
+      label: 'Big',
+      cwd: box.dir,
+      workspaceId: 'wA',
+      workspaceLabel: 'Acme',
+      category: 'acme',
+      message: '',
+      profile: 'default',
+      profileDir: claude,
+      configDir: null,
+      profileArgs: [],
+      profileCommand: null,
+      agent: 'claude',
+      model: null,
+      rootPane: null,
+      rootTab: null,
+      sessionId: SID,
+      resume: SID,
+      fork: null,
+      pane: null,
+    },
+    { step: () => {}, pane: () => {}, session: () => {} },
+  )
+  assert.deepEqual([launched.pane, launched.failure, launched.dialog], ['wA:p9', null, false])
+  assert.match(wakeLogOf(box), /answered the large-session resume question in Big \(wA:p9\): summary/)
+}, 30_000)
+
 test('an agent resumes a session in the profile whose folder holds its conversation: a work one gets --env work, the pane recorded, the card wants work', async () => {
   const { box, dir, work } = await profileBox()
   transcript(work, dir)
@@ -1262,8 +1440,8 @@ test('pi’s first Enter takes the completion of /name: the line still in its ed
     'pane send-keys wA:p9 enter',
     'pane read wA:p9 --source visible',
   ])
-  // Without --session-id no card is written, pi's or another.
-  expect(cardOf(box, PI_CARD)).toBeNull()
+  // Without --session-id, pi's card still persists the requested --name as spawnName fallback (#1248).
+  expect(cardOf(box, PI_CARD)).toMatchObject({ spawnName: 'Acme invoices' })
 }, 30_000)
 
 test('pi waiting for a dialog before it is ready: said as pi’s, with /name to type, nothing typed', async () => {
@@ -1386,7 +1564,7 @@ test('--model without --session-id gives the start an id of its own, so its card
   ])
   assert.equal(c.code, 0, c.stderr)
   assert.equal(callList(carded.box)[1], `pane run wA:p9 claude --session-id ${SID}`)
-  expect(Object.keys(cardOf(carded.box, SID) ?? {}).sort()).toEqual(['key', 'profileWant', 'updatedAt'])
+  expect(Object.keys(cardOf(carded.box, SID) ?? {}).sort()).toEqual(['key', 'profileWant', 'spawnName', 'updatedAt'])
   // A start command that picks its own session gets no id for it either.
   const picks = await profileBox({}, () => [], { default: { command: 'cld --continue' } })
   const p = await runSpawn(picks.box, ['--name', 'Helper', '--cwd', picks.dir, '--workspace', 'wA', '--model', 'haiku'])
@@ -1636,6 +1814,55 @@ test.each(['claude', 'codex'])(
       db.close()
     }
   },
+)
+
+// What the command of each executor model types into the new tab: a new model needs its line here.
+const EXECUTORS: Record<WorkdeskExecutorModel, string> = {
+  codex: 'codex -c check_for_update_on_startup=false -c model_reasoning_effort=low',
+  'claude-opus': 'claude --model opus --session-id <id>',
+}
+
+test.each(Object.entries(EXECUTORS) as [WorkdeskExecutorModel, string][])(
+  'the command a Workdesk note names for %s starts as written (#1111)',
+  async (executor_model, typed) => {
+    const box = await sandbox()
+    const db = openDb({ path: join(box.env.LOCALAPPDATA as string, 'herdr/plugins/agent-board/board.db') })
+    if (!db) throw Error('fixture database missing')
+    let command: string[]
+    try {
+      const store = workdeskStore(db)
+      const owner = { key: 'pane-p1', name: 'Board-master', lane: 'board' }
+      const url = 'https://workdesk.test/tasks/7'
+      const card = { id: 7, title: 'Fixture', project: 'Board', description: '', acceptance: '', url, executor_model }
+      store.reserve(7, owner)
+      store.handoff({ ...card, executor: owner.name, status: 'doing' }, owner, Date.now(), workdeskThreads)
+      const note = entriesOf(db, store.find(7)?.thread_id ?? '').find(e => e.text?.includes('spawn-agent'))?.text
+      command = /используй spawn-agent (.+) согласно/.exec(note ?? '')?.[1]?.split(' ') ?? []
+    } finally {
+      db.close()
+    }
+    expect(command).toContain('--agent')
+    // The master adds only what every start needs: the name and the folder.
+    const args = [...command, '--name', 'Acme invoices', '--cwd', box.dir]
+    expect(() => parseArgs(args)).not.toThrow()
+    if (executor_model === 'codex')
+      box.state({
+        ...STATE,
+        'pane get': {
+          seq: [
+            { result: { pane: { pane_id: 'wA:p9', agent: null } } },
+            { result: { pane: { ...READY.result.pane, agent: 'codex', agent_status: 'done' } } },
+          ],
+        },
+        'pane read': { text: '› Ask Codex to do anything\n  GPT-6.1-Sol low · /work/Acme · Acme invoices' },
+      })
+    else box.state(STATE)
+    const r = await runSpawn(box, [...args, '--workspace', 'wA'])
+    assert.equal(r.code, 0, r.stderr)
+    const run = callList(box).find(c => c.startsWith('pane run wA:p9 '))
+    expect(run?.replace(/--session-id \S+/, '--session-id <id>')).toBe(`pane run wA:p9 ${typed}`)
+  },
+  30_000,
 )
 
 test('withConvertedPaths: only the folder and file values that start with / are converted, in one call (#490)', () => {
@@ -2218,6 +2445,7 @@ test('spawn-agent reports a board-chosen Claude session id to herdr when pane ge
   })
   const dir = join(box.dir, 'Verify work')
   mkdirSync(dir)
+  const before = Date.now()
   const r = await runSpawn(box, ['--name', 'verify-180', '--cwd', dir, '--workspace', 'wA', '--session-id', SID])
   assert.equal(r.code, 0, r.stderr)
   const reported = box.calls().find(c => c[0] === 'pane' && c[1] === 'report-agent-session')
@@ -2232,7 +2460,8 @@ test('spawn-agent reports a board-chosen Claude session id to herdr when pane ge
     'claude',
   ])
   assert.equal(reported[7], '--seq')
-  assert.ok(Number(reported[8]) > 0)
+  // In the unit of herdr's own hook (#1511).
+  assert.ok(Number(reported[8]) > reportSeq(before))
   assert.deepEqual(reported.slice(9), ['--agent-session-id', SID])
 
   // When launch.claude already picks its own session (--continue), --session-id is not on argv and must not be reported.
@@ -2281,3 +2510,39 @@ test('#1145 direct CLI checks the canonical parent of a new project before creat
   const tab = box.calls().find(a => a[0] === 'tab' && a[1] === 'create')
   assert.equal(tab?.[tab.indexOf('--cwd') + 1], realpathSync.native(wanted))
 })
+
+test('spawn-agent --lane: bare, the lane itself while sub-lanes are on, so an old sub-lane goes; off, only another lane takes it off (#1251)', async () => {
+  for (const [on, lane, kept] of [
+    [true, 'acme', undefined],
+    [false, 'acme', 'ui'],
+    [false, 'other', undefined],
+  ] as const) {
+    const box = await sandbox()
+    box.state(STATE)
+    const dir = join(box.dir, 'work')
+    mkdirSync(dir)
+    boardConfig(box, {
+      port: 9,
+      wakeUrl: FAKE_WAKE,
+      categories: [{ id: 'acme', title: 'Acme', color: 'blue', paths: [], subLanes: [{ id: 'ui' }] }],
+      ...(on && { subLanes: true }),
+    })
+    mkdirSync(box.cards, { recursive: true })
+    writeFileSync(join(box.cards, `${SID}.json`), JSON.stringify({ key: SID, category: 'acme', subLane: 'ui' }))
+    const r = await runSpawn(box, [
+      '--name',
+      'Worker',
+      '--cwd',
+      dir,
+      '--workspace',
+      'wA',
+      '--session-id',
+      SID,
+      '--lane',
+      lane,
+    ])
+    assert.equal(r.code, 0, r.stderr)
+    const card = cardOf(box, SID)
+    assert.deepEqual([card?.category, card?.subLane], [lane, kept], JSON.stringify({ on, lane }))
+  }
+}, 60_000)

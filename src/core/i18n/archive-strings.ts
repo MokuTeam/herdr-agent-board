@@ -16,6 +16,10 @@ export const ARCHIVE_STRINGS: Record<Lang, Record<string, string | string[]>> = 
     'archive.menuOpen': 'Archive…',
 
     // why a session cannot go now
+    'archive.why.projectMaster': 'Project master sessions stay on the board',
+    'projectMaster.label': 'Project master',
+    'projectMaster.offline':
+      'The project master has no tab or wake record and cannot be woken. Resume it manually by SID on its own device.',
     'archive.why.starting': 'It is still starting',
     'archive.why.notClaude': 'Only a Claude session can come back from the archive',
     'archive.why.noPane': 'It has no pane in herdr',
@@ -26,11 +30,13 @@ export const ARCHIVE_STRINGS: Record<Lang, Record<string, string | string[]>> = 
     'archive.why.report': 'A MokuPilot call report waits to go into it',
     'archive.why.draft': 'Text you started typing waits in its input box',
     'archive.why.tasks': 'A background command or Monitor runs in it',
+    'archive.why.limit': 'It waits for its usage limit to reset',
     'archive.why.gone': 'Another session runs in its pane now',
     'archive.why.exited': 'It no longer runs in its pane',
     'archive.why.shellBusy': 'Something else runs in its pane now',
     'archive.why.herdr': 'herdr did not answer ({why})',
     'archive.why.moving': 'It is being moved to the other agent; it can go once the move ends',
+    'archive.why.leaving': 'It is on its way to another computer; it can go once the move ends or you wake it here',
     'archive.why.already': 'It is in the archive already',
 
     // toasts
@@ -89,6 +95,9 @@ export const ARCHIVE_STRINGS: Record<Lang, Record<string, string | string[]>> = 
     'archive.removeHint':
       'Remove from the archive: the record, its card and its reminders go. Claude keeps the conversation',
     'archive.by': 'by {name}',
+    'archive.missing': 'Not shown: the archive on {names} (no answer)',
+    'archive.missingOld': 'Not shown: the archive on {names} (the board there is too old)',
+    'archive.missingUnread': 'Not shown: the archive on {names} (could not be read)',
 
     // tidying up the sleeping ones
     'archive.tidy.menu': 'Archive the sleeping ones',
@@ -130,6 +139,10 @@ export const ARCHIVE_STRINGS: Record<Lang, Record<string, string | string[]>> = 
     'archive.openHint': 'Архив: убранные с доски сессии, найти и вернуть',
     'archive.menuOpen': 'Архив…',
 
+    'archive.why.projectMaster': 'Сессии мастеров проектов остаются на доске',
+    'projectMaster.label': 'Мастер проекта',
+    'projectMaster.offline':
+      'У мастера проекта нет вкладки и записи сна, разбудить его нельзя. Возобновите сессию вручную по SID на её устройстве.',
     'archive.why.starting': 'Ещё запускается',
     'archive.why.notClaude': 'Из архива возвращается только сессия Claude',
     'archive.why.noPane': 'У неё нет панели в herdr',
@@ -140,11 +153,14 @@ export const ARCHIVE_STRINGS: Record<Lang, Record<string, string | string[]>> = 
     'archive.why.report': 'Её ждёт отчёт звонка MokuPilot',
     'archive.why.draft': 'В её поле ввода недописанный текст',
     'archive.why.tasks': 'В ней идёт фоновая команда или Monitor',
+    'archive.why.limit': 'Она ждёт сброса лимита',
     'archive.why.gone': 'В её панели теперь другая сессия',
     'archive.why.exited': 'Она больше не работает в своей панели',
     'archive.why.shellBusy': 'В её панели теперь работает что-то другое',
     'archive.why.herdr': 'herdr не ответил ({why})',
     'archive.why.moving': 'Переносится в другой агент; убрать можно, когда перенос закончится',
+    'archive.why.leaving':
+      'Переносится на другой компьютер; убрать можно, когда перенос закончится или если разбудить её здесь',
     'archive.why.already': 'Она уже в архиве',
 
     'archive.done': '«{name}» в архиве',
@@ -210,6 +226,9 @@ export const ARCHIVE_STRINGS: Record<Lang, Record<string, string | string[]>> = 
     'archive.removeConfirm': 'Убрать?',
     'archive.removeHint': 'Убрать из архива: запись, карточка и напоминания удалятся. Переписку хранит Claude',
     'archive.by': 'убрала {name}',
+    'archive.missing': 'Не показан архив с {names} (нет ответа)',
+    'archive.missingOld': 'Не показан архив с {names} (доска там старой версии)',
+    'archive.missingUnread': 'Не показан архив с {names} (не удалось прочитать)',
 
     'archive.tidy.menu': 'Убрать спящие в архив',
     'archive.tidy.days': ['Спят больше {n} дня', 'Спят больше {n} дней', 'Спят больше {n} дней'],

@@ -4,7 +4,7 @@
 // wait with a session (#295): one dropped for good, or moved to a session on the board, as
 // `board unschedule <id>` and `board schedule --move <id> --session <s>` do.
 import { readArchiveLog } from '../../adapters/archive-store.ts'
-import { publicRecord } from '../../core/archive.ts'
+import { type ArchiveList, newestFirst, publicRecord } from '../../core/archive.ts'
 import { translator } from '../../core/i18n/translator.ts'
 import { t } from '../../core/lang.ts'
 import type { Item } from '../../core/types.ts'
@@ -26,12 +26,16 @@ import {
   undoMs,
 } from '../../services/archive.ts'
 import type { Deps } from '../../services/deps.ts'
+import { nodeArchives } from '../../services/nodes/archive.ts'
+import type { SpendNodesSource } from '../../services/spend.ts'
 import { json, type Route } from '../http.ts'
 
 export interface ArchiveApp extends ReturnApp {
   deps: Deps
   find(key: string): Item | undefined
   refresh(): void
+  /** The nodes whose archives the list has too (#1576); null on a board without any. */
+  nodes?(): SpendNodesSource | null
 }
 
 const OPS: ReadonlySet<unknown> = new Set(['archive', 'return', 'remove'])
@@ -45,10 +49,10 @@ export function archiveRoutes(app: ArchiveApp): Route[] {
     {
       method: 'GET',
       path: '/api/archive',
-      handle: () => {
+      async handle(_req, ctx) {
         const now = Date.now()
         const zone = scheduleZone(deps.cfg.time)
-        return json(200, {
+        const own: ArchiveList = {
           records: listArchive().map(r =>
             publicRecord(r, {
               returning: !!r.returning && returningOn(app.launches, r.returning),
@@ -56,6 +60,14 @@ export function archiveRoutes(app: ArchiveApp): Route[] {
             }),
           ),
           undoMs: undoMs(deps.cfg),
+        }
+        const nodes = ctx.url.searchParams.get('local') === '1' ? null : (app.nodes?.() ?? null)
+        if (!nodes) return json(200, own)
+        const { records, missing } = await nodeArchives(nodes, ctx.relayFrom)
+        return json(200, {
+          ...own,
+          records: newestFirst([...own.records, ...records]),
+          ...(missing.length && { missing }),
         })
       },
     },
@@ -126,7 +138,14 @@ export function archiveRoutes(app: ArchiveApp): Route[] {
               continue
             }
             const paneOnly = !item.session
-            const r = await askArchive(deps, item, { by: immediate ? 'agent' : 'user', grace, tr })
+            const r = await askArchive(deps, item, {
+              by: immediate ? 'agent' : 'user',
+              grace,
+              tr,
+              explicit: immediate,
+              // A session's `board archive` for this computer's session, sent over by its own.
+              keepLimit: body.by === 'agent',
+            })
             if (r.ok) {
               if (immediate) {
                 const { closed } = await closeDue(deps, { keys: [key] })
@@ -176,7 +195,17 @@ export function archiveRoutes(app: ArchiveApp): Route[] {
           } else {
             const r = forgetArchived(key)
             if (r.ok) done.push({ key, name: r.record.name })
-            else failed.push({ key, error: t('closing' in r ? 'archive.err.closing' : 'archive.err.gone') })
+            else
+              failed.push({
+                key,
+                error: t(
+                  'projectMaster' in r
+                    ? 'archive.why.projectMaster'
+                    : 'closing' in r
+                      ? 'archive.err.closing'
+                      : 'archive.err.gone',
+                ),
+              })
           }
         }
         if (body.op === 'archive' && done.length)

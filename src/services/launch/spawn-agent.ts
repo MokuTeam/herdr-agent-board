@@ -41,13 +41,14 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { isAbsolute, resolve } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import { cleanupAgyClone, cloneAgyConversation, probeAgyForkSync } from '../../adapters/agy-fork.ts'
 import { createAgyHome, defaultAgyRoot } from '../../adapters/agy-home.ts'
 import { readCard, removeCard, writeCard } from '../../adapters/cards.ts'
 import { createClaudeHome } from '../../adapters/claude-home.ts'
-import { noDaemonArgs } from '../../adapters/codex-flags.ts'
-import { cachedCodexModels } from '../../adapters/codex-home.ts'
+import { codexStartArgs } from '../../adapters/codex-flags.ts'
+import { cachedCodexModels, codexRoot } from '../../adapters/codex-home.ts'
+import { trustOwnCodexHooks } from '../../adapters/codex-hooks.ts'
 import { asPane, herdr, herdrText, paneProcesses, tabCreateRoot } from '../../adapters/herdr.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { ownerServices } from '../../adapters/owner-services.ts'
@@ -63,22 +64,17 @@ import {
 import { type Env, inheritedProfileDir, loadProfiles } from '../../adapters/profiles.ts'
 import { boardOnPath } from '../../adapters/resume-report.ts'
 import { anySecrets } from '../../adapters/secret-store.ts'
+import { cliWakeHerdr } from '../../adapters/wake-herdr.ts'
 import { AGY_AGENT } from '../../core/agy.ts'
 import { agyForkArgs, MIN_AGY_FORK_VERSION_TEXT } from '../../core/agy-fork.ts'
 import { isSidebarPane } from '../../core/board-pane.ts'
-import { categoryFor } from '../../core/categories.ts'
+import { laneFor } from '../../core/categories.ts'
 import { CODEX_AGENT, CODEX_NAMING, codexHooksReview, codexInputReady, codexPromptAt } from '../../core/codex.ts'
 import { COMPACT_WINDOW_ENV, compactWindowTokens } from '../../core/compact.ts'
-import {
-  agyTrustDialog,
-  importsDialog,
-  keyTowardYes,
-  ownImports,
-  sameFolder,
-  type TrustDialog,
-  trustDialog,
-} from '../../core/dialogs/trust.ts'
+import { codexChoiceDialog, codexHooksMenu, codexUpdateDialog } from '../../core/dialogs/codex-input.ts'
+import { importsDialog, keyTowardYes, ownImports, trustFor } from '../../core/dialogs/trust.ts'
 import { t } from '../../core/lang.ts'
+import { CLAUDE_AGENT } from '../../core/launch/agents.ts'
 import { modelArgs } from '../../core/launch/model.ts'
 import { sameDir, slugName, ticketSlugName, uniqueSlug } from '../../core/launch/names.ts'
 import {
@@ -100,10 +96,13 @@ import {
   type SpawnEnv,
   spawnEnv,
 } from '../../core/profiles.ts'
-import { SESSION_ID, sessionReportArgs } from '../../core/resume.ts'
+import { reportSeq, SESSION_ID, sessionReportArgs } from '../../core/resume.ts'
 import { scrub } from '../../core/secrets.ts'
+import { subId } from '../../core/sub-lanes.ts'
 import type { Card, Category } from '../../core/types.ts'
+import type { ResumeLarge } from '../../core/wake/config.ts'
 import { agyCallerOf, codexCallerOf } from '../own-session.ts'
+import { largeResume } from '../wake/resume-large.ts'
 import type { projectFolders } from './project-folders.ts'
 import { renameLeft, screenNow } from './prompt.ts'
 
@@ -130,7 +129,7 @@ const stringAt = (value: unknown, key: string): string | null =>
   isRecord(value) && typeof value[key] === 'string' ? value[key] : null
 
 /**
- * --trust: Yes on the startup dialog the agent stops at — Claude's folder-trust dialog for `cwd`
+ * --trust: Yes on Claude's trust dialog for `cwd` or its repository,
  * or external imports dialog for the user's own files, or Antigravity's folder-trust dialog for
  * `cwd` (#648). The cursor moves one key at a time as the screen shows it. True when Enter went on
  * Yes; false leaves the dialog to the user.
@@ -144,16 +143,9 @@ async function answerStartup(
 ): Promise<boolean> {
   for (let i = 0; i < 4; i++) {
     const shown = await screen(pane)
-    let d: Pick<TrustDialog, 'options' | 'selected'> | null = null
-    if (kind === AGY_AGENT) {
-      const trust = agyTrustDialog(shown)
-      d = trust && sameFolder(trust.folder, cwd, home) ? trust : null
-    } else {
-      const trust = trustDialog(shown)
-      const imports = importsDialog(shown)
-      d = trust && sameFolder(trust.folder, cwd, home) ? trust : ownImports(imports, claudeDirs, home) ? imports : null
-    }
-    const key = keyTowardYes(d)
+    const trust = trustFor(shown, kind, cwd, home)
+    const imports = kind === AGY_AGENT ? null : importsDialog(shown)
+    const key = keyTowardYes(trust ?? (ownImports(imports, claudeDirs, home) ? imports : null))
     if (key === null) return false
     if (key === '') {
       await herdr(['pane', 'send-keys', pane, 'enter'])
@@ -181,10 +173,9 @@ export async function paneInfo(pane: string, timeoutMs?: number) {
 }
 
 /**
- * On Windows (#888), closes a newly opened spawn tab (or pane) when startup failed before any agent
- * ever came up in it: captures the last 10 non-empty screen lines for error diagnostics first, then
- * closes only if no agent, matching terminal_id, idle foreground, and nothingUnder in the process
- * table. Returns the captured screen tail (or empty string if blank), or null when left open.
+ * Closes a new tab (or pane) on a Codex trust error or if Windows startup failed before any
+ * agent came up (#888). Checks the agent, terminal id, foreground and, when supplied, the
+ * process table. Returns the last 10 non-empty screen lines, or null when left open.
  */
 async function cleanupEmptySpawnTab(
   created: {
@@ -343,7 +334,9 @@ export interface SpawnResult {
 // A card the start wrote before it knew the agent, with nothing on it but what a start writes.
 const START_ONLY = [
   'key',
+  'spawnName',
   'category',
+  'subLane',
   'updatedAt',
   'profileWant',
   'modelWant',
@@ -373,23 +366,38 @@ function moveStartCard(
   profile: string | undefined,
   model: string | undefined,
   forceCategory = false,
+  spawnName?: string,
+  bareLane = false,
 ): void {
   const prior = readCard(carded)
   const category = typeof prior?.category === 'string' && prior.category ? prior.category : undefined
+  // Its sub-lane goes with its lane (#1251); a bare --lane while sub-lanes are on (`bareLane`) is the
+  // lane itself, so one the card had goes.
+  const subLane =
+    category && typeof prior?.subLane === 'string' && prior.subLane ? prior.subLane : bareLane ? '' : undefined
   const profileWant =
     profile ?? (typeof prior?.profileWant === 'string' && prior.profileWant ? prior.profileWant : undefined)
   const modelWant = model ?? (typeof prior?.modelWant === 'string' && prior.modelWant ? prior.modelWant : undefined)
   const parent = typeof prior?.parent === 'string' && prior.parent ? prior.parent : undefined
+  const priorName = typeof prior?.name === 'string' && prior.name ? prior.name : undefined
+  const priorSpawn = typeof prior?.spawnName === 'string' && prior.spawnName ? prior.spawnName : undefined
+  const carriedSpawn = priorSpawn ?? spawnName
   const existing = readCard(target)
+  const priorAt = typeof prior?.updatedAt === 'number' ? prior.updatedAt : 0
+  const existingAt = typeof existing?.updatedAt === 'number' ? existing.updatedAt : 0
+  const writeUserName = !!priorName && (!existing?.name || priorAt >= existingAt)
   const patch = {
-    ...(category && (forceCategory || !existing?.category) && { category }),
+    ...(writeUserName && { name: priorName }),
+    ...(carriedSpawn && !existing?.spawnName && { spawnName: carriedSpawn }),
+    ...(category && (forceCategory || !existing?.category) && { category, ...(subLane !== undefined && { subLane }) }),
     ...(profileWant && { profileWant }),
     ...(modelWant && { modelWant }),
     ...(parent && !existing?.parent && { parent }),
     ...(prior?.serviceStartBy && { serviceStartBy: prior.serviceStartBy }),
   }
   if (Object.keys(patch).length) writeCard(target, patch)
-  if (prior && carded !== target && Object.keys(prior).every(k => START_ONLY.includes(k))) removeCard(carded)
+  const disposable = (k: string): boolean => START_ONLY.includes(k) || k === 'name'
+  if (prior && carded !== target && Object.keys(prior).every(disposable)) removeCard(carded)
 }
 
 /**
@@ -413,8 +421,10 @@ export async function spawnAgent(
     log = () => {},
     profiles,
     categories,
+    subLanes = false,
     callerCwd,
     launcherChild = false,
+    onNode = false,
     env = process.env,
     platform = process.platform,
     home = homedir(),
@@ -424,6 +434,7 @@ export async function spawnAgent(
     onAgent,
     processTable,
     folderPolicy,
+    resumeLarge,
   }: {
     claude?: string[]
     pi?: string[]
@@ -435,12 +446,18 @@ export async function spawnAgent(
     profiles?: Profile[]
     /** Configured categories from config.json (#903): used to check whether `--cwd` matches a lane. */
     categories?: readonly Category[]
+    /** Sub-lanes are on (#1251): the caller's sub-lane goes with its lane, a folder's with the folder's. */
+    subLanes?: boolean
     /** config.json `compact`: default CLAUDE_CODE_AUTO_COMPACT_WINDOW when the card has none. */
     compact?: unknown
+    /** config.json's `wake.resumeLarge`: the answer to a resumed session's large-session question (#1226). */
+    resumeLarge?: ResumeLarge
     /** Tests: the spawning session's folder when its card has no explicit category. */
     callerCwd?: string
     /** True when started by the board's own launcher (the launcher already set the card's lane). */
     launcherChild?: boolean
+    /** This computer's board is a node: what waits here shows on its master too (#805). */
+    onNode?: boolean
     env?: Env
     home?: string
     /** The setup's ticket convention: 14404 -> case-14404. */
@@ -481,6 +498,8 @@ export async function spawnAgent(
   const compactCard = isClaude ? (o.resume ? readCard(o.resume) : o.sessionId ? readCard(o.sessionId) : null) : null
   const compactTokens = isClaude ? compactWindowTokens(compactCard, compact) : null
   // Codex and Antigravity forks have no Claude profile: nothing of the profile's is looked at, the tab's env stays herdr's.
+  if (isCodex && o.pane && o.trust)
+    throw new Error('--trust with --agent codex needs a new tab: --pane keeps its own CODEX_HOME')
   if (isCodex && o.pane && codexHome)
     throw new Error('--pane keeps the env the pane has, so it cannot get CODEX_HOME: leave out --pane to get a new tab')
   const known = isCodex || isAgyFork ? [] : (profiles ?? loadProfiles({ home }))
@@ -505,7 +524,7 @@ export async function spawnAgent(
       : isAgy
         ? [...agy]
         : [...(profileCommand(profile?.command) ?? claude), ...(profile?.args ?? [])]
-  if (isCodex && o.effort) await checkEffort(o.model, o.effort)
+  if (isCodex && o.model && o.effort) await checkEffort(o.model, o.effort)
   // A launch.claude/launch.agy that picks its own session (--resume, --continue, --conversation) cannot resume another one.
   if (o.resume && choosesSession(program))
     throw new Error(
@@ -553,30 +572,48 @@ export async function spawnAgent(
   // Codex picks its own id: none is given.
   const boards = o.keepEnv || o.configDir !== undefined
   const isBoardChild = boards || launcherChild
-  const folderLane = categories?.length ? categoryFor({ categories }, cwd) : null
+  // While sub-lanes are on (#1251) a folder's lane brings its sub-lane, as a caller's card does.
+  const lanes = { categories: categories ?? [], ...(subLanes && { subLanes: true }) }
+  const folderLane = categories?.length ? laneFor(lanes, cwd).lane : null
   let callerLane: string | null = null
+  let callerSub: string | undefined
   if (!o.lane && !folderLane && !isBoardChild && !o.resume) {
     const caller = callerParent(env)
     if (caller) {
-      const cat = readCard(caller)?.category
-      if (typeof cat === 'string' && cat.trim()) callerLane = cat.trim().toLowerCase()
-      else if (env.PI_CODING_AGENT && env.HERDR_PANE_ID) {
+      const card = readCard(caller)
+      const cat = card?.category
+      if (typeof cat === 'string' && cat.trim()) {
+        callerLane = cat.trim().toLowerCase()
+        if (subLanes) callerSub = subId(card?.subLane)
+      } else if (env.PI_CODING_AGENT && env.HERDR_PANE_ID) {
         const p = await paneInfo(env.HERDR_PANE_ID, 5000).catch(() => null)
-        const piCat = p?.session ? readCard(p.session)?.category : undefined
-        if (typeof piCat === 'string' && piCat.trim()) callerLane = piCat.trim().toLowerCase()
+        const piCard = p?.session ? readCard(p.session) : undefined
+        const piCat = piCard?.category
+        if (typeof piCat === 'string' && piCat.trim()) {
+          callerLane = piCat.trim().toLowerCase()
+          if (subLanes) callerSub = subId(piCard?.subLane)
+        }
       }
-      if (!callerLane && categories?.length) callerLane = categoryFor({ categories }, callerCwd ?? process.cwd())
+      if (!callerLane && categories?.length) {
+        const there = laneFor(lanes, callerCwd ?? process.cwd())
+        callerLane = there.lane
+        callerSub = there.sub
+      }
     }
   }
   const cardCategory = o.lane ?? (!isBoardChild && !o.resume && !folderLane && callerLane ? callerLane : undefined)
+  // Its sub-lane, with the lane it gets: the one --lane names ('' for a bare --lane while sub-lanes are
+  // on: the lane itself, so one the card had goes), else the caller's with the caller's lane.
+  const cardSub = o.lane ? (subLanes ? (o.subLane ?? '') : undefined) : cardCategory ? callerSub : undefined
+  const withSub = cardSub !== undefined ? { subLane: cardSub } : {}
   const ownId =
     !isAgy && !isCodex && (!!o.fork || ((!!o.model || !!cardCategory) && !o.resume && !choosesSession(program)))
   const sessionId = ownId ? (o.sessionId ?? randomUUID()) : isAgy ? agyClonedId : o.sessionId
   // The model goes after the profile's arguments: of two --model, Claude, pi and agy take the last.
-  // Codex: the pane's env must reach the session (adapters/codex-flags.ts).
+  // Codex: the pane's env must reach the session, and no update question may stop it (adapters/codex-flags.ts).
   const line = [
     ...program,
-    ...(isCodex ? await noDaemonArgs(program) : []),
+    ...(isCodex ? await codexStartArgs(program) : []),
     ...modelArgs(o.model),
     ...(isCodex ? codexOptions(o) : []),
   ]
@@ -604,6 +641,7 @@ export async function spawnAgent(
 
   // The tab is labelled before Claude runs: a launcher may name things after it (a Telegram topic).
   let pane = o.pane
+  let codexDir = codexRoot(env, home)
   let createdTab: { pane: string; terminal: string | null; workspace: string } | null = null
   if (pane) {
     const p = await paneInfo(pane)
@@ -630,11 +668,16 @@ export async function spawnAgent(
     if (compactTokens !== null) own[COMPACT_WINDOW_ENV] = String(compactTokens)
     // On a node, the env file's variables beside it; a pane given with --pane keeps the env it has.
     const vars = nodeEnv?.(profile?.id ?? DEFAULT_PROFILE)
+    if (isCodex && o.trust) {
+      const configured = codexHome || env.CODEX_HOME
+      if (configured) own.CODEX_HOME = configured
+    }
     const tabEnv = vars && Object.keys(vars).length ? { ...vars, ...own } : Object.keys(own).length ? own : undefined
+    codexDir = tabEnv?.CODEX_HOME || codexDir
     try {
       opened = await tabCreateRoot(workspace ?? '', cwd, label, tabEnv)
     } catch (err) {
-      if (isCodex && codexHome && envRejected(err))
+      if (isCodex && own.CODEX_HOME && envRejected(err))
         throw new Error(
           'herdr cannot set CODEX_HOME for the new tab (--env needs herdr 0.9.5 or newer): nothing was started',
         )
@@ -658,6 +701,16 @@ export async function spawnAgent(
     // there, and the record of an earlier pane of this id (herdr started over) is not this one's.
     if (configDir !== null && profile) recordProfilePane(pane, profile.id, opened.terminal)
     else forgetProfilePane(pane)
+    if (isCodex && o.trust) {
+      try {
+        const { trustCodexProject } = await import('../../adapters/mcp-register.ts')
+        await trustCodexProject(cwd, tabEnv?.CODEX_HOME || join(home, '.codex'))
+      } catch (err) {
+        // No pane run yet. Check the terminal and foreground before closing the new shell.
+        await cleanupEmptySpawnTab(createdTab, null, winPlatform).catch(() => null)
+        throw err
+      }
+    }
   }
   // The profile it is meant to be in, for the board to check against the one its hooks report: a
   // start that leaves the env as herdr makes it too, as herdr's env may point elsewhere; a resume too.
@@ -665,19 +718,23 @@ export async function spawnAgent(
   const service = isOwnerServiceKey(parent) ? ownerServices().find(s => s.key === parent) : undefined
   const by = service && ownerServiceBy(service.name)
   const carded = sessionId ?? o.sessionId ?? o.resume
+  const cardName = !o.resume && o.name.trim() ? o.name.trim() : undefined
   // A fork's card says whose fork it is, and since when: its copied lines are older (core/links.ts).
   // The model and lane it starts with, when asked for or inherited; and the caller that started it, if any.
   const writeCategory =
     cardCategory && (o.lane || (carded ? !readCard(carded)?.category : false)) ? cardCategory : undefined
-  if (carded && (profile || o.model || parent || writeCategory || o.fork))
+  const writeSpawnName = cardName && (carded ? !readCard(carded)?.spawnName : false) ? cardName : undefined
+  if (carded && (writeSpawnName || profile || o.model || parent || writeCategory || o.fork))
     writeCard(carded, {
-      ...(writeCategory && { category: writeCategory }),
+      ...(writeSpawnName && { spawnName: writeSpawnName }),
+      ...(writeCategory && { category: writeCategory, ...withSub }),
       ...(profile && { profileWant: profile.id }),
       ...(o.model && { modelWant: o.model }),
       ...(o.fork && forkCard(o.fork)),
       ...(parent && { parent }),
       ...(by && { serviceStartBy: by }),
     })
+  if (isCodex) trustOwnCodexHooks(codexDir, log)
   let ready = false
   let naming: Naming = isCodex ? CODEX_NAMING : CLAUDE_NAMING
   let kind = 'claude'
@@ -686,12 +743,19 @@ export async function spawnAgent(
   try {
     await herdr(['pane', 'run', pane, command])
 
-    const deadline = Date.now() + o.timeoutSec * 1000
+    let deadline = Date.now() + o.timeoutSec * 1000
     let answered = 0
+    let idleUnconfirmed = false
+    let unread = false
+    // A resumed or forked Claude may ask how to resume a large session (#1226).
+    const large =
+      o.resume || o.fork ? largeResume(cliWakeHerdr, pane, { resumeLarge, name: o.name, now: Date.now }) : null
     // The agent that came up (herdr says): Claude, or pi for a start command that starts it; for
     // --agent codex, Codex and nothing else.
     while (Date.now() < deadline) {
       await pause(1500)
+      idleUnconfirmed = false
+      unread = false
       let p: Awaited<ReturnType<typeof paneInfo>>
       try {
         p = await paneInfo(pane, 10_000)
@@ -711,34 +775,67 @@ export async function spawnAgent(
       naming = own
       kind = p.agent
       session = p.session
+      const held = p.agent === CLAUDE_AGENT ? await large?.step(p.status ?? undefined) : null
+      if (typeof held === 'number') {
+        deadline = Math.max(deadline, held)
+        continue
+      }
+      if (held === 'waiting') {
+        idleUnconfirmed = true
+        continue
+      }
+      // herdr could not show the screen (#1433): nothing is known of it, looked at again.
+      if (held === 'unread') {
+        unread = true
+        continue
+      }
+      if (held === 'blocked') {
+        const after = o.resume
+          ? text
+            ? `send the brief: ${hint(pane, '<brief>')}`
+            : 'the session will resume there'
+          : `${hint(pane, `/rename ${o.name}`)} and send the brief`
+        throw new Error(
+          `Claude in ${pane} waits for the large-session resume dialog. Answer it in that tab, then ${after}.`,
+        )
+      }
       // Codex: herdr calls it idle while its hooks still run and the input takes nothing yet, and a
       // hooks-review screen is no idle either. Only the field on screen counts.
       const shown = isCodex ? await screen(pane) : ''
-      if (isCodex && codexHooksReview(shown))
+      if (isCodex && codexHooksReview(shown)) {
+        // The question at startup, or the list its first answer opens.
+        const how = codexHooksMenu(shown) ? 'Trust all and continue, or Review hooks to see them' : 't, then esc'
         throw new Error(
-          `Codex in ${pane} waits for its hooks to be trusted. Trust them in that tab (t, then esc), then: ${hint(pane, naming.command(o.name))} and send the brief.`,
+          `Codex in ${pane} waits for its hooks to be trusted. Trust them in that tab (${how}), then: ${hint(pane, naming.command(o.name))} and send the brief.`,
         )
+      }
       if ((p.status === 'idle' || p.status === 'done') && (!isCodex || codexInputReady(shown))) {
         ready = true
         break
       }
       if (p.status === 'blocked') {
-        if (o.trust && answered < 4 && (await answerStartup(pane, cwd, home, claudeDirs, kind))) {
+        if (!isCodex && o.trust && answered < 4 && (await answerStartup(pane, cwd, home, claudeDirs, kind))) {
           answered++
           continue
         }
+        // On a node its card asks about that dialog here and on the master (#805): under the name asked for,
+        // which the board gives its session once it has an id (launches.ts moveAskedNames).
+        if (onNode && !isBoardChild && kind === CLAUDE_AGENT && cardName && !p.session && p.terminal)
+          if (trustFor(await screen(pane), kind, cwd, home))
+            writeCard(`pane-${pane}`, { spawnName: cardName, spawnTerminal: p.terminal })
         throw new Error(
           isCodex
-            ? `Codex in ${pane} waits for a dialog (folder trust?). Answer it in that tab, then: ${hint(pane, naming.command(o.name))} and send the brief.`
+            ? `Codex in ${pane} waits for a dialog (${codexUpdateDialog(shown) ? 'its update question: Esc skips it' : 'folder trust?'}). Answer it in that tab, then: ${hint(pane, naming.command(o.name))} and send the brief.`
             : kind === PI_AGENT || kind === AGY_AGENT
               ? `${naming.title} in ${pane} waits for a dialog. Answer it in that tab, then: ${hint(pane, naming.command(o.name))} and send the brief.`
               : `Claude in ${pane} waits for a dialog (folder trust?). Answer it in that tab, then: ${hint(pane, `/rename ${o.name}`)} and send the brief.`,
         )
       }
     }
+    if (!ready && idleUnconfirmed) ready = true
     if (!ready)
       throw new Error(
-        `${isCodex ? 'Codex' : isAgy ? 'Antigravity' : 'Claude'} did not get ready in ${pane} within ${o.timeoutSec} s`,
+        `${isCodex ? 'Codex' : isAgy ? 'Antigravity' : 'Claude'} did not get ready in ${pane} within ${o.timeoutSec} s${unread ? ': herdr could not show its screen' : ''}`,
       )
   } catch (err) {
     if (agyCloneCreated && agyClonedId && !seen) cleanupAgyClone(defaultAgyRoot(env, home), agyClonedId)
@@ -760,35 +857,60 @@ export async function spawnAgent(
       : undefined
   if (knownSession && SESSION_ID.test(knownSession) && !session) {
     try {
-      await herdrText(sessionReportArgs(pane, knownSession, Date.now()), 5000)
+      await herdrText(sessionReportArgs(pane, knownSession, reportSeq()), 5000)
       session = knownSession
     } catch {}
   }
   if (kind === PI_AGENT && carded && isPiSessionFile(session))
-    moveStartCard(carded, session, profile?.id, o.model, !!o.lane)
-  // agy has no pre-assigned --session-id: move the start card's lane, profile and model (or save
-  // --model / lane) onto its conversation card once ready without pinning card.name, so herdr agent
-  // rename and /rename keep working (#650, #663, #903).
+    moveStartCard(carded, session, profile?.id, o.model, !!o.lane, cardName, subLanes && !!o.lane)
+  // agy has no pre-assigned --session-id: move the start card's name, lane, profile and model
+  // onto its conversation card once ready so the Board shows the requested --name even if native
+  // /rename fails or lags (#1248); intentional Board renames still overwrite card.name.
   if (kind === AGY_AGENT && session) {
-    if (!o.resume && carded && carded !== session) moveStartCard(carded, session, profile?.id, o.model, !!o.lane)
-    else if (!o.resume && (o.model || cardCategory)) {
-      const cat = cardCategory && (o.lane || !readCard(session)?.category) ? cardCategory : undefined
-      if (o.model || cat) writeCard(session, { ...(o.model && { modelWant: o.model }), ...(cat && { category: cat }) })
-    } else if (o.resume && o.lane) writeCard(session, { category: o.lane })
+    if (!o.resume && carded && carded !== session)
+      moveStartCard(carded, session, profile?.id, o.model, !!o.lane, cardName, subLanes && !!o.lane)
+    else if (!o.resume && (cardName || o.model || cardCategory)) {
+      const existing = readCard(session)
+      const cat = cardCategory && (o.lane || !existing?.category) ? cardCategory : undefined
+      const writeSpawn = cardName && !existing?.spawnName ? cardName : undefined
+      if (writeSpawn || o.model || cat)
+        writeCard(session, {
+          ...(writeSpawn && { spawnName: writeSpawn }),
+          ...(o.model && { modelWant: o.model }),
+          ...(cat && { category: cat, ...withSub }),
+        })
+    } else if (o.resume && o.lane) writeCard(session, { category: o.lane, ...withSub })
   }
-  if (parent || cardCategory) {
+  if (parent || cardCategory || cardName) {
     const finalKey = session || `pane-${pane}`
     if (finalKey !== carded) {
       const existing = readCard(finalKey)
+      const writeSpawn = cardName && (!!session || (isCodex && !text)) && !existing?.spawnName ? cardName : undefined
       const patch: Partial<Card> = {
+        ...(writeSpawn && { spawnName: writeSpawn }),
         ...(parent && (!existing?.parent || by) && { parent, ...(by && { serviceStartBy: by }) }),
-        ...(cardCategory && !(isCodex && text) && (o.lane || !existing?.category) && { category: cardCategory }),
+        ...(cardCategory &&
+          !(isCodex && text) &&
+          (o.lane || !existing?.category) && { category: cardCategory, ...withSub }),
       }
       if (Object.keys(patch).length) writeCard(finalKey, patch)
     }
   }
 
   const agent = await nameInHerdr(pane, o.name, ticketNames)
+
+  // Check for a startup dialog (e.g. Claude Code Mode, Codex model chooser) BEFORE sending /rename
+  // or the brief, so zero input is typed into an open dialog (#1252).
+  if (!o.resume && kind === 'claude') {
+    const shown = await screenNow(pane)
+    if (shown?.kind === 'dialog')
+      throw new Error(`Claude in ${pane} waits for a dialog. Answer it in that tab, then: ${hint(pane, '<brief>')}`)
+  }
+  if (!o.resume && isCodex) {
+    const codexScreen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 5000).catch(() => '')
+    if (codexScreen && codexChoiceDialog(codexScreen))
+      throw new Error(`Codex in ${pane} waits for a dialog. Answer it in that tab, then: ${hint(pane, '<brief>')}`)
+  }
 
   // /rename runs locally, no turn: herdr never sees it working and calls the prompt stalled. The
   // name is cosmetic and Claude runs by now: no failure for it, or a retry would start a second one.
@@ -850,6 +972,11 @@ export async function spawnAgent(
   // Right after a slash command Claude can drop typed text, and a short turn can end before herdr
   // sees it working: both read as "agent_prompt_stalled". Text still on screen (or a pasted-text
   // chip) gets an Enter; text that vanished is typed again.
+  if (text && !o.resume && isCodex) {
+    const codexScreen = await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 5000).catch(() => '')
+    if (codexScreen && codexChoiceDialog(codexScreen))
+      throw new Error(`Codex in ${pane} waits for a dialog. Answer it in that tab, then: ${hint(pane, '<brief>')}`)
+  }
   if (text && isCodex) await codexBrief(pane, text, hint)
   else if (text) {
     let sent = false
@@ -873,7 +1000,8 @@ export async function spawnAgent(
     if (!sent)
       throw new Error(`The brief did not reach ${naming.title} in ${pane}. Send it by hand: ${hint(pane, '<brief>')}`)
   }
-  if (isCodex && (o.model || cardCategory) && text) await cardCodex(pane, o.model, cardCategory, !!o.lane)
+  if (isCodex && (cardName || o.model || cardCategory) && text)
+    await cardCodex(pane, o.model, cardCategory, !!o.lane, cardName, cardSub)
   return { pane, name: o.name, agent, kind, session }
 }
 
@@ -927,10 +1055,11 @@ function codexOptions(o: SpawnOptions): string[] {
   ]
 }
 
-/** An effort only for a model whose levels Codex's cache lists, as the board's own start checks it. */
-async function checkEffort(model: string | undefined, effort: string): Promise<void> {
-  const levels = model ? (await cachedCodexModels())[model] : undefined
-  if (!model) throw new Error('--effort needs --model: the levels are those of the model')
+/** Check a named model when Codex has populated its cache. On first start Codex checks it. */
+async function checkEffort(model: string, effort: string): Promise<void> {
+  const models = await cachedCodexModels()
+  if (!Object.keys(models).length) return
+  const levels = models[model]
   if (!levels) throw new Error(`--effort: Codex's model list has no model ${model}`)
   if (!levels.includes(effort)) throw new Error(`--effort ${effort}: ${model} takes ${levels.join(', ') || 'none'}`)
 }
@@ -944,12 +1073,21 @@ async function cardCodex(
   model: string | undefined,
   category: string | undefined,
   forceCategory: boolean,
+  name?: string,
+  subLane?: string,
 ): Promise<void> {
   for (let i = 0; i < 20; i++) {
     const { session } = await paneInfo(pane, 5000).catch(() => ({ session: null }))
     if (session) {
-      const cat = category && (forceCategory || !readCard(session)?.category) ? category : undefined
-      if (model || cat) writeCard(session, { ...(model && { modelWant: model }), ...(cat && { category: cat }) })
+      const existing = readCard(session)
+      const cat = category && (forceCategory || !existing?.category) ? category : undefined
+      const writeSpawn = name && !existing?.spawnName ? name : undefined
+      if (writeSpawn || model || cat)
+        writeCard(session, {
+          ...(writeSpawn && { spawnName: writeSpawn }),
+          ...(model && { modelWant: model }),
+          ...(cat && { category: cat, ...(subLane !== undefined && { subLane }) }),
+        })
       return
     }
     await pause(500)

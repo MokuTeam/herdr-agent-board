@@ -18,6 +18,7 @@ import {
   decisionsForNode,
   decisionsSliceOf,
   masterHeldIds,
+  otherDecisionsForNode,
   withMasterDecisions,
 } from '../../src/core/node-decisions.ts'
 import { nodePart } from '../../src/core/node-items.ts'
@@ -67,11 +68,41 @@ describe("the master's part for a node", () => {
   test('in the answer to the node beside the other parts; none while decisions are off on the master', () => {
     const slices = { time: { on: true } } as never
     const master: DecisionsPayload = { items: [row(nodeKey('server-1', S1))], defaulted: [], defaults: false }
-    expect(withNodeDecisions(slices, master, 'server-1')).toEqual({
+    expect(withNodeDecisions(slices, master, 'server-1', 'desk')).toEqual({
       time: { on: true },
       decisions: { items: [row(S1)], defaulted: [], defaults: false },
     } as never)
-    expect(withNodeDecisions(slices, null, 'server-1')).toBe(slices)
+    expect(withNodeDecisions(slices, null, 'server-1', 'desk')).toBe(slices)
+  })
+
+  test("the other machines' questions beside them, in a part an older node does not read (#1574)", () => {
+    const master: DecisionsPayload = {
+      items: [
+        row(S1, { id: 'own' }),
+        row(PI, { id: null, options: [] }),
+        row(nodeKey('server-1', S1)),
+        row(nodeKey('server-2', S2), { id: 'd3' }),
+      ],
+      defaulted: [went(nodeKey('server-1', S2)), went(S2, 'mine'), went(nodeKey('server-2', S1), 'theirs')],
+      defaults: true,
+    }
+    const got = withNodeDecisions({}, master, 'server-1', 'desk')
+    // The node's own part is what it was: an older node's queue does not change.
+    expect(got.decisions).toEqual(decisionsForNode(master, 'server-1'))
+    expect(got.otherDecisions).toEqual({
+      items: [
+        row(nodeKey('desk', S1), { id: 'own' }),
+        row(nodeKey('desk', PI), { id: null, options: [] }),
+        row(nodeKey('server-2', S2), { id: 'd3' }),
+      ],
+      defaulted: [went(nodeKey('desk', S2), 'mine'), went(nodeKey('server-2', S1), 'theirs')],
+      defaults: true,
+    })
+    // They cross the link as they are.
+    const answer = JSON.parse(JSON.stringify({ ok: true, slices: got }))
+    expect(boardSlicesOf(answer)?.otherDecisions).toEqual(got.otherDecisions as DecisionsPayload)
+    // A master that knows no id of its own gives the other nodes' only.
+    expect(otherDecisionsForNode(master, 'server-1', '')?.items.map(r => r.key)).toEqual([nodeKey('server-2', S2)])
   })
 
   test("a payload's parts as every board keeps them carry no decisions (#780's slices unchanged)", () => {
@@ -201,6 +232,27 @@ describe("the node's cards and queue with the master's part", () => {
       row(S1, { id: null, options: [], recommend: null, defaultAt: null }),
       plainAsk,
     ])
+  })
+
+  test("the other machines' questions in the queue's own order, each once; the cards stay as they are (#1574)", () => {
+    const master: DecisionsPayload = { items: [row(S1)], defaulted: [went(S2)], defaults: true }
+    const soon = row(nodeKey('desk', S2), { id: 'd5', defaultAt: ASKED + 60_000 })
+    const older = row(nodeKey('server-2', PI), { id: null, options: [], defaultAt: null, askedAt: ASKED - 5 })
+    const others: DecisionsPayload = {
+      items: [older, soon],
+      defaulted: [{ ...went(nodeKey('desk', S1), 'd6'), at: ASKED }],
+      defaults: true,
+    }
+    const cards = new Map([[S1, held()]])
+    const got = withMasterDecisions([item(S1, carried)], own([row(S1)]), master, cards, others)
+    // A running default first, soonest first; then the rest, oldest first: as the master's queue is.
+    expect(got.decisions?.items).toEqual([soon, row(S1), older])
+    expect(got.decisions?.defaulted.map(d => d.id)).toEqual(['d6', 'd0'])
+    expect(got.items).toEqual([item(S1, carried)])
+    // A master of the version before gives none: the queue it was.
+    expect(withMasterDecisions([], own([row(S1)]), master, cards, undefined)).toEqual(
+      withMasterDecisions([], own([row(S1)]), master, cards),
+    )
   })
 
   test('decisions off on the node: none on show', () => {

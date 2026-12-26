@@ -2,7 +2,8 @@
 import { bgTaskActive, bgTaskLabel, isBgTaskStuck } from '../../../src/core/bg-task.ts'
 import { type ChecklistItem, checklistActive } from '../../../src/core/checklist.ts'
 import type { FormQuestion } from '../../../src/core/dialogs/question-form.ts'
-import type { ScheduleEntry } from '../../../src/core/schedule-rules.ts'
+import { heldByPrompt, type ScheduleEntry } from '../../../src/core/schedule-rules.ts'
+import { stuckOn, stuckWhy } from '../../../src/core/stuck.ts'
 import type { Item, LaunchView, Translator } from '../../../src/core/types.ts'
 import { longWhen, shortWhen } from '../../../src/core/when-format.ts'
 import { attentionTime } from './attention.ts'
@@ -119,6 +120,45 @@ export function cardBgTask(it: Pick<Item, 'bgTasks'>, now: number, t: Translator
   const hint = stuck && bg.stuckMin > 0 ? t('card.bgTaskStuckHint', { min: bg.stuckMin }) : ''
   const tooltip = [label, detail, hint].filter(Boolean).join('\n')
   return { count: bg.count, label, detail, stuck, tooltip }
+}
+
+export interface CardPromptHeld {
+  n: number
+  label: string
+  tooltip: string
+}
+
+/**
+ * What a session's card says when its input box holds unsent text that messages wait behind
+ * (#1327): how many wait. Nothing unless the scheduler flagged them held (the same text there for
+ * HELD_PROMPT_MS) and the session is not at work. The text itself is never shown or touched.
+ */
+export function cardPromptHeld(
+  it: Pick<Item, 'key' | 'status'>,
+  schedules: readonly ScheduleEntry[],
+  t: Translator,
+): CardPromptHeld | null {
+  if (it.status !== 'done' && it.status !== 'idle') return null
+  const n = heldByPrompt(schedules, it.key)
+  return n ? { n, label: t('card.promptHeld', { n }), tooltip: t('card.promptHeldHint') } : null
+}
+
+/**
+ * What a session's card says when what is due for it does not reach it (#1389): how many entries wait,
+ * since when and why, as its senders were told. Nothing before the scheduler says so, nor while the
+ * session is at work, nor beside the line on unsent text, which says it already.
+ */
+export function cardStuck(
+  it: Pick<Item, 'key' | 'status'>,
+  schedules: readonly ScheduleEntry[],
+  now: number,
+  t: Translator,
+): { label: string; tooltip: string } | null {
+  if (it.status === 'working' || cardPromptHeld(it, schedules, t)) return null
+  const s = stuckOn(schedules, it.key)
+  if (!s) return null
+  const label = t('card.stuck', { n: s.n, since: shortWhen(s.since, t, now), why: stuckWhy(s.why, t) })
+  return { label, tooltip: `${label}\n${t('card.stuckHint')}` }
 }
 
 /** "5 min ago" and the like, against the board's clock `now`; nothing for no time. */

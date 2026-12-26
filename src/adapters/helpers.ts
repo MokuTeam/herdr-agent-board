@@ -98,6 +98,12 @@ const countCache = new Map<string, { offset: number; tools: number; seen: Set<st
 const QUIET_MS = 10 * 60_000
 const RECHECK_MS = 30_000
 const checked = new Map<string, { at: number; status: HelperStatus }>() // transcript -> when its files were last looked at
+// A session all of whose helpers are such: what helpersOf made of them, until the first is due for a
+// look, or the folder, or what is known of the session's process, is another (#1450).
+const quietCache = new Map<
+  string,
+  { names: string[]; alive: boolean; since: number | null; until: number; helpers: Helper[] }
+>()
 
 /** A folder's entries, read again only when the folder's time changes. */
 function list(dir: string): string[] {
@@ -281,7 +287,13 @@ export function helpersOf(
   if (!transcript?.endsWith('.jsonl')) return { helpers: [], workflows: [] }
   const sessionDir = transcript.slice(0, -'.jsonl'.length)
   const subagents = join(sessionDir, 'subagents')
+  const names = list(subagents)
+  const kept = quietCache.get(transcript)
+  if (kept?.names === names && kept.alive === alive && kept.since === since && Date.now() < kept.until)
+    return { helpers: [...kept.helpers], workflows: [] }
+  quietCache.delete(transcript)
   const helpers: Helper[] = []
+  let quietUntil = Number.POSITIVE_INFINITY
   const addOne = (dir: string, name: string, workflow: { run: string } | null): void => {
     const m = AGENT_FILE.exec(name)
     if (!m?.[1]) return
@@ -297,11 +309,13 @@ export function helpersOf(
       Date.now() - cached.mtimeMs > QUIET_MS &&
       Date.now() - last.at < RECHECK_MS
     const file = quiet ? cached : readTranscript(path)
-    if (!file) return
+    if (!file) throw new Error('gone')
     const meta = quiet ? (metaCache.get(metaPath)?.meta ?? {}) : readMeta(metaPath)
     const h = describe(id, meta, workflow)
     const status = helperStatus({ meta, tail: file.tail, kind: h.kind, alive, since, mtimeMs: file.mtimeMs })
-    checked.set(path, { at: quiet && last ? last.at : Date.now(), status })
+    const at = quiet && last ? last.at : Date.now()
+    checked.set(path, { at, status })
+    quietUntil = Math.min(quietUntil, quiet ? at + RECHECK_MS : 0)
     helpers.push({
       ...h,
       status,
@@ -323,9 +337,10 @@ export function helpersOf(
   const add = (dir: string, name: string, workflow: { run: string } | null): void => {
     try {
       addOne(dir, name, workflow)
-    } catch {}
+    } catch {
+      quietUntil = 0
+    }
   }
-  const names = list(subagents)
   for (const name of names) add(subagents, name, null)
   // A helper whose turn is over while an agent it started still works is at work too: that
   // agent's notification wakes it.
@@ -381,6 +396,8 @@ export function helpersOf(
     }
   }
   helpers.sort((a, b) => (b.startedAt ?? b.activity) - (a.startedAt ?? a.activity))
+  if (helpers.length && !names.includes('workflows'))
+    quietCache.set(transcript, { names, alive, since, until: quietUntil, helpers: [...helpers] })
   workflows.sort((a, b) => b.startedAt - a.startedAt)
   return { helpers, workflows }
 }
@@ -407,5 +424,5 @@ export async function helperDetail(
 
 /** For tests: forget what was read. */
 export function clearHelperCache(): void {
-  for (const c of [dirCache, metaCache, fileCache, runCache, countCache, checked]) c.clear()
+  for (const c of [dirCache, metaCache, fileCache, runCache, countCache, checked, quietCache]) c.clear()
 }

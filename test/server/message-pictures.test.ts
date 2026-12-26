@@ -1,7 +1,7 @@
 // The message route with files (server/routes/session.ts): a picture among them (Claude Code's own
 // extensions) makes it a message with pictures. On the board's own server Claude then gets the
-// board's Enter once the paste is over (services/paste.ts); on a PC, and for files that are not
-// pictures, the calls are the ones they were.
+// board's Enter once the paste is over (services/paste.ts); on a PC main's look for the Enter after a
+// picture (#1327) instead, and for files that are not pictures the calls are the ones they were.
 import { expect, test } from 'bun:test'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -59,7 +59,8 @@ async function message(box: Sandbox, url: string, headers: Record<string, string
   return {
     result: (await res.json()) as Record<string, unknown>,
     prompts: calls.filter(c => c[1] === 'prompt').length,
-    reads: calls.filter(c => c[1] === 'read').length,
+    // The agent's screen; the route's own look at the pane before it sends (main's) is not counted.
+    reads: calls.filter(c => c[0] === 'agent' && c[1] === 'read').length,
     enters: calls.filter(c => c[1] === 'send-keys').length,
   }
 }
@@ -84,14 +85,12 @@ test('on the board’s own server a picture among the files gets the board’s E
   })
 }, 30_000)
 
-test('a board on a PC sends a picture as before: one screen read, the prompt, no Enter of its own', async () => {
+test('a board on a PC sends a picture as main does (#1327): the prompt once, none of the own server’s Enter', async () => {
   const box = await sandbox()
   claudeIn(box, [EMPTY, PASTING, HELD])
   const { url } = await serveBoard(box, { language: 'en' })
-  expect(await message(box, url, {}, ['054431-screenshot-074431.png'], 'r1')).toEqual({
-    result: { ok: true },
-    prompts: 1,
-    reads: 1,
-    enters: 0,
-  })
+  const { reads, ...sent } = await message(box, url, {}, ['054431-screenshot-074431.png'], 'r1')
+  expect(sent).toEqual({ result: { ok: true }, prompts: 1, enters: 0 })
+  // main looks at the box for its Enter after the paste, as long as it takes (#1327).
+  expect(reads).toBeGreaterThan(1)
 }, 15_000)

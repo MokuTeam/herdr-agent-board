@@ -14,6 +14,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -45,6 +46,7 @@ interface Rig {
   home: string
   profile: string
   state: string
+  deps: NodeBundleDeps
   bundle: NodeBundle
   config: { raw: Record<string, unknown> | null; broken: boolean; writes: number }
   installs: string[]
@@ -58,7 +60,7 @@ interface Rig {
   ): Promise<{ status: number; body: Record<string, unknown> }>
 }
 
-function rig(o: { install?: (dir: string) => { ok: boolean; error: string } } = {}): Rig {
+function rig(o: { install?: (dir: string) => { ok: boolean; error: string }; second?: boolean } = {}): Rig {
   const root = mkdtempSync(join(tmpdir(), 'node-bundle-'))
   const home = join(root, 'home')
   const profile = join(home, '.claude')
@@ -72,6 +74,10 @@ function rig(o: { install?: (dir: string) => { ok: boolean; error: string } } = 
   const installs: string[] = []
   const logs: string[] = []
   const profiles: Profile[] = [{ id: 'default', title: 'Default', dir: profile, color: 'gray', hidden: false }]
+  if (o.second) {
+    mkdirSync(join(home, '.claude-work'))
+    profiles.push({ id: 'work', title: 'Work', dir: join(home, '.claude-work'), color: 'gray', hidden: false })
+  }
   const deps: NodeBundleDeps = {
     dir: state,
     profiles: () => profiles,
@@ -105,6 +111,7 @@ function rig(o: { install?: (dir: string) => { ok: boolean; error: string } } = 
     home,
     profile,
     state,
+    deps,
     bundle,
     config,
     installs,
@@ -481,6 +488,54 @@ describe('refused, with nothing written', () => {
     // Twice the same blob: stored once, the answer the same.
     const bytes = new TextEncoder().encode('a')
     expect(r.bundle.putBlob('default', sha('a'), bytes)).toEqual(r.bundle.putBlob('default', sha('a'), bytes))
+  })
+
+  test('blobs of a sync cut short: the node says it has those that are whole, and only those (#585)', async () => {
+    const r = rig()
+    const texts = ['first', 'second', 'third'] as const
+    const [first, second, third] = texts.map(sha) as [string, string, string]
+    expect(r.bundle.have('default').body).toEqual({ seq: 0, hash: '', files: {}, blobs: [] })
+    for (const t of texts) r.bundle.putBlob('default', sha(t), new TextEncoder().encode(t))
+    expect((r.bundle.have('default').body.blobs as string[]).sort()).toEqual([first, second, third].sort())
+    // A crash: one cut short, one of zeros, a name that is no blob. The board starts again.
+    writeFileSync(join(r.state, 'blobs', second), 'sec')
+    writeFileSync(join(r.state, 'blobs', third), Buffer.alloc(5))
+    writeFileSync(join(r.state, 'blobs', `${first}.1.ab.tmp`), 'fir')
+    const again = createNodeBundle(r.deps)
+    expect(again.have('default').body.blobs).toEqual([first])
+    const files = texts.map(t => ({ path: `skills/${t}.md`, sha256: sha(t), mode: 0o644 }))
+    const manifest = { format: BUNDLE_FORMAT, files, settings: {}, hooks: {}, mcp: {}, board: { sinks: {} } }
+    const commit = () => again.commit('default', { seq: 1, hash: sha('h'), manifest })
+    expect(await commit()).toEqual({ status: 409, body: { error: 'missing-blob', missing: [second, third] } })
+    for (const t of ['second', 'third']) again.putBlob('default', sha(t), new TextEncoder().encode(t))
+    expect((await commit()).status).toBe(200)
+    expect(texts.map(t => read(r, `skills/${t}.md`))).toEqual([...texts])
+    // Committed: they are the files', and not said twice.
+    const have = again.have('default').body
+    expect([Object.keys(have.files as object).length, have.blobs]).toEqual([3, []])
+  })
+
+  test("a commit of one profile leaves the blobs another's sync has sent; old ones nobody names go (#585)", async () => {
+    const r = rig({ second: true })
+    const work = new TextEncoder().encode('for work')
+    r.bundle.putBlob('work', sha('for work'), work)
+    await r.commit(1, { 'CLAUDE.md': 'rules' })
+    const manifest = {
+      format: BUNDLE_FORMAT,
+      files: [{ path: 'CLAUDE.md', sha256: sha('for work'), mode: 0o644 }],
+      settings: {},
+      hooks: {},
+      mcp: {},
+      board: { sinks: {} },
+    }
+    expect((await r.bundle.commit('work', { seq: 1, hash: sha('w'), manifest })).status).toBe(200)
+    // A day later: what a profile has stays, what no sync came back for goes.
+    r.bundle.putBlob('work', sha('left'), new TextEncoder().encode('left'))
+    const old = new Date(Date.now() - 25 * 60 * 60_000)
+    for (const name of readdirSync(join(r.state, 'blobs'))) utimesSync(join(r.state, 'blobs', name), old, old)
+    r.bundle.putBlob('work', sha('new'), new TextEncoder().encode('new'))
+    await r.commit(2, { 'CLAUDE.md': 'rules', 'skills/a.md': 'a' })
+    expect(readdirSync(join(r.state, 'blobs')).sort()).toEqual(['for work', 'rules', 'a', 'new'].map(sha).sort())
   })
 
   test('a profile the node does not have: 404 profile on every route', async () => {

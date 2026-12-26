@@ -16,6 +16,7 @@ import {
   launchMenus,
   launchSlots,
   type Pressed,
+  stillPressed,
   takeoversOf,
 } from '../../web/src/hooks/useLaunch.ts'
 import * as launchModel from '../../web/src/models/launch.ts'
@@ -23,8 +24,8 @@ import { pendingLaunches, placeholderOf } from '../../web/src/models/launch.ts'
 import { boardUi, initialUi } from '../../web/src/state/board-ui.ts'
 import { board, item, renderInBoard } from './support/board.tsx'
 import { type FakeElement, FakeWorld } from './support/fake-dom.ts'
-import { FakeServer, type LaunchScene, launchWorld, OPTIONS, oldLaunch } from './support/launch-sides.tsx'
-import { addButtonTypes, canonical, find, hasClass, parseHtml, reactMarkup } from './support/markup.ts'
+import { FakeServer, type LaunchScene, launchWorld, OPTIONS, oldLaunch, oldMarkup } from './support/launch-sides.tsx'
+import { canonical, find, hasClass, parseHtml, reactMarkup } from './support/markup.ts'
 import { oldCode, oldFunction } from './support/old-app.ts'
 import { asDom, clone, commit, first } from './support/react-commit.ts'
 
@@ -99,13 +100,29 @@ const look = (t: Translator, pressed: Pressed = new Map()): LaunchLook => ({
   pressed: (what, l) => isPressed(pressed, what, l),
 })
 
-const oldMarkup = (html: unknown): string => {
-  const nodes = parseHtml(String(html))
-  addButtonTypes(nodes)
-  return canonical(nodes)
-}
+test('a pressed Trust stays off while the launch is as it was, and is on again when the dialog comes back (#805)', () => {
+  const asks = launch({ state: 'trust', step: 'trust' })
+  const pressed: Pressed = new Map([['trust:L1', JSON.stringify(asks)]])
+  const other = launch({ id: 'L2' })
+  expect(stillPressed(pressed, [other, { ...asks }])).toBe(pressed)
+  expect(isPressed(pressed, 'trust', asks)).toBe(true)
+  const after = stillPressed(pressed, [other, { ...asks, step: 'trusting' }])
+  expect(isPressed(stillPressed(after, [asks]), 'trust', asks)).toBe(false)
+})
 
 describe('the markup of a launch on the board', () => {
+  test('waiting and failed dialogs name the session agent in both languages (#1309)', () => {
+    for (const lang of ['en', 'ru']) {
+      const slots = launchSlots(look(translator(lang)), () => false)
+      for (const [agent, title] of Object.entries({ codex: 'Codex', claude: 'Claude', agy: 'Antigravity' })) {
+        for (const state of ['waiting', 'failed'] as const) {
+          const note = slots.note(launch({ agent, state, step: 'dialog', kind: 'dialog' }))
+          expect(canonical(reactMarkup(note))).toContain(`${title} ${lang === 'en' ? 'asks' : 'о чём-то'}`)
+        }
+      }
+    }
+  })
+
   for (const lang of ['en', 'ru'])
     test(`its card and its lines on a session's card, every state (${lang})`, async () => {
       const t = translator(lang)
@@ -225,6 +242,15 @@ describe('which launches get a card', () => {
       { type: 'settle', items: ITEMS, launches: SERVER, now: NOW },
     )
     expect(ui.launched.map(l => l.id)).toEqual([...local.keys()])
+  })
+
+  test("the page's own goes for the start a node made of it, which has an id of its own (#1574)", () => {
+    const own = launch({ id: 'P1', startedAt: NOW - 1000 })
+    const made = launch({ id: '@server-1:n1', device: 'server-1', asked: 'P1' })
+    expect(pendingLaunches([made], [own], [], NOW)).toEqual([made])
+    // An older node does not say which it made: both, as before.
+    const { asked: _, ...older } = made
+    expect(pendingLaunches([older], [own], [], NOW)).toEqual([older, own])
   })
 
   test('the page forgets its own when one is dismissed; a board without launches keeps them', () => {

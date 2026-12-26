@@ -6,8 +6,12 @@ import {
   calendarConfig,
   eventOf,
   fetchedSources,
+  htmlToPlain,
   inWindow,
+  isResourceEmail,
   joinLinkIn,
+  MAX_DESCRIPTION,
+  MAX_PEOPLE,
   problemsText,
   serverAddress,
   syncWindow,
@@ -191,6 +195,85 @@ test('eventOf: checks each field; an all-day event has dates; a bad time is no e
   const d = eventOf({ id: 'b', title: 'Trip', start: '2026-11-02', end: '2026-11-02' }, 's')
   assert.equal(d?.allDay, true)
   assert.equal(d?.end, '2026-11-03')
+})
+
+test('htmlToPlain: block tags become line breaks, declarations stripped, entities decode once, <word> and http(s) links kept', () => {
+  assert.equal(
+    htmlToPlain('<h1>Agenda</h1><p>First&nbsp;item<br/>Second line</p><ul><li>One</li><li>Two</li></ul>'),
+    'Agenda\n\nFirst item\nSecond line\n\nOne\n\nTwo',
+  )
+  // single-pass entity decoding: &lt;script&gt; stays literal text; real <script> and declarations are stripped
+  assert.equal(
+    htmlToPlain(
+      '<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 3.2//EN"><?xml:namespace prefix = o ?><![if !supportLists]>1. <![endif]><head><title>Ignored</title></head><script>evil()</script><style>.x{}</style><!-- hidden -->Check &lt;script&gt; &amp;lt; and a &lt; b',
+    ),
+    '1. Check <script> &lt; and a < b',
+  )
+  assert.equal(htmlToPlain('Reply <yes> or <no>'), 'Reply <yes> or <no>')
+  assert.equal(
+    htmlToPlain('Contact <alice@example.com> or <https://example.com/a> when 2 < 3 &amp; 4 &#x26; 5 &#38; 6'),
+    'Contact <alice@example.com> or <https://example.com/a> when 2 < 3 & 4 & 5 & 6',
+  )
+  assert.equal(
+    htmlToPlain(
+      '<a href="https://example.com/doc?a=1&amp;b=2">Design doc</a>, <a href="https://example.com">https://example.com</a>, <a href="javascript:alert(1)">Click</a>',
+    ),
+    'Design doc (https://example.com/doc?a=1&b=2), https://example.com, Click',
+  )
+  assert.equal(htmlToPlain('Dash: &ndash; and &mdash;').includes('\u2013'), true)
+  assert.equal(htmlToPlain('x'.repeat(MAX_DESCRIPTION + 50)).length, MAX_DESCRIPTION)
+  // linear time on adversarial 100 KB inputs
+  for (const bad of ['<!--'.repeat(25_000), '<script>'.repeat(15_000), '<a '.repeat(35_000), '<a>'.repeat(35_000)]) {
+    const t0 = performance.now()
+    htmlToPlain(bad)
+    assert.ok(performance.now() - t0 < 250)
+  }
+})
+
+test('eventOf: checks description, organizer and people; excludes resources, caps and preserves old caches', () => {
+  const rich = eventOf(
+    {
+      id: 'r1',
+      start: '2026-11-02T10:00:00Z',
+      end: '2026-11-02T11:00:00Z',
+      description: '<p>Line one<br>Line two</p>',
+      organizer: { name: ' Alice ', email: 'mailto:alice@example.com', response: 'accepted' },
+      people: [
+        { name: 'Alice', email: 'alice@example.com', response: 'accepted' },
+        { name: 'Alice', email: 'ALICE@example.com', response: 'declined' },
+        { name: 'Room 4', email: 'room4@resource.calendar.google.com', response: 'accepted' },
+        { name: 'Bob', email: 'bob@example.com', response: 'tentative', optional: true },
+        { name: 'Invalid', email: 'not an email' },
+        { email: 'carol@example.com', response: 'bogus' },
+      ],
+    },
+    's',
+  )
+  assert.deepEqual(rich, {
+    source: 's',
+    id: 'r1',
+    title: '',
+    start: '2026-11-02T10:00:00Z',
+    end: '2026-11-02T11:00:00Z',
+    allDay: false,
+    description: 'Line one\nLine two',
+    organizer: { name: 'Alice', email: 'alice@example.com' },
+    people: [
+      { name: 'Alice', email: 'alice@example.com', response: 'accepted' },
+      { name: 'Bob', email: 'bob@example.com', response: 'tentative', optional: true },
+      { name: 'Invalid' },
+      { email: 'carol@example.com' },
+    ],
+    attendees: 4,
+    status: 'confirmed',
+  })
+  assert.equal(isResourceEmail('c_188@resource.calendar.google.com'), true)
+  assert.equal(isResourceEmail('alice@example.com'), false)
+  // cap people at MAX_PEOPLE
+  const many = Array.from({ length: MAX_PEOPLE + 10 }, (_, i) => ({ email: `u${i}@example.com` }))
+  const capped = eventOf({ id: 'cap', start: '2026-11-02T10:00:00Z', end: '2026-11-02T11:00:00Z', people: many }, 's')
+  assert.equal(capped?.people?.length, MAX_PEOPLE)
+  assert.equal(capped?.attendees, MAX_PEOPLE)
 })
 
 test('joinLinkIn: Meet, Zoom, Teams in a conference field, a place or HTML; the first text that has one wins', () => {
@@ -556,8 +639,14 @@ test('googleEvents: the detailed text read block by block; the owner’s answer,
     allDay: false,
     zone: NY,
     location: 'https://example.zoom.us/j/111222333?pwd=abc',
+    description: 'Join Zoom Meeting\nhttps://example.zoom.us/j/111222333?pwd=abc',
     join: 'https://example.zoom.us/j/111222333?pwd=abc',
     link: 'https://www.google.com/calendar/event?eid=AAA',
+    organizer: { email: 'host@example.com' },
+    people: [
+      { email: 'host@example.com', response: 'accepted' },
+      { email: 'me@example.com', response: 'declined' },
+    ],
     attendees: 2,
     status: 'confirmed',
     response: 'declined',
@@ -568,11 +657,143 @@ test('googleEvents: the detailed text read block by block; the owner’s answer,
   assert.equal(b?.end, '2026-11-04')
   assert.equal(b?.kind, 'workingLocation')
   assert.equal(b?.location, undefined)
+  assert.equal(b?.description, 'Line one of a note\n- not a head line')
+  assert.deepEqual(b?.organizer, { email: 'me@example.com' })
+  assert.equal(b?.people, undefined)
   assert.equal(b?.attendees, undefined)
   assert.equal(c?.title, 'Review "Q4" plan')
+  assert.equal(c?.description, 'Teams below')
   assert.equal(c?.join, 'https://meet.google.com/abc-defg-hij')
+  assert.deepEqual(c?.organizer, { name: 'A Person', email: 'a@example.com' })
+  assert.deepEqual(c?.people, [
+    { name: 'A Person', email: 'a@example.com', response: 'accepted' },
+    { email: 'me@example.com', response: 'needsAction', optional: true },
+    { email: 'b@example.com', response: 'tentative' },
+  ])
   assert.equal(c?.response, 'needsAction')
   assert.equal(c?.attendees, 3)
+})
+
+test('googleEvents: calendar_helpers.py detailed shape with Original Start Time, No Description, rooms excluded', () => {
+  const text = [
+    "Successfully retrieved 2 events from calendar 'primary' for alice@example.com:",
+    '- "Architecture Sync" (Starts: 2026-11-04T14:00:00-05:00 [America/New_York; weekday: Wednesday; ISO weekday: 3], Ends: 2026-11-04T15:00:00-05:00 [America/New_York; weekday: Wednesday; ISO weekday: 3])',
+    '  Description: <p>Topic: API</p><p>Notes: <b>Bring metrics</b></p>',
+    '  Location: Conf Room A',
+    '  Color ID: 5',
+    '  Recurring Event ID: rec_1',
+    '  Original Start Time: {"dateTime": "2026-11-04T14:00:00-05:00"}',
+    '  Creator: Alice Example <alice@example.com>',
+    '  Organizer: Bob Smith <bob@example.com>',
+    '  Meeting Link: https://meet.google.com/xyz-abcd-efg',
+    '  Attendees: bob@example.com, alice@example.com, room-a@resource.calendar.google.com, carol@example.com',
+    '  Attendee Details: bob@example.com: accepted (organizer)',
+    '    alice@example.com: accepted',
+    '    room-a@resource.calendar.google.com: accepted',
+    '    carol@example.com: declined (optional) (note: "Conflict (organizer)")',
+    '  ID: arch1 | Link: https://www.google.com/calendar/event?eid=ARCH1',
+    '- "Quiet focus" (Starts: 2026-11-04T16:00:00-05:00 [America/New_York; weekday: Wednesday; ISO weekday: 3], Ends: 2026-11-04T17:00:00-05:00 [America/New_York; weekday: Wednesday; ISO weekday: 3])',
+    '  Description: No Description',
+    '  Location: No Location',
+    '  Color ID: None',
+    '  Event Type: focusTime',
+    '  Organizer: Alice Example <alice@example.com>',
+    '  Attendees: None',
+    '  Attendee Details: None',
+    '  ID: foc1 | Link: https://www.google.com/calendar/event?eid=FOC1',
+  ].join('\n')
+  const r = googleEvents(text, { id: 'work', account: 'alice@example.com' })
+  assert.equal(r.events.length, 2)
+  const [arch, focus] = r.events
+  assert.equal(arch?.description, 'Topic: API\n\nNotes: Bring metrics')
+  assert.deepEqual(arch?.organizer, { name: 'Bob Smith', email: 'bob@example.com' })
+  assert.deepEqual(arch?.people, [
+    { name: 'Bob Smith', email: 'bob@example.com', response: 'accepted' },
+    { email: 'alice@example.com', response: 'accepted' },
+    { email: 'carol@example.com', response: 'declined', optional: true },
+  ])
+  assert.equal(arch?.attendees, 3)
+  assert.equal(focus?.description, undefined)
+  assert.equal(focus?.kind, 'focusTime')
+  assert.deepEqual(focus?.organizer, { name: 'Alice Example', email: 'alice@example.com' })
+  assert.equal(focus?.people, undefined)
+})
+
+test('icsEvents: Outlook-shaped, Google-shaped and limited-details VEVENTs', () => {
+  const text = ics(
+    'BEGIN:VEVENT',
+    'UID:outlook-1',
+    'DTSTART;TZID=Eastern Standard Time:20261104T090000',
+    'DTEND;TZID=Eastern Standard Time:20261104T100000',
+    'SUMMARY:Outlook Sprint',
+    'DESCRIPTION:<div>Agenda<br>Review Q4</div><p>Join: <a href="https://teams.microsoft.com/l/meetup-join/19%3ameeting_X/0">Teams</a></p>',
+    'ORGANIZER;CN="Smith\\, Bob":mailto:bob@example.com',
+    'ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;CN="Alice Example":mailto:alice@example.com',
+    'ATTENDEE;ROLE=OPT-PARTICIPANT;PARTSTAT=TENTATIVE;CN="Carol Vance":mailto:carol@example.com',
+    'ATTENDEE;CUTYPE=ROOM;PARTSTAT=ACCEPTED;CN="Room 101":mailto:room101@example.com',
+    'END:VEVENT',
+    'BEGIN:VEVENT',
+    'UID:google-ics-1',
+    'DTSTART;TZID=America/New_York:20261104T110000',
+    'DTEND;TZID=America/New_York:20261104T120000',
+    'SUMMARY:Google ICS Call',
+    'DESCRIPTION:Line 1\\nLine 2\\, with comma',
+    'ORGANIZER;CN=Alice Example:mailto:alice@example.com',
+    'ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;CN=Alice Example:mailto:alice@example.com',
+    'ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=OPT-PARTICIPANT;PARTSTAT=NEEDS-ACTION;CN=Dan Lee:mailto:dan@example.com',
+    'ATTENDEE;CUTYPE=RESOURCE;PARTSTAT=ACCEPTED;CN=Projector:mailto:proj@example.com',
+    'ATTENDEE;CUTYPE=INDIVIDUAL;PARTSTAT=ACCEPTED;CN=Room B:mailto:roomb@resource.calendar.google.com',
+    'END:VEVENT',
+    'BEGIN:VEVENT',
+    'UID:outlook-busy',
+    'DTSTART:20261104T130000Z',
+    'DTEND:20261104T133000Z',
+    'SUMMARY:Busy',
+    'END:VEVENT',
+    'BEGIN:VEVENT',
+    'UID:outlook-alt',
+    'DTSTART:20261104T140000Z',
+    'DTEND:20261104T143000Z',
+    'SUMMARY:Outlook Alt',
+    'DESCRIPTION:   ',
+    'X-ALT-DESC;FMTTYPE=text/html:<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 3.2//EN"><html><head><title>x</title></head><body><?xml:namespace prefix = o ?><p class=MsoNormal><![if !supportLists]>1. <![endif]>Kickoff notes<o:p>&nbsp;</o:p></p></body></html>',
+    'END:VEVENT',
+  )
+  const evs = icsEvents(text, {
+    ...win('2026-11-04T00:00:00Z', '2026-11-05T00:00:00Z'),
+    account: 'alice@example.com',
+  })
+  const outlook = evs.find(e => e.id === 'outlook-1')
+  const google = evs.find(e => e.id === 'google-ics-1')
+  const busy = evs.find(e => e.id === 'outlook-busy')
+  const alt = evs.find(e => e.id === 'outlook-alt')
+
+  assert.equal(
+    outlook?.description,
+    'Agenda\nReview Q4\n\nJoin: Teams (https://teams.microsoft.com/l/meetup-join/19%3ameeting_X/0)',
+  )
+  assert.deepEqual(outlook?.organizer, { name: 'Smith, Bob', email: 'bob@example.com' })
+  assert.deepEqual(outlook?.people, [
+    { name: 'Alice Example', email: 'alice@example.com', response: 'accepted' },
+    { name: 'Carol Vance', email: 'carol@example.com', response: 'tentative', optional: true },
+  ])
+  assert.equal(outlook?.attendees, 2)
+  assert.equal(outlook?.response, 'accepted')
+
+  assert.equal(google?.description, 'Line 1\nLine 2, with comma')
+  assert.deepEqual(google?.organizer, { name: 'Alice Example', email: 'alice@example.com' })
+  assert.deepEqual(google?.people, [
+    { name: 'Alice Example', email: 'alice@example.com', response: 'accepted' },
+    { name: 'Dan Lee', email: 'dan@example.com', response: 'needsAction', optional: true },
+  ])
+  assert.equal(google?.attendees, 2)
+
+  assert.equal(busy?.description, undefined)
+  assert.equal(busy?.organizer, undefined)
+  assert.equal(busy?.people, undefined)
+  assert.equal(busy?.attendees, undefined)
+
+  assert.equal(alt?.description, '1. Kickoff notes')
 })
 
 test('googleEvents: the short form (ID on the head line), no events, and the arguments it is asked with', () => {

@@ -6,12 +6,18 @@
 // `<server>` MCP server in ~/.claude.json, as the old herdr-wake plugin did. There is no
 // `wakeCommand`: every wake is `board resume`.
 
+import { type AlertTo, alertToOf } from '../stuck.ts'
+
 /** Whether wake is on without a `wake` section: it starts with the board on every install. */
 export const WAKE_SHIPPED: boolean = true
 /** Wake's port on 127.0.0.1: its API, and what keeps it to one process. */
 export const WAKE_PORT = 12421
 
 export type TelegramMode = 'off' | 'auto'
+
+/** What the board answers to Claude's large-session resume question (#1226); `ask`: nothing. */
+export const RESUME_LARGE = ['summary', 'full', 'ask'] as const
+export type ResumeLarge = (typeof RESUME_LARGE)[number]
 
 export interface ReaperConfig {
   enabled: boolean
@@ -41,6 +47,9 @@ export interface WakeConfig {
    * beside it, and wakes in a new tab of its workspace (#204); false: its pane stays, `💤 <name>`.
    */
   closePanes: boolean
+  resumeLarge: ResumeLarge
+  /** The session told when another one does not take what is due for it (#1389), or `day`, the MokuPilot day's (#1447); absent: nobody but the senders. */
+  alertTo?: AlertTo
 }
 
 const record = (v: unknown): Record<string, unknown> | null =>
@@ -76,6 +85,7 @@ function switchOf(section: unknown): boolean {
 export function wakeConfig(section: unknown): WakeConfig {
   const w = record(section) ?? {}
   const enabled = switchOf(section)
+  const alertTo = alertToOf(w.alertTo)
   return {
     enabled,
     reaper: reaperConfig(w.reaper),
@@ -89,6 +99,8 @@ export function wakeConfig(section: unknown): WakeConfig {
     pollTimeoutSec: count(w.pollTimeoutSec, 25),
     listSleepingDays: count(w.listSleepingDays, 7),
     closePanes: w.closePanes !== false,
+    resumeLarge: RESUME_LARGE.find(m => m === w.resumeLarge) ?? 'summary',
+    ...(alertTo && { alertTo }),
   }
 }
 

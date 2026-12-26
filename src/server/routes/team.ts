@@ -49,6 +49,7 @@ import { uploadsCheck } from '../../adapters/own-files.ts'
 import {
   addOwnerService,
   ownerServices,
+  setAnswerGrant,
   setAttachmentGrant,
   setLocalAttachmentGrant,
 } from '../../adapters/owner-services.ts'
@@ -56,7 +57,6 @@ import { uploadsDir } from '../../adapters/paths.ts'
 import {
   audit,
   changeAgents,
-  changeDirectoryState,
   readAgents,
   readDirectoryState,
   readDrafts,
@@ -86,6 +86,7 @@ import type { Config } from '../../core/types.ts'
 import { safeName, TEAM_FILE_PATH } from '../../core/upload-name.ts'
 import { threadsConfig } from '../../core/work-threads.ts'
 import { localAttachment, readLocalAttachment } from '../../services/local-attachment-read.ts'
+import { dropWaiting } from '../../services/service-answers.ts'
 import type { TeamConfirm } from '../../services/team-confirm.ts'
 import type { PostFile, PostTarget, TeamService } from '../../services/team-hub.ts'
 import type { TeamRouter } from '../../services/team-router.ts'
@@ -507,6 +508,13 @@ export function teamRoutes(
       ownerServicesChanged?.()
       return { status: 200, body: { ok: true } }
     }
+    if (a.kind === 'owner-service-answers') {
+      if (!setAnswerGrant(a.key, a.allow, Date.now(), a.confirms))
+        return { status: 404, body: { ok: false, error: 'service' } }
+      if (!a.allow) dropWaiting(a.key, a.confirms)
+      ownerServicesChanged?.()
+      return { status: 200, body: { ok: true } }
+    }
     if (a.kind === 'owner-service-attachment-grant') {
       const thread = readThreads()[a.thread]
       if (!thread || thread.archived || thread.createdAt !== a.createdAt)
@@ -612,6 +620,17 @@ export function teamRoutes(
       }
     }
     if (a.kind === 'owner-service-add') return { kind: a.kind, name: a.name }
+    if (a.kind === 'owner-service-answers') {
+      const service = ownerServices().find(s => s.key === a.key)
+      return {
+        kind: a.kind,
+        name: service?.name ?? a.key,
+        allow: a.allow,
+        ...(a.confirms && { confirms: true }),
+        // Stopping the answers stops the confirmations with them, and says so (#1647).
+        ...(!a.allow && !a.confirms && service?.confirmsSince !== undefined && { alsoConfirms: true }),
+      }
+    }
     if (a.kind === 'owner-service-local-attachment-grant') {
       const found = localAttachment(a)
       return {
@@ -960,10 +979,8 @@ export function teamRoutes(
           const key = alias.key
           if (!exposedView(team, router).some(e => e.session.key === key))
             return json(400, { ok: false, error: 'agent' })
-          changeDirectoryState(d => {
-            if (validAlias(alias.name)) d.aliases[key] = alias.name
-            else delete d.aliases[key]
-          })
+          const set = router?.publishAlias(key, validAlias(alias.name) ? alias.name : null)
+          if (set && !set.ok) return json(409, set)
           audit('directory_alias', null, { key, op: alias.name === null ? 'remove' : 'set' })
           onAgents?.()
           syncDirectory()

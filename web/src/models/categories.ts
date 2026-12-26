@@ -3,7 +3,7 @@
 // and the folders it offers to add, delete, usual profile). The editor is components/categories;
 // the server keeps the categories in config.json.
 import { folderSuggestions, sameDir } from '../../../src/core/launch/names.ts'
-import type { BoardCategory, BoardProfile, Swatch } from '../../../src/core/payload.ts'
+import type { BoardCategory, BoardProfile, BoardSubLane, Swatch } from '../../../src/core/payload.ts'
 import type { Item, Translator } from '../../../src/core/types.ts'
 
 // A category titled in Cyrillic gets a latin id agents can type: "Ромашка" -> "romashka".
@@ -88,14 +88,25 @@ export function renamed(c: BoardCategory | undefined, value: string): string | n
 }
 
 /**
- * The lane's folders with one more, as typed (trimmed): `C:\work`, `\\server\share`, `/home/me`
- * and `~/src` alike. The server drops a trailing separator and matches either one
- * (src/adapters/config-file.ts, src/core/categories.ts). Null when nothing is typed, or when the
- * lane has that folder already, however it is written (case, separators, a trailing one).
+ * The folders of a lane, or of a sub-lane (#1315), with one more, as typed (trimmed): `C:\work`,
+ * `\\server\share`, `/home/me` and `~/src` alike. The server drops a trailing separator and matches
+ * either one (src/adapters/config-file.ts, src/core/categories.ts). Null when nothing is typed, or
+ * when it has that folder already, however it is written (case, separators, a trailing one).
  */
-export function withPath(c: BoardCategory, value: string): string[] | null {
+export function withPath(c: Pick<BoardCategory, 'paths'>, value: string): string[] | null {
   const path = value.trim()
   return path && !c.paths.some(p => sameDir(p, path)) ? [...c.paths, path] : null
+}
+
+/**
+ * Who has a folder already that a sub-lane's "+ folder" would add (#1315): its lane, or another of
+ * the lane's sub-lanes, however it is written; null when neither. Added, it would leave one of the
+ * two without sessions (core/categories.ts laneFor: the lane's folders first, then its sub-lanes' in
+ * order, a tie kept by the first).
+ */
+export function subPathTaken(c: BoardCategory, sub: string, path: string): 'lane' | BoardSubLane | null {
+  if (c.paths.some(p => sameDir(p, path))) return 'lane'
+  return (c.subLanes ?? []).find(s => s.id !== sub && s.paths.some(p => sameDir(p, path))) ?? null
 }
 
 /** Where a lane's "+ folder" finds folders to offer: the board's sessions, in the lanes they show in, and recent ones. */
@@ -111,18 +122,27 @@ const OFFERED = 10
 /**
  * What a lane's "+ folder" offers while it is empty, best first: the folders of the lane's sessions,
  * newest first, then of recent sessions, then of the board's other sessions (core/launch/names.ts
- * folderSuggestions, without the lanes' own folders); none the lane has already.
+ * folderSuggestions, without the lanes' own folders); none the lane has already. A sub-lane's
+ * (#1315) offers the same, its lane's sessions first, without the folders `have` names (its own,
+ * its lane's and the other sub-lanes').
  */
-export function laneSuggestions(c: BoardCategory, { sessions, recent }: FolderSources) {
+export function laneSuggestions(
+  c: BoardCategory,
+  { sessions, recent }: FolderSources,
+  have: readonly string[] = c.paths,
+) {
   const offered = folderSuggestions(
     { context: { category: c.id }, categories: [], items: sessions, recent },
-    OFFERED + c.paths.length,
+    OFFERED + have.length,
   )
-  return offered.filter(x => !c.paths.some(p => sameDir(p, x.path))).slice(0, OFFERED)
+  return offered.filter(x => !have.some(p => sameDir(p, x.path))).slice(0, OFFERED)
 }
 
 /** The lane's folders without the one whose × was clicked (by its exact text). */
 export const withoutPath = (c: BoardCategory, path: string): string[] => c.paths.filter(p => p !== path)
+
+/** How long delete asks before it asks no more (a lane's, a sub-lane's). */
+export const CONFIRM_MS = 4000
 
 /** Delete asks first, saying how many sessions then go by their folder. */
 export const confirmText = (sessions: number, t: Translator): string =>

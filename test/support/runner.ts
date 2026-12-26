@@ -21,7 +21,8 @@ type RunnerInput = {
   failPatch?: boolean
   /** send's options (services/actions.ts): a message's `pictures`, say. */
   options?: { free?: boolean; draft?: boolean; pictures?: boolean }
-  opts?: { look?: boolean; anyway?: boolean; urgent?: boolean }
+  /** `allows`: the permission asked elsewhere (`allowedNow`) says yes that many times, then no. */
+  opts?: { look?: boolean; anyway?: boolean; urgent?: boolean; logs?: boolean; allows?: number }
 }
 const input = <T = RunnerInput>(): T => JSON.parse(process.env.TEST_INPUT ?? 'null') as T
 const send = (message: unknown): void => {
@@ -44,10 +45,14 @@ if (mode === 'open') {
   const { item, cfg, text, options, opts } = input()
   // biome-ignore lint/correctness/useHookAtTopLevel: a language setter, not a React hook
   if (cfg.language) (await import('../../src/core/lang.ts')).useLanguage(cfg.language)
+  // `logs`: what the board writes to its log goes to stderr, a line each.
+  const deps = defaultDeps(cfg, opts?.logs ? (line: string) => console.error(line) : undefined)
+  let allows = opts?.allows ?? 0
   const { urgent, ...sendOpts } = opts ?? {}
+  const asked = opts?.allows === undefined ? sendOpts : { ...sendOpts, allowedNow: async () => allows-- > 0 }
   const out = urgent
-    ? await sendUrgent(defaultDeps(cfg), item, text)
-    : await sendText(defaultDeps(cfg), item, text, options || opts ? { ...options, ...sendOpts } : undefined)
+    ? await sendUrgent(deps, item, text)
+    : await sendText(deps, item, text, options || opts ? { ...options, ...asked } : undefined)
   console.log(JSON.stringify(out))
 } else if (mode === 'answer') {
   // services/answer.ts against the fake herdr: a question form, a permission prompt, or one own answer typed.
@@ -65,6 +70,15 @@ if (mode === 'open') {
         : await answerQuestions({ claude: defaultClaudeHome() }, item, body)
   console.log(JSON.stringify(out ?? null))
 } else if (mode === 'server') {
+  // TEST_COUNT_PARSES: each refresh asked for says how many JSON texts the board had parsed by its end.
+  let parsed = 0
+  if (process.env.TEST_COUNT_PARSES) {
+    const parse = JSON.parse
+    JSON.parse = (text, reviver) => {
+      parsed++
+      return parse(text, reviver)
+    }
+  }
   const { startServer } = await import('../../src/server/app.ts')
   const { defaultDeps } = await import('../../src/services/deps.ts')
   const given = input<Config>()
@@ -98,6 +112,9 @@ if (mode === 'open') {
   const probeMs = Number(process.env.TEST_PROBE_MS) || undefined
   const { gatherFacts } = await import('../../src/adapters/setup-facts.ts')
   const deps = defaultDeps(cfg, text => send({ log: text }))
+  // TEST_START_GATE: starts and wakes take their turn, as entrypoints/server.ts has it.
+  if (process.env.TEST_START_GATE)
+    deps.startGate = (await import('../../src/services/start-gate.ts')).startGateFor(() => deps.cfg)
   const server = await startServer({
     deps,
     ...(live && { port: Number(given.port) }),
@@ -124,7 +141,7 @@ if (mode === 'open') {
   process.on('message', async message => {
     if (message === 'refresh') {
       await server.refresh()
-      send({ refreshed: true })
+      send({ refreshed: true, ...(process.env.TEST_COUNT_PARSES && { parsed }) })
     }
   })
 } else if (mode === 'cli') {

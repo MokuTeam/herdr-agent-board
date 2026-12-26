@@ -11,14 +11,22 @@
 // A body-gated path (#786: a move to a device, a bulk request naming another machine's session)
 // goes up only when its body says so, with this computer's own sessions named by their prefixed
 // keys; the rest stays with this board's own routes, as before.
+//
+// Another machine's terminal (#830) goes up like its session, the owner's only. Its stream takes this
+// board's file token here, as its own terminals do (server/routes/terminal.ts); the token stays here.
+// So does the view of its browser tabs (#1605), and so do that session's files, tasks and secret form
+// (#1573), which name it beside their path.
 import { createHash, randomBytes } from 'node:crypto'
 import { knobMs } from '../../adapters/pacing.ts'
+import { browserViewOn } from '../../core/browser-view.ts'
+import { t } from '../../core/lang.ts'
 import {
   IDEMPOTENCY_HEADER,
   isIdemKey,
   isRelayId,
   nodeBulkBody,
   plainPath,
+  queryKey,
   RELAY_BODY_MAX,
   RELAY_ERRORS,
   RELAY_INLINE_BYTES,
@@ -35,8 +43,12 @@ import {
   relayMatch,
   SESSION_HEADER,
 } from '../../core/master-relay.ts'
+import { deviceKey, nodeQuery } from '../../core/node-proxy.ts'
 import { nodeConfig, nodesConfig } from '../../core/nodes.ts'
+import { longSpendQuery, SPEND_LONG_MS, SPEND_SHORT_MS } from '../../core/spend.ts'
 import type { Config, Item } from '../../core/types.ts'
+import { MAX_UPLOAD } from '../../core/upload-name.ts'
+import { terminalOn } from '../terminals.ts'
 import type { Answer } from './bundle.ts'
 
 /** What the relay needs of the route that called it (server/http.ts RouteContext). */
@@ -47,7 +59,7 @@ export interface RelayCaller {
   search: string
   /** Through one of this board's remote listeners (Tailscale, serve, tunnel). */
   remote: boolean
-  refuse(guard: 'board-header' | 'origin'): Response | null
+  refuse(guard: 'board-header' | 'origin' | 'fs-token'): Response | null
 }
 
 export interface MasterRelay {
@@ -77,6 +89,8 @@ export interface MasterRelayDeps {
   headMs?: number
   /** Head wait for slow move entries (tests set it). */
   moveHeadMs?: number
+  /** How long a terminal's stream may bring nothing, not even its ping, before it ends (tests set it). */
+  termQuietMs?: number
   /** The most bytes a streamed answer keeps for a slow caller before the master waits. */
   streamQueueBytes?: number
   /**
@@ -89,24 +103,33 @@ export interface MasterRelayDeps {
 interface Waiting {
   resolve(res: Response): void
   timer: ReturnType<typeof setTimeout>
-  /** A large body, until the master fetched it. */
+  /** A body the master fetches: a large one, or a terminal's; gone with its caller. */
   body?: Uint8Array<ArrayBuffer>
   /** The caller went away. */
   signal: AbortSignal
   /** A write: once sent, its outcome is unknown when no answer comes. */
   write: boolean
+  /** Its streamed answer ends once nothing came for this long. */
+  quietMs?: number
   onAbort(): void
 }
 
 interface Sink {
   write(bytes: Uint8Array, signal?: AbortSignal): Promise<boolean>
-  end(): void
+  /** All of it is here; `broken`: the master could not send the rest. */
+  end(broken?: boolean): void
   abort(): void
 }
 
-const DEFAULT_HEAD_MS = 30_000
+const DEFAULT_HEAD_MS = SPEND_SHORT_MS.relay
 const DEFAULT_STREAM_QUEUE_BYTES = 1024 * 1024
 const PING_MS = 20_000
+/**
+ * Three pings of a terminal's stream (services/terminals.ts, every 15 s), or two of a browser tab's
+ * (server/routes/browser.ts, every 20 s), not come: the link to the master went quiet without closing,
+ * and the page's screen would stand still with no word why.
+ */
+const TERM_QUIET_MS = 45_000
 
 const jsonRes = (status: number, body: unknown): Response =>
   new Response(JSON.stringify(body), {
@@ -200,37 +223,50 @@ export function createMasterRelay(deps: MasterRelayDeps): MasterRelay {
     return clients.size > 0
   }
 
-  /** Who the caller is, or the refusal (core/master-relay.ts, "Who a relayed request is"). */
-  function whoOf(req: Request, method: string): RelayWho | Response {
+  /** Who the caller is, or the refusal (core/master-relay.ts, "Who a relayed request is"); `ownerOnly`: what a session is told. */
+  function whoOf(req: Request, method: string, ownerOnly?: string): RelayWho | Response {
     const named = req.headers.get(SESSION_HEADER)
     if (named === null) return { kind: 'owner' }
     const word = named.trim()
     const item = word ? deps.items().find(i => i.key === word || String(i.session ?? '') === word) : undefined
     if (!item) return refused(403, RELAY_ERRORS.session)
+    if (ownerOnly) return refused(403, ownerOnly)
     if (method !== 'GET') return refused(403, RELAY_ERRORS.sessionWrite)
     return { kind: 'session', key: item.key }
   }
 
   /** A streamed answer: its body for the caller, and the master's chunks written into it at the caller's pace. */
-  function sinkFor(id: string, signal: AbortSignal): { body: ReadableStream<Uint8Array>; sink: Sink } {
+  function sinkFor(
+    id: string,
+    signal: AbortSignal,
+    { quietMs = 0, file = false }: { quietMs?: number | undefined; file?: boolean } = {},
+  ): { body: ReadableStream<Uint8Array>; sink: Sink } {
     const queue: Uint8Array[] = []
     let queued = 0
     let ended = false
     let eof = false
     let controller: ReadableStreamDefaultController<Uint8Array> | null = null
     const drained: (() => void)[] = []
+    let quiet: ReturnType<typeof setTimeout> | undefined
+    const heard = (): void => {
+      clearTimeout(quiet)
+      if (quietMs && !ended) quiet = setTimeout(() => finish(true), quietMs)
+    }
     const wake = (): void => {
       for (const fn of drained.splice(0)) fn()
     }
-    const finish = (tellMaster: boolean): void => {
+    const finish = (tellMaster: boolean, broken = false): void => {
       if (ended) return
       ended = true
+      clearTimeout(quiet)
       queue.length = 0
       queued = 0
       sinks.delete(id)
       signal.removeEventListener('abort', onAbort)
+      // Half a file is never a whole one: its caller sees that it broke off (#1573).
       try {
-        controller?.close()
+        if (broken && file) controller?.error(new Error('the master did not send the rest'))
+        else controller?.close()
       } catch {}
       wake()
       if (tellMaster && clients.size) emit('close', { id })
@@ -266,6 +302,7 @@ export function createMasterRelay(deps: MasterRelayDeps): MasterRelay {
     const sink: Sink = {
       async write(bytes, sig) {
         if (ended || eof || sig?.aborted) return false
+        heard()
         queue.push(bytes)
         queued += bytes.byteLength
         flush()
@@ -284,15 +321,17 @@ export function createMasterRelay(deps: MasterRelayDeps): MasterRelay {
         }
         return !ended && !sig?.aborted
       },
-      end() {
+      end(broken = false) {
+        if (broken && file) return finish(false, true)
         if (ended || eof) return
         eof = true
         sinks.delete(id)
         flush()
       },
-      abort: () => finish(false),
+      abort: () => finish(false, true),
     }
     if (!ended) sinks.set(id, sink)
+    heard()
     return { body, sink }
   }
 
@@ -301,18 +340,29 @@ export function createMasterRelay(deps: MasterRelayDeps): MasterRelay {
       if (!enabled()) return undefined
       const match = relayMatch(req.method, caller.rawPath, skip)
       if (!match) return undefined
-      if (match.kind === 'table' && deps.stays?.(match.entry, caller.rawPath, caller.search)) return undefined
+      const entry = match.kind === 'table' ? match.entry : undefined
+      if (entry && deps.stays?.(entry, caller.rawPath, caller.search)) return undefined
+      const term = match.kind === 'keyed' ? match.term : undefined
+      const browser = match.kind === 'keyed' && !!match.browser
+      // The terminal, or the browser view, turned off here: this board's own route says so.
+      if (term && !(browser ? browserViewOn(deps.cfg) : terminalOn(deps.cfg))) return undefined
       // A body-gated entry (#786): its body decides, read from a copy so a body that stays here
       // reaches this board's own route whole.
       let gated: Uint8Array<ArrayBuffer> | null = null
-      if (match.kind === 'table' && match.entry.when) {
+      if (entry?.when === 'key') {
+        const named = queryKey(caller.search)
+        if (!named || skip(named.device)) return undefined
+      } else if (entry?.when) {
         const self = nodeConfig(deps.cfg.node)?.id ?? ''
         const copy = await bodyUpTo(req.clone(), RELAY_BODY_MAX)
         let body: unknown = null
         try {
           body = copy ? JSON.parse(new TextDecoder().decode(copy)) : null
         } catch {}
-        if (!copy || !self || !relayBodyWants(match.entry.when, caller.rawPath, body, self)) return undefined
+        if (!copy || !self || !relayBodyWants(entry.when, caller.rawPath, body, self)) return undefined
+        // A session of a node of this board's own, when it is a master too: its own node proxy's.
+        const named = deviceKey((body as Record<string, unknown>).key)
+        if (named && skip(named.device)) return undefined
         const own = (target: string): string | null => {
           const want = target.toLowerCase()
           const items = deps.items()
@@ -332,9 +382,27 @@ export function createMasterRelay(deps: MasterRelayDeps): MasterRelay {
         const no = caller.refuse('board-header') ?? caller.refuse('origin')
         if (no) return no
       }
-      const who = whoOf(req, req.method)
+      // A page here may be shown on another computer (a forwarded port): this one is not for it.
+      if (entry?.noPage && req.headers.has('origin')) return refused(403, RELAY_ERRORS.remote)
+      const tokened = term === 'stream' || term === 'tabs' || !!entry?.token
+      if (tokened) {
+        const no = caller.refuse('fs-token') ?? (browser ? caller.refuse('origin') : null)
+        if (no) return no
+      }
+      const who = whoOf(
+        req,
+        req.method,
+        browser
+          ? RELAY_ERRORS.sessionBrowser
+          : term
+            ? RELAY_ERRORS.sessionTerm
+            : entry?.ownerOnly
+              ? RELAY_ERRORS.sessionFile
+              : undefined,
+      )
       if (who instanceof Response) return who
-      if (caller.rawPath.length + caller.search.length > RELAY_PATH_MAX) return refused(414, RELAY_ERRORS.tooBig)
+      const search = term || tokened ? nodeQuery(new URLSearchParams(caller.search), ['t']) : caller.search
+      if (caller.rawPath.length + search.length > RELAY_PATH_MAX) return refused(414, RELAY_ERRORS.tooBig)
       // A path in a spelling the master does not take is refused here, at once.
       if (!plainPath(caller.rawPath)) return refused(400, RELAY_ERRORS.path)
       const given = req.headers.get(IDEMPOTENCY_HEADER)
@@ -343,7 +411,11 @@ export function createMasterRelay(deps: MasterRelayDeps): MasterRelay {
       let bytes: Uint8Array<ArrayBuffer> | null = new Uint8Array(0)
       if (gated) bytes = gated
       else if (write) {
-        bytes = await bodyUpTo(req, relayBodyMax(req.method, caller.rawPath))
+        const max = relayBodyMax(req.method, caller.rawPath)
+        bytes = await bodyUpTo(req, max)
+        // An upload is refused in the words of this board's own (server/uploads.ts).
+        if (!bytes && max === MAX_UPLOAD)
+          return jsonRes(413, { ok: false, error: t('err.upload.big', { mb: MAX_UPLOAD >> 20 }) })
         if (!bytes) return refused(413, RELAY_ERRORS.tooBig)
       }
       const headers: Record<string, string> = {}
@@ -352,20 +424,27 @@ export function createMasterRelay(deps: MasterRelayDeps): MasterRelay {
         if (v !== null) headers[name] = v
       }
       const id = newId()
-      const large = bytes.byteLength > RELAY_INLINE_BYTES
+      // What opens, closes or types into a terminal (#830) or a browser tab, an empty body too, is always
+      // asked for: with the stream held up, its caller may give up on it first, and late keys must not be typed.
+      const fetched = term === 'write' || bytes.byteLength > RELAY_INLINE_BYTES
       const sent: RelayRequest = {
         id,
         method: req.method as RelayRequest['method'],
-        path: `${caller.rawPath}${caller.search}`,
+        path: `${caller.rawPath}${search}`,
         headers,
         who,
         ...(write && { idem: given ?? newId() }),
-        ...(write && bytes.byteLength > 0 && !large && { body: Buffer.from(bytes).toString('base64') }),
-        ...(large && { hasBody: true as const, bodySha: createHash('sha256').update(bytes).digest('hex') }),
+        ...(write && bytes.byteLength > 0 && !fetched && { body: Buffer.from(bytes).toString('base64') }),
+        ...(fetched && { hasBody: true as const, bodySha: createHash('sha256').update(bytes).digest('hex') }),
+        ...(term === 'write' && { at: Date.now() }),
       }
-      const entryHeadMs = match.kind === 'table' ? match.entry.headMs : undefined
-      const waitMs =
+      const entryHeadMs = entry?.headMs
+      let waitMs =
         entryHeadMs !== undefined ? (deps.moveHeadMs ?? knobMs('BOARD_RELAY_MOVE_HEAD_MS', entryHeadMs)) : headMs
+      // Allow the master to finish waiting for long reports from other devices.
+      if (entry?.group === 'spend' && longSpendQuery(new URLSearchParams(caller.search))) {
+        waitMs = Math.max(headMs, SPEND_LONG_MS.relay)
+      }
       return new Promise<Response>(resolve => {
         const onAbort = (): void => {
           const w = waiting.get(id)
@@ -389,7 +468,8 @@ export function createMasterRelay(deps: MasterRelayDeps): MasterRelay {
           signal: req.signal,
           onAbort,
           write,
-          ...(large && { body: bytes as Uint8Array<ArrayBuffer> }),
+          ...(term === 'stream' && { quietMs: deps.termQuietMs ?? TERM_QUIET_MS }),
+          ...(fetched && { body: bytes as Uint8Array<ArrayBuffer> }),
         })
         req.signal.addEventListener('abort', onAbort, { once: true })
         if (!emit('req', sent)) {
@@ -458,7 +538,8 @@ export function createMasterRelay(deps: MasterRelayDeps): MasterRelay {
         w.resolve(new Response(bytes?.byteLength ? bytes : null, { status: head.status, headers }))
         return { status: 200, body: { ok: true } }
       }
-      const { body } = sinkFor(id, w.signal)
+      const file = !(head.headers['content-type'] ?? '').toLowerCase().startsWith('text/event-stream')
+      const { body } = sinkFor(id, w.signal, { quietMs: w.quietMs, file })
       w.resolve(new Response(body, { status: head.status, headers }))
       return { status: 200, body: { ok: true } }
     },
@@ -476,7 +557,7 @@ export function createMasterRelay(deps: MasterRelayDeps): MasterRelay {
         }
       }
       if (c.error) deps.log(`master relay: the master ended a stream: ${c.error}`)
-      if (c.done || c.error) sink.end()
+      if (c.done || c.error) sink.end(!!c.error)
       return { status: 200, body: { ok: true } }
     },
 

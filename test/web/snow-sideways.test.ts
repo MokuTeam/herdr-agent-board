@@ -71,14 +71,26 @@ const scrollTo = (x: number) => {
   board.dispatchEvent(new dom.window.Event('scroll'))
 }
 
-/** What SnowCanvas.tsx does at a measure: the layers sized for the page, then the cards into the grid. */
+/** Whether the board's left edge was asked for at the last measure. */
+let askedLeft = false
+
+/**
+ * What SnowCanvas.tsx does at a measure: whether the board scrolls sideways, read first; the layers
+ * sized for the page, then for the board's box; then the cards into the grid.
+ */
 function measure(seed = false): boolean {
+  askedLeft = false
+  const off = snow.fit(() => {
+    askedLeft = true
+    return BOARD.left
+  })
   resizeGrid(world, PAGE.w, PAGE.h)
   heapCanvas.width = world.cols * SCALE
   heapCanvas.height = world.capRows * SCALE
-  heaps.style.width = `${PAGE.w}px`
-  icicles.style.width = `${PAGE.w}px`
-  const off = snow.fit(BOARD.left)
+  // As main's measure: the page's width written only when it changed (here, once).
+  if (!heaps.style.width) heaps.style.width = `${PAGE.w}px`
+  if (!icicles.style.width) icicles.style.width = `${PAGE.w}px`
+  snow.place(PAGE.w)
   // The page has the cards right of the panel; the grid, from the board's edge.
   const rects = [DONE, IDLE].map(r => ({ ...r, left: r.left + BOARD.left - off }))
   syncCards(world, rects, { seed })
@@ -111,7 +123,16 @@ beforeEach(() => {
     canvas.getContext = (() => p.ctx) as unknown as typeof canvas.getContext
   }
   world = createSnowWorld(PAGE.w, PAGE.h, { prefill: false })
-  snow = sidewaysSnow(world, { board, heaps, heapCanvas, icicles, icicleCanvas, floorCanvas })
+  snow = sidewaysSnow(world, {
+    board,
+    heaps,
+    heapCanvas,
+    heapCtx: heapCanvas.getContext('2d') as CanvasRenderingContext2D,
+    heapSurface: heapCanvas,
+    icicles,
+    icicleCanvas,
+    floorCanvas,
+  })
   board.addEventListener('scroll', snow.along)
 })
 afterEach(() => {
@@ -199,6 +220,31 @@ describe('a board that scrolls sideways', () => {
     expect(Math.max(...drawn)).toBeGreaterThanOrEqual(floorTileRow(world))
   })
 
+  test('the band of a long page and the board’s scroll move the canvases together', () => {
+    html().setAttribute('data-stairs', 'aside')
+    measure(true)
+    snow.band(256)
+    expect([heapCanvas.style.transform, icicleCanvas.style.transform]).toEqual([
+      'translateY(256px)',
+      'translateY(256px)',
+    ])
+    scrollTo(360)
+    expect([heapCanvas.style.transform, icicleCanvas.style.transform]).toEqual([
+      'translate(-360px, 256px)',
+      'translate(-360px, 256px)',
+    ])
+    // The floor's tiles come off the heaps' canvas where the band has them.
+    const heapPen = pens.get(heapCanvas)
+    if (!heapPen) throw new Error('no pen')
+    heapPen.calls.length = 0
+    html().setAttribute('data-stairs', '')
+    expect(measure()).toBe(true)
+    expect(heapCanvas.style.transform).toBe('translateY(256px)')
+    const row = floorTileRow({ ...world, cardX: 0 })
+    expect(heapPen.calls[0]?.[0]).toBe('clearRect')
+    expect(heapPen.calls[0]?.[2]).toBe(Math.max(0, row * TILE * SCALE - Math.round((256 * SCALE) / CELL)))
+  })
+
   test('what falls from the cards is drawn where they are, inside the board alone', () => {
     html().setAttribute('data-stairs', 'aside')
     measure(true)
@@ -227,6 +273,9 @@ describe('what a flake and the pointer meet after a scroll', () => {
     phase: 0,
     opacity: 1,
     seed: 1,
+    variant: 0,
+    angle: 0,
+    spin: 0,
   })
   /** Whether any flake lands that is right over the heap of `id` as the window has it, from `x0` to `x1`. */
   const lands = (x0: number, x1: number, id: string): boolean => {
@@ -290,6 +339,8 @@ describe('any other board', () => {
     test(`${how}: the layers are the page’s, the floor on the heaps’ canvas, a scroll does nothing`, () => {
       set()
       expect(measure(true)).toBe(false)
+      // Nothing of the board's place is read for it.
+      expect(askedLeft).toBe(false)
       scrollTo(120)
       expect([heaps.style.left, heaps.style.width, icicles.style.left]).toEqual(['', '1100px', ''])
       expect([heapCanvas.style.transform, icicleCanvas.style.transform, world.cardX]).toEqual(['', '', 0])

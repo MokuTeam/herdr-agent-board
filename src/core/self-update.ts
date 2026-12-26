@@ -49,11 +49,13 @@ export type SkipReason =
   | 'diverged'
   | 'lockfiles'
   | 'busy'
+  | 'call'
+  | 'move'
   | 'restart'
   | 'running'
 
 /** Why an update that started did not end well. */
-export type FailReason = 'install' | 'merge' | 'installer' | 'not-back' | 'wake'
+export type FailReason = 'install' | 'page' | 'merge' | 'installer' | 'not-back' | 'wake'
 
 export const SKIP_REASONS: readonly SkipReason[] = [
   'node',
@@ -67,10 +69,12 @@ export const SKIP_REASONS: readonly SkipReason[] = [
   'diverged',
   'lockfiles',
   'busy',
+  'call',
+  'move',
   'restart',
   'running',
 ]
-export const FAIL_REASONS: readonly FailReason[] = ['install', 'merge', 'installer', 'not-back', 'wake']
+export const FAIL_REASONS: readonly FailReason[] = ['install', 'page', 'merge', 'installer', 'not-back', 'wake']
 
 /** One check, as the state file keeps it. */
 export interface UpdateRecord {
@@ -103,9 +107,23 @@ export interface PendingUpdate {
   wake: boolean
 }
 
+/** What holds an update until it ends, whoever asked for it: a call (#1024), a session's move to another device (#1467). */
+export const isHeld = (reason: UpdateRecord['reason']): boolean => reason === 'call' || reason === 'move'
+
+/** An update a call or a move holds (#1024, #1467), kept until a check gets past it: as it was asked for, and since when it waits. */
+export interface HeldUpdate {
+  since: number
+  byHand: boolean
+  /** Who asked, in the log's words. */
+  by?: string
+  /** The owner was told that it waits for long. */
+  told?: boolean
+}
+
 export interface UpdateState {
   /** The last check, whatever came of it. */
   last?: UpdateRecord
+  held?: HeldUpdate
   /** The last check that updated: what came in last time. */
   lastUpdate?: UpdateRecord
   pending?: PendingUpdate
@@ -125,6 +143,8 @@ export interface UpdateState {
 export const BACK_MS = 3 * 60_000
 /** A check that waited on a launch in flight is tried again this soon. */
 export const BUSY_RETRY_MS = 5 * 60_000
+/** A board that could update and did not for this long is said to the owner: this one, or a device (services/nodes/update.ts). */
+export const BEHIND_MS = 3 * 60 * 60_000
 const HOUR = 60 * 60_000
 
 /** The checkout as it is before the fetch. */
@@ -175,6 +195,9 @@ export const INSTALLER_INPUTS = [
   'src/core/install-plan.ts',
   'src/core/agy-hooks.ts',
   'src/adapters/agy-hooks.ts',
+  'src/core/codex-hooks.ts',
+  'src/adapters/codex-hooks.ts',
+  'src/adapters/codex-dedicated.ts',
   'src/adapters/hook-settings.ts',
   'src/core/mcp-register.ts',
   'src/adapters/mcp-register.ts',
@@ -270,6 +293,15 @@ export function firstLines(text: string, n = 6): string {
     .slice(0, 800)
 }
 
+const NOT_DONE =
+  /\bnot (?:changed|installed|recorded|registered|refreshed):|hook not trusted|version unknown or untested/
+/** The installer's lines on what it could not do while the rest went through: they go to the log (#711). */
+export const notDone = (detail: string): string[] =>
+  detail
+    .split(/\r?\n/)
+    .filter(l => NOT_DONE.test(l))
+    .map(l => l.trim())
+
 /** A short commit for messages. */
 export const shortSha = (sha: string | undefined): string => (sha ?? '').slice(0, 8)
 
@@ -300,6 +332,13 @@ export function standing(cfg: AutoUpdateConfig, s: UpdateState, now: number): Up
       key: `failed.${last.reason ?? 'install'}`,
       values: { from: shortSha(last.from), to: shortSha(last.to), detail: last.detail ?? '' },
     }
+  if (last.outcome === 'skipped' && isHeld(last.reason)) {
+    // The schedule's own, turned off since: nothing waits any more.
+    if (!cfg.on && !last.byHand) return null
+    const waits = now - (s.held?.since ?? last.at)
+    if (waits < BEHIND_MS) return { level: 'ok', key: `skipped.${last.reason}`, values: {} }
+    return { level: 'warn', key: 'waitsLong', values: { n: Math.floor(waits / HOUR) } }
+  }
   if (last.outcome === 'skipped')
     return {
       level: last.reason === 'node' || last.reason === 'busy' || last.reason === 'running' ? 'ok' : 'warn',
@@ -344,7 +383,9 @@ export function selfUpdateCheck(raw: unknown, s: UpdateState, now: number, t: Tr
               ? 'selfUpdate.doctor.fixBack'
               : st.key === 'failed.installer'
                 ? 'selfUpdate.doctor.fixInstaller'
-                : 'selfUpdate.doctor.fix',
+                : st.key === 'waitsLong'
+                  ? 'selfUpdate.doctor.fixCall'
+                  : 'selfUpdate.doctor.fix',
           ),
     code: '',
   }

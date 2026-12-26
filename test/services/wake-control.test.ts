@@ -274,6 +274,30 @@ test('turned on again before wake ended: its workspace stays', async () => {
   c.stop()
 })
 
+test('turned on by hand in config.json before wake ended: its workspace stays, and it is started again', async () => {
+  isolatedHome()
+  const herdrCalls: string[][] = []
+  const started: string[][] = []
+  let answers = true
+  const c = createWakeControl({
+    cfg: on(),
+    answers: async () => answers,
+    starter: (args = []) => started.push(args),
+    herdr: async <T>(args: string[]) => {
+      herdrCalls.push(args)
+      return snapshot([shell]) as T
+    },
+    pollMs: 10,
+  })
+  await c.turn(false)
+  writeFileSync(configFile(), JSON.stringify({ language: 'en', wake: { enabled: true, port: PORT } }))
+  answers = false
+  await until(() => started.length > 0)
+  await Bun.sleep(30)
+  expect([herdrCalls, started]).toEqual([[], [[]]])
+  c.stop()
+})
+
 test('view: each WakeState from the status file and reach', async () => {
   isolatedHome()
   let now = 10_000_000
@@ -298,6 +322,24 @@ test('view: each WakeState from the status file and reach', async () => {
     ],
     [
       on(),
+      { state: 'crashed', at: now - 5000, crashes: [1, 2, 3, 4, 5], retryAt: now + 600_000 },
+      false,
+      { state: 'crashed', retryAt: now + 600_000 },
+    ],
+    [
+      on(),
+      { state: 'crashed', at: now - 700_000, crashes: [1, 2, 3, 4, 5], retryAt: now - 59_000 },
+      false,
+      { state: 'crashed', retryAt: now - 59_000 },
+    ],
+    [
+      on(),
+      { state: 'crashed', at: now - 700_000, crashes: [1, 2, 3, 4, 5], retryAt: now - 61_000 },
+      false,
+      { state: 'crashed' },
+    ],
+    [
+      on(),
       { state: 'portTaken', at: now - 5000, port: PORT, error: `Port ${PORT} is taken by another program` },
       false,
       { state: 'portTaken', port: PORT, error: `Port ${PORT} is taken by another program` },
@@ -309,6 +351,7 @@ test('view: each WakeState from the status file and reach', async () => {
     const { c, asked } = control(cfg, { answers, now: clock })
     const view = await c.view()
     expect(view).toMatchObject({ port: PORT, asleep: 2, ...want })
+    if (!('retryAt' in want)) expect(view.retryAt).toBeUndefined()
     // Off or held: wake is not asked.
     if (want.state === 'off' || want.state === 'held') expect(asked.answers).toBe(0)
   }
@@ -405,6 +448,7 @@ test('settings: the reaper, Telegram and where tg-mcp is, the log file, wake’s
   expect(s).toEqual({
     reaper: { enabled: true, idleMinutes: 45, exclude: ['Billing'], maxPerRound: 3 },
     telegram: 'auto',
+    resumeLarge: 'summary',
     found: { host: 'tg.local:8080' },
     lastError: 'tg-mcp: 401 Unauthorized',
     log: wakeLogFile(),

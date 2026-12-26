@@ -1,12 +1,13 @@
 // The window that moves a session to the other agent (#1119, components/fork/SwitchPop.tsx) as it
 // draws: a dialog named by its title and told by what a move does; the profile only for a Claude Code
-// target with two profiles or more; the model; the trust box off; what will not travel; the move's
+// target with two profiles or more; the model; the trust box on; what will not travel; the move's
 // answer line by line, a refusal as an alert, with "Move anyway" only for agy's view.
 import { expect, test } from 'bun:test'
 import { createRef } from 'react'
 import { translator } from '../../src/core/i18n/translator.ts'
 import { SwitchPop } from '../../web/src/components/fork/SwitchPop.tsx'
 import { type Switcher, switchTo } from '../../web/src/hooks/useSwitch.ts'
+import { movesIntoClosed } from '../../web/src/models/profiles.ts'
 import { switchOutcome } from '../../web/src/models/switch.ts'
 import { board, item, payload, renderInBoard } from './support/board.tsx'
 import { byId, type Element, findAll, type Node } from './support/markup.ts'
@@ -45,7 +46,7 @@ const outcome = (fields: Partial<NonNullable<Switcher['outcome']>>) => ({
 })
 const submitOf = (nodes: Node[]) => all(nodes, el => el.attrs.get('type') === 'submit')[0]
 
-test('a dialog named by its title and told by what the move does: the model, trust off, what will not travel', () => {
+test('a dialog named by its title and told by what the move does: the model, trust on, what will not travel', () => {
   const nodes = renderInBoard(<SwitchPop switcher={switcher()} />, value)
   const pop = byId(nodes, 'switch-pop')
   expect([pop.attrs.get('role'), pop.attrs.get('aria-labelledby'), pop.attrs.get('aria-describedby')]).toEqual([
@@ -60,10 +61,10 @@ test('a dialog named by its title and told by what the move does: the model, tru
   expect(named(nodes, 'profile')).toBeUndefined()
   expect(named(nodes, 'model')?.attrs.get('value')).toBe('')
   const trust = named(nodes, 'trust')
-  expect([trust?.attrs.get('type'), trust?.attrs.has('checked')]).toEqual(['checkbox', false])
+  expect([trust?.attrs.get('type'), trust?.attrs.has('checked')]).toEqual(['checkbox', true])
   expect(trust?.attrs.get('aria-describedby')).toBe('switch-trust-note')
   expect(text(nodes)).toContain(translator('en')('switch.travel'))
-  expect(text(nodes)).toContain('Answers Yes if agy asks whether to trust the session’s own folder')
+  expect(text(nodes)).toContain('Answers Yes if agy asks whether to trust the session’s own folder or its repository')
   expect(buttons(nodes)).toEqual(['Cancel', 'Switch to agy'])
   // In Russian too.
   const ru = renderInBoard(<SwitchPop switcher={switcher()} />, value, 'ru')
@@ -197,4 +198,18 @@ test('what the route is asked, and how its answer reads (hooks/useSwitch.ts, mod
   expect(switchOutcome({ ok: false, kept: true, error: 'open' })).toMatchObject({ kept: true, lines: ['open'] })
   // An answer with no words: no lines, never a throw.
   expect(switchOutcome({ ok: false, error: 5 }).lines).toEqual([])
+})
+
+test('#1642 a move into a closed profile says the conversation goes there whole', () => {
+  const profiles = [{ id: 'shut', title: 'Sub', closed: true }]
+  const moving = board({ data: payload({ items: [item({ key: 'k1', profile: 'default' })], profiles } as never) })
+  const view = { id: 1, key: 'k1', name: NAME, to: 'claude' as const, profiles }
+  // Nothing picked yet: no warning.
+  const pop = renderInBoard(<SwitchPop switcher={switcher({ view })} />, moving)
+  expect(text(pop)).not.toContain('closed profile')
+  expect(movesIntoClosed(profiles as never, 'shut', 'default')?.title).toBe('Sub')
+  // Its own profile, one that is open, or none picked: nothing to warn of.
+  expect(movesIntoClosed(profiles as never, 'shut', 'shut')).toBeUndefined()
+  expect(movesIntoClosed(profiles as never, 'default', 'work')).toBeUndefined()
+  expect(movesIntoClosed(profiles as never, '', 'work')).toBeUndefined()
 })

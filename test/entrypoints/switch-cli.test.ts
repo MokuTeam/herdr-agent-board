@@ -2,7 +2,7 @@
 // board, so it refuses when config.json turns that off or it does not answer, and a move of the card
 // cut short is handed to the web board's recovery before anything else. A stand-in web board on a
 // free port answers; nothing here reaches herdr, Claude or agy.
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Glob } from 'bun'
@@ -441,6 +441,23 @@ describe("board switch for another device's session, on a master", () => {
       { path: '/api/session/%40server-1%3Aabc/switch', body: { to: 'claude:work', model: 'opus', trust: true } },
       { path: '/api/session/%40server-1%3Aabc/switch', body: { to: 'agy', allowCut: true } },
     ])
+  })
+
+  test("a move there may take 10 minutes: Bun's own limit, 5 without a byte, is off (#1522)", async () => {
+    isolatedHome()
+    const web = webBoard()
+    const asked = spyOn(globalThis, 'fetch')
+    try {
+      await runSwitch({
+        ...ctx({ port: web.port }, ['--to', 'agy']),
+        target: 'far away',
+        remote: async word => (word === 'far away' ? '@server-1:abc' : null),
+      })
+      const move = asked.mock.calls.find(([url]) => String(url).endsWith('/switch'))
+      expect((move?.[1] as BunFetchRequestInit | undefined)?.timeout).toBe(false)
+    } finally {
+      asked.mockRestore()
+    }
   })
 
   test("a refusal that is not a node's trouble comes back as the node said it", async () => {

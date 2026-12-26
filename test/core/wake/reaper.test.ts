@@ -117,6 +117,16 @@ test('a session exited by hand counts as asleep while its pane stays open', () =
   assert.deepEqual(exitedPanes({ panes }, known, running, now), ['p1'])
 })
 
+test('the window runs from wake’s last look, not from now: a gap in wake does not run it out (#1209)', () => {
+  const panes = [{ pane_id: 'p1' }, { pane_id: 'p2' }]
+  const known = {
+    p1: { session: 's1', seen_at: min(60) }, // running at the last look, an hour ago
+    p2: { session: 's2', seen_at: min(80) }, // had ended 20 minutes before that look
+  }
+  assert.deepEqual(exitedPanes({ panes }, known, new Map(), min(60)), ['p1'])
+  assert.deepEqual(exitedPanes({ panes }, known, new Map(), now), [])
+})
+
 test('exclude patterns', () => {
   assert.equal(matchesAny(['billing-master'], ['Billing-master']), true)
   assert.equal(matchesAny(['/^Acme/'], ['acme-ledger']), true)
