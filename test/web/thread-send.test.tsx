@@ -284,6 +284,28 @@ test('a board before the request number: what it wrote is found by its words, an
   await ui.close()
 })
 
+test('the same words twice, the first one lost: the second entry is not taken for it, over a reload too (#1682)', async () => {
+  const net = { away: true }
+  const reads: ThreadEntryView[] = []
+  const posts = server(reads, net)
+  let ui = await render()
+  await send('yes')
+  await posts[0]?.lose()
+  await send('yes')
+  const second = String(posts[1]?.body.requestId)
+  await posts[1]?.answer(200, { ok: true, entry: { id: second } })
+  reads.push(entry(second, { text: 'yes' }))
+  await ui.update({ ...VIEW, entries: reads })
+  expect(states()).toEqual(['sent', 'unknown'])
+  await ui.close()
+  forgetOutbox()
+  net.away = false
+  ui = await render({ ...VIEW, entries: reads })
+  await act(tick)
+  expect(states()).toEqual(['failed'])
+  await ui.close()
+})
+
 test('closing the window while it is being sent keeps it, and the next page asks about it', async () => {
   server()
   let ui = await render()

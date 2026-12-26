@@ -11,8 +11,10 @@ import {
   entryOfMessage,
   type OutFile,
   type OutMessage,
+  readClaimed,
   readKept,
   surelyNotWritten,
+  writeClaimed,
   writeKept,
 } from '../models/thread-outbox.ts'
 import { useHoldReload } from './useHoldReload.ts'
@@ -48,7 +50,21 @@ const subscribe = (l: () => void) => {
   listeners.add(l)
   return () => void listeners.delete(l)
 }
-const put = (m: OutMessage) => set({ list: now().list.map(x => (x.id === m.id ? m : x)) })
+/** This entry is one of the page's messages: no other one is it (#1682). */
+const claim = (id: string): void => {
+  const had = readClaimed(storage)
+  if (!had.includes(id)) writeClaimed(storage, [...had, id])
+}
+/** The entries that other messages than `m` are, or will be by their number. */
+export function takenFrom(m: OutMessage): Set<string> {
+  const taken = new Set(readClaimed(storage))
+  for (const x of now().list) if (x.id !== m.id) for (const id of [x.id, x.entry]) if (id) taken.add(id)
+  return taken
+}
+const put = (m: OutMessage) => {
+  if (m.entry) claim(m.entry)
+  set({ list: now().list.map(x => (x.id === m.id ? m : x)) })
+}
 const drop = (id: string) => set({ list: now().list.filter(x => x.id !== id) })
 
 /** Reads the thread again (a message still on its way to the agent). */
@@ -69,7 +85,7 @@ async function written(m: OutMessage): Promise<ThreadEntryView | null | undefine
       { cache: 'no-store', signal: AbortSignal.timeout(ANSWER_MS) },
     )
     .catch(() => null)
-  return view ? entryOfMessage(m, view.entries) : undefined
+  return view ? entryOfMessage(m, view.entries, takenFrom(m)) : undefined
 }
 
 /** The messages being asked about now. */
@@ -78,7 +94,7 @@ const asking = new Set<string>()
 /** After no answer (#1680): the thread is asked whether it has the message, before any repeat is offered. */
 async function check(id: string): Promise<void> {
   const m = now().list.find(x => x.id === id)
-  if (!m || m.state !== 'checking' || asking.has(id)) return
+  if (m?.state !== 'checking' || asking.has(id)) return
   asking.add(id)
   const had = await written(m)
   asking.delete(id)
@@ -94,8 +110,11 @@ export function settleOutbox(thread: string, entries: readonly ThreadEntryView[]
   const sent = new Map(now().sent)
   const list = now().list.filter(m => {
     if (m.thread !== thread) return true
-    const e = entryOfMessage(m, entries)
-    if (e) sent.set(e.id, m.state === 'sent' ? m.agent : 'unknown')
+    const e = entryOfMessage(m, entries, takenFrom(m))
+    if (e) {
+      claim(e.id)
+      sent.set(e.id, m.state === 'sent' ? m.agent : 'unknown')
+    }
     return !e
   })
   if (list.length !== now().list.length) set({ list, sent })

@@ -55,15 +55,24 @@ export function agentOf(op: OutMessage['op'], reply: Record<string, unknown>): D
 
 /**
  * The thread's entry that is this message, or null. By the number; a board before #1680 gave its
- * own, so then by the id it answered with, or, with no answer, by the owner's same words written since.
+ * own, so then by the id it answered with, or, with no answer, by the owner's same words written since,
+ * but never an entry `taken` by another message of this page (#1682).
  */
-export function entryOfMessage(m: OutMessage, entries: readonly ThreadEntryView[]): ThreadEntryView | null {
+export function entryOfMessage(
+  m: OutMessage,
+  entries: readonly ThreadEntryView[],
+  taken: ReadonlySet<string>,
+): ThreadEntryView | null {
   return (
     entries.find(e => e.id === m.id || e.id === m.entry) ??
     (m.state === 'checking' || m.state === 'unknown'
       ? entries.find(
           e =>
-            isOwnerParty(e.author) && e.seq > m.after && e.text === m.text && (e.files?.length ?? 0) === m.files.length,
+            !taken.has(e.id) &&
+            isOwnerParty(e.author) &&
+            e.seq > m.after &&
+            e.text === m.text &&
+            (e.files?.length ?? 0) === m.files.length,
         )
       : undefined) ??
     null
@@ -96,6 +105,26 @@ export function readKept(storage: Pick<Storage, 'getItem'>): OutMessage[] {
   } catch {
     return []
   }
+}
+
+const CLAIMED = 'board-thread-claimed'
+/** Entry ids kept: enough to outlast any message still waiting. */
+const CLAIMED_MAX = 100
+
+/** The entries this browser's messages became, kept so a reload does not give one to another message. */
+export function readClaimed(storage: Pick<Storage, 'getItem'>): string[] {
+  try {
+    const list: unknown = JSON.parse(storage.getItem(CLAIMED) ?? '[]')
+    return Array.isArray(list) ? list.filter(id => typeof id === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+export function writeClaimed(storage: Pick<Storage, 'setItem'>, list: readonly string[]): void {
+  try {
+    storage.setItem(CLAIMED, JSON.stringify(list.slice(-CLAIMED_MAX)))
+  } catch {}
 }
 
 /** localStorage may be missing or refuse (a private window): then the list lives while the page does. */
