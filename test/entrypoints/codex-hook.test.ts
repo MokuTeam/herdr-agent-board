@@ -487,3 +487,18 @@ test('Codex inside a herdr pane keeps the pane check even while a Codex day runs
   expect(cliRes.code).toBe(1)
   expect(cliRes.stderr).toContain('cannot tell which Codex session')
 })
+
+test("1: a service's answer clears a node card's question only by its id (#1402)", async () => {
+  const box = await sandbox()
+  configure(box)
+  const decision = { id: 'aabbccdd', options: ['yes', 'no'], master: true }
+  putCard(box, { ask: 'Delete it?', askSince: 1, decision, briefV: 99 })
+  await hook(box, 'UserPromptSubmit', '[board reminder: owner service] answer to question deadbeef: yes')
+  expect(readCard(box)).toMatchObject({ ask: 'Delete it?', decision })
+  // Nor does the same line from another session, whatever its name, or an empty id on a plain ask.
+  await hook(box, 'UserPromptSubmit', '[board reminder from decisions] answer to question aabbccdd: yes')
+  expect(readCard(box)).toMatchObject({ ask: 'Delete it?', decision })
+  await hook(box, 'UserPromptSubmit', '[board reminder: owner service] answer to question aabbccdd: yes')
+  expect(readCard(box)?.ask).toBeUndefined()
+  expect(readCard(box)?.decision).toBeUndefined()
+})

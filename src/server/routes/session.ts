@@ -26,6 +26,7 @@ import { busy, PINS } from '../../core/board.ts'
 import { cardCallWaitsOf, parseCallEndInput, parseCallStartInput } from '../../core/call-start.ts'
 import { CODEX_AGENT, isCodexItem, isCodexSession } from '../../core/codex.ts'
 import { limitText, parseCompactLimit } from '../../core/compact.ts'
+import { cardShows } from '../../core/decisions.ts'
 import { type PublicDialog, parseDialog, publicDialog } from '../../core/dialogs/questions.ts'
 import { effortFromScreen, meterReads, modelFromScreen } from '../../core/effort.ts'
 import { publicHelper } from '../../core/helpers.ts'
@@ -296,6 +297,10 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
   const draft = agy || claude || body.draft === true
   const verifyDelivery = (continued || body.verifyDelivery === true) && isCodexItem(item) && !item.day
   const free = agy || claude || (verifyDelivery && (continued || body.idleOnly === true))
+  // A master's answer through an owner service (#1402): typed only while this card still shows the question.
+  const answerTo = Array.isArray(body.answerTo)
+    ? body.answerTo.filter((id): id is string => typeof id === 'string')
+    : null
   const payload = [
     body.session ?? null,
     body.text,
@@ -341,6 +346,7 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
       anyway,
       verifyDelivery,
       free,
+      ...(answerTo && { stillOpen: () => cardShows(readCard(item.key), answerTo) }),
       ...(typeof body.codexRun === 'string' && { codexRun: body.codexRun }),
       ...(draft && { draft: true }),
       ...(agy

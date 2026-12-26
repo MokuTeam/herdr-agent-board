@@ -17,8 +17,9 @@ import { isRecord, readJson, updateJson } from './json-store.ts'
 import { stateDir } from './paths.ts'
 import { audit } from './team-store.ts'
 
-interface Stored extends Omit<OwnerService, 'attachmentThreads' | 'localAttachments'> {
+interface Stored extends Omit<OwnerService, 'attachmentThreads' | 'localAttachments' | 'answersSince'> {
   hash: string
+  answersSince?: unknown
   localAttachments?: unknown
   attachmentThreads?: unknown
 }
@@ -50,9 +51,11 @@ const localGrantsOf = (s: Stored): LocalAttachmentScope[] =>
 const identityOf = (s: Stored): OwnerService => {
   const { key, name, attachmentThreads } = s
   const localAttachments = localGrantsOf(s)
+  const answersSince = typeof s.answersSince === 'number' ? s.answersSince : null
   return {
     key,
     name,
+    ...(answersSince !== null && { answersSince }),
     ...(Array.isArray(attachmentThreads) && { attachmentThreads: attachmentThreads.filter(isAttachmentThread) }),
     ...(localAttachments.length > 0 && { localAttachments }),
   }
@@ -106,6 +109,32 @@ export function revokeOwnerService(key: string): boolean {
   if (!removed) return false
   audit('owner-service', null, { op: 'revoke', key, name: removed.name })
   return true
+}
+
+export const anyAnswerGrant = (): boolean => read().some(s => typeof s.answersSince === 'number')
+
+/** The answer grant (#1402): when it was given, or none. Given again, the first time stays. */
+export function setAnswerGrant(key: string, allow: boolean, now = Date.now()): boolean {
+  let found = false
+  let changed = false
+  mkdirSync(stateDir(), { recursive: true })
+  updateJson(
+    file(),
+    current => {
+      const service = current?.find(s => s.key === key)
+      if (!service) return undefined
+      found = true
+      if ((typeof service.answersSince === 'number') === allow) return undefined
+      changed = true
+      if (allow) service.answersSince = now
+      else delete service.answersSince
+      return current
+    },
+    stored,
+    { mode: 0o600 },
+  )
+  if (changed) audit('owner-service', null, { op: allow ? 'answer-grant' : 'answer-remove', key })
+  return found
 }
 
 export function setAttachmentGrant(key: string, thread: string, allow: boolean): boolean {

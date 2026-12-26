@@ -49,6 +49,7 @@ import { uploadsCheck } from '../../adapters/own-files.ts'
 import {
   addOwnerService,
   ownerServices,
+  setAnswerGrant,
   setAttachmentGrant,
   setLocalAttachmentGrant,
 } from '../../adapters/owner-services.ts'
@@ -86,6 +87,7 @@ import type { Config } from '../../core/types.ts'
 import { safeName, TEAM_FILE_PATH } from '../../core/upload-name.ts'
 import { threadsConfig } from '../../core/work-threads.ts'
 import { localAttachment, readLocalAttachment } from '../../services/local-attachment-read.ts'
+import { dropWaiting } from '../../services/service-answers.ts'
 import type { TeamConfirm } from '../../services/team-confirm.ts'
 import type { PostFile, PostTarget, TeamService } from '../../services/team-hub.ts'
 import type { TeamRouter } from '../../services/team-router.ts'
@@ -507,6 +509,12 @@ export function teamRoutes(
       ownerServicesChanged?.()
       return { status: 200, body: { ok: true } }
     }
+    if (a.kind === 'owner-service-answers') {
+      if (!setAnswerGrant(a.key, a.allow)) return { status: 404, body: { ok: false, error: 'service' } }
+      if (!a.allow) dropWaiting(a.key)
+      ownerServicesChanged?.()
+      return { status: 200, body: { ok: true } }
+    }
     if (a.kind === 'owner-service-attachment-grant') {
       const thread = readThreads()[a.thread]
       if (!thread || thread.archived || thread.createdAt !== a.createdAt)
@@ -612,6 +620,8 @@ export function teamRoutes(
       }
     }
     if (a.kind === 'owner-service-add') return { kind: a.kind, name: a.name }
+    if (a.kind === 'owner-service-answers')
+      return { kind: a.kind, name: ownerServices().find(s => s.key === a.key)?.name ?? a.key, allow: a.allow }
     if (a.kind === 'owner-service-local-attachment-grant') {
       const found = localAttachment(a)
       return {
