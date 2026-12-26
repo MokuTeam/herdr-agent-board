@@ -247,6 +247,10 @@ export function createWakeControl(o: WakeControlOptions): WakeControl {
       port: s.port,
       ...(error !== undefined && { error }),
       ...(state === 'crashed' && { crashes: file?.crashes?.length ?? 0 }),
+      // Only while it is still ahead: a supervisor gone while parked leaves its time in the file.
+      ...(state === 'crashed' &&
+        file?.retryAt !== undefined &&
+        file.retryAt > at - 60_000 && { retryAt: file.retryAt }),
       downSince,
       ...(telegram && { telegram }),
     }

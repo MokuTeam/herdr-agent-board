@@ -19,6 +19,8 @@ export interface WakeView {
   error?: string
   /** How many crashes stopped it, while crashed. */
   crashes?: number
+  /** While crashed: when the next start is tried; absent: none is. */
+  retryAt?: number
   /** Since when it is on but not running (the toolbar's note waits a minute); null while running, off or held. */
   downSince?: number | null
   /** Its Telegram router's state, while it runs only (the status file keeps the last one after a crash). */
