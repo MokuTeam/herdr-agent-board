@@ -78,6 +78,7 @@ describe('the status', () => {
     )
     expect(await status.answer()).toEqual({
       api: 1,
+      closedRule: true,
       id: 'server-1',
       version: '0.1.0',
       commit: 'ee32fc89',

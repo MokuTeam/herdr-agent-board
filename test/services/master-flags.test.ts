@@ -47,6 +47,7 @@ describe("the master's flags", () => {
       threads: { agents: false, cases: true, verify: false, share: true },
       todos: { agents: true, autoClose: true },
       decisions: { defaults: false },
+      closedRule: true,
     })
     expect(JSON.stringify(f)).not.toMatch(/hub|secret|anna|example/)
   })
@@ -72,7 +73,7 @@ describe("the master's flags", () => {
   })
 
   test('a master with none of them on sends an empty list', () => {
-    expect(masterFlagsFor({} as Config, 'laptop')).toEqual({ master: 'laptop', on: [] })
+    expect(masterFlagsFor({} as Config, 'laptop')).toEqual({ master: 'laptop', on: [], closedRule: true })
   })
 })
 
