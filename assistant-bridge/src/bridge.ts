@@ -20,6 +20,7 @@ import {
   MAX_TEXT,
   type Message,
   type RosterPeer,
+  readsUncapped,
   sealEnvelope,
   TEAM_PROTOCOL,
   type ThreadRef,
@@ -37,11 +38,14 @@ import {
   TEAM,
   threadKey,
 } from '../../src/core/team-agents.ts'
+import { directoryBody, directoryMark, validAbout } from '../../src/core/team-directory.ts'
+import { type DirectoryEntry, MAX_DIRECTORY, MAX_TITLE } from '../../src/core/team-wire.ts'
 import type { BridgeConfig, Role } from './config.ts'
 import { type Clock, createHubLink, type HubLink, type LinkState, realClock, type WsLike } from './hub-link.ts'
 import { listenModule, type ModuleSocket } from './module-socket.ts'
 import {
   batchRow,
+  boundRow,
   capNotice,
   changedNotice,
   delivered,
@@ -55,9 +59,13 @@ import {
   refOf,
   refusalText,
   type Scope,
+  type ThreadLine,
+  threadsText,
   wakeOrBatch,
 } from './policy.ts'
 import {
+  type BindArgs,
+  BRIDGE_FEATURES,
   BRIDGE_PROTOCOL,
   type BridgeFrame,
   type InboxArgs,
@@ -66,13 +74,13 @@ import {
   type SendArgs,
   type Topic,
 } from './protocol.ts'
-import type { Store, StoredMessage, Thread } from './store.ts'
+import { type Directory, INBOX, type Store, type StoredMessage, type Thread } from './store.ts'
 
-/** The inbox, inside the bridge; the module hears the inbox topic's real thread id. */
-export const INBOX: Location = 'host:inbox'
 /** What the bridge says it understands (design 4.7). */
 export const BRIDGE_CAPS = ['threads', 'replies', 'channels', 'assistant']
 const HOUR = 3600_000
+/** How much of a thread with nothing unread `hub_inbox` shows. */
+const RECENT = 5
 const SELF = 'self'
 
 export interface BridgeStatus {
@@ -112,6 +120,8 @@ export function createBridge(o: BridgeOptions): Bridge {
   const roster = new Map<string, RosterPeer>()
   let topics: Topic[] = []
   let inboxTopic: Location | null = null
+  /** True once the module said hello: before it, no topic of the host is known by name. */
+  let listed = false
   let mod: ModuleSocket | null = null
   /** Jobs sent on the module's current connection, so a pump does not send them twice. */
   const sent = new Set<string>()
@@ -181,47 +191,80 @@ export function createBridge(o: BridgeOptions): Bridge {
       )
     inboxTopic = null
   }
-  const toModule = (loc: Location): Location | null => (loc === INBOX ? inboxTopic : loc)
+  /** Still the bare name of a topic: kept from before the first hello, or by an older bridge. */
+  const unresolved = (loc: Location): boolean =>
+    loc !== INBOX && loc.startsWith('host:') && !loc.slice(5).includes(':') && !topics.some(t => t.id === loc.slice(5))
+  /** Null while the module could not know the place: the job waits, it is never sent to a guess. */
+  const toModule = (loc: Location): Location | null => (loc === INBOX ? inboxTopic : unresolved(loc) ? null : loc)
   const fromModule = (loc: Location): Location => (loc === inboxTopic ? INBOX : loc)
   /** The agent group a location is in; null for the host assistant's topics. */
   const groupOf = (loc: Location): string | null =>
     loc.startsWith('group:') ? (loc.slice(6).split('/')[0] ?? null) : null
-  /** A published `at` as a location. */
-  function placeOf(at: string): Location {
+  /** A topic of the host by id or name; null for a name the module does not list. */
+  function topicPlace(s: string): Location | null {
+    const t = findTopic(s)
+    if (!t && !s.includes(':')) return null
+    return fromModule(`host:${t?.id ?? s}`)
+  }
+  /** A published `at` as a location; null for a topic the module does not list. */
+  function placeOf(at: string): Location | null {
     if (at === 'host:inbox') return INBOX
     if (at.startsWith('group:')) return at as Location
-    return resolvePublished(at)
+    return topicPlace(at.slice(5))
+  }
+  /**
+   * Once the module listed its topics, what is kept under a topic's bare name goes to its id, or to
+   * the inbox when there is no such topic: at the name nobody would ever read it.
+   */
+  function settlePlaces(): void {
+    if (!listed) return
+    for (const loc of store.locations()) if (unresolved(loc)) store.relocate(loc, topicPlace(loc.slice(5)) ?? INBOX)
+    for (const p of cfg.publish)
+      if (placeOf(p.at) === null)
+        o.log(
+          `config: the host assistant has no topic "${p.at.slice(5)}" (published as ${p.alias}) yet; its messages go to the inbox until it does (write once in the topic, then restart the bridge)`,
+        )
   }
   /**
    * The name the assistant writes under from a location: its published alias; in a group, the
    * group's alias wherever in it; else `host` (or `group` for a group published under no alias).
    */
   function aliasOf(loc: Location): string {
-    for (const p of cfg.publish) if (placeOf(p.at) === loc) return p.alias
+    for (const p of cfg.publish) if ((placeOf(p.at) ?? p.at) === loc) return p.alias
     const g = groupOf(loc)
     if (g === null) return 'host'
     return cfg.publish.find(p => p.at.startsWith('group:') && groupOf(p.at as Location) === g)?.alias ?? 'group'
   }
   /**
-   * Rule 3 of 4.2: a new pair topic titled `[<alias>] ...` goes to that alias's place, when the alias
-   * is published to the sender (owners always, members when the entry says so). Null: the inbox.
+   * The place of an alias published to that role (owners see every entry, members the ones marked for
+   * them). Null, for anything else: the inbox, as for a topic the module does not list; before its
+   * first hello the message waits under the topic's name. The only way a peer's message can pick a place.
    */
-  function titledPlace(title: string, role: Role): Location | null {
-    const m = /^\s*\[([a-z0-9][a-z0-9-]{0,31})\]/i.exec(title)
-    const alias = m?.[1]?.toLowerCase()
+  function publishedPlace(alias: string | undefined, role: Role): Location | null {
     const p = alias ? cfg.publish.find(x => x.alias === alias) : undefined
     if (!p || (role !== 'owner' && !p.members)) return null
-    const loc = placeOf(p.at)
+    const loc = placeOf(p.at) ?? (listed ? null : (p.at as Location))
     return loc === INBOX ? null : loc
+  }
+  /** The alias in a title `[<alias>] ...`: how a board without agent directories (#832) names a target. */
+  const titledAlias = (title: string): string | undefined =>
+    /^\s*\[([a-z0-9][a-z0-9-]{0,31})\]/i.exec(title)?.[1]?.toLowerCase()
+  /**
+   * Where `hub_bind` sends a thread: `inbox`, a published alias, a host topic by name or id, or a
+   * published place in a group. Null for the rest: a place nobody listens at would swallow the thread.
+   */
+  function bindPlace(to: string): Location | null {
+    const want = to.trim()
+    const bare = want.startsWith('host:') ? want.slice(5) : want
+    if (bare.toLowerCase() === 'inbox') return INBOX
+    const p = cfg.publish.find(x => x.alias === want.toLowerCase())
+    if (p) return placeOf(p.at)
+    if (want.startsWith('group:')) return cfg.publish.some(x => x.at === want) ? (want as Location) : null
+    const topic = findTopic(bare)
+    return topic ? fromModule(`host:${topic.id}`) : null
   }
   /** Whether a thread is bound into the group (a group's hub tools reach only those). */
   const inGroup = (t: Thread, g: string): boolean => t.location !== null && groupOf(t.location) === g
-  function resolvePublished(at: string): Location {
-    const s = at.slice(5)
-    const t = findTopic(s)
-    const loc: Location = `host:${t?.id ?? s}`
-    return loc === inboxTopic ? INBOX : loc
-  }
   const aliases = (): string[] => cfg.publish.map(p => p.alias)
 
   // ---- jobs for the module
@@ -232,8 +275,18 @@ export function createBridge(o: BridgeOptions): Bridge {
     trigger: 0 | 1,
     text: string,
     due: number,
+    message?: string,
   ): void {
-    store.addJob({ id: randomUUID(), kind, location, trigger, text, due, createdAt: clock.now() })
+    store.addJob({
+      id: randomUUID(),
+      kind,
+      location,
+      trigger,
+      text,
+      due,
+      createdAt: clock.now(),
+      message: message ?? null,
+    })
   }
   function notice(text: string): void {
     if (cfg.inbox.notice === 'none' && text.startsWith('hub: new ')) return
@@ -266,12 +319,12 @@ export function createBridge(o: BridgeOptions): Bridge {
   }
 
   /** A wake for a location, held to the gap after the last one (design 5.2): close messages share it. */
-  function queueWake(location: Location, text: string): void {
+  function queueWake(location: Location, text: string, message?: string): void {
     const now = clock.now()
     const gap = cfg.wake.gapSec * 1000
     const last = store.lastWake(location)
     const due = !last ? now : last.due > now ? last.due : now - last.due < gap ? last.due + gap : now
-    addJob('deliver', location, 1, text, due)
+    addJob('deliver', location, 1, text, due, message)
   }
 
   /** The next batch read for a location, unless one is ahead already (design 5.3). */
@@ -302,9 +355,14 @@ export function createBridge(o: BridgeOptions): Bridge {
   }
 
   /** A kept message from an allowed peer goes where its thread goes, waking or waiting. */
-  function route(m: StoredMessage, t: Thread, role: Role, isNew: boolean): void {
+  function route(
+    m: StoredMessage,
+    t: Thread,
+    role: Role,
+    isNew: boolean,
+    location: Location = t.location ?? INBOX,
+  ): void {
     const now = clock.now()
-    const location = t.location ?? INBOX
     const ref = refOf(t.scope, t.id, t.scope === TEAM ? null : nameOf(t.scope))
     const run = loopCount(store.threadRunEntries(t.key, m.id), cfg.loopWindowMin, now)
     const paused = run >= cfg.loop
@@ -328,13 +386,17 @@ export function createBridge(o: BridgeOptions): Bridge {
     if (isNew && t.id !== GENERAL && t.title)
       notice(newTopicNotice(scope, m.name, m.peer, t.title) + (location === INBOX ? '' : ` (to ${aliasOf(location)})`))
     store.setState(m.id, d.wake ? 'delivered' : 'batched')
+    store.arrive(m.id, location)
     store.touchThread(t.key, now)
-    if (d.wake) queueWake(location, delivered(headerFor(m, t, role), m.text))
+    if (d.wake) queueWake(location, delivered(headerFor(m, t, role), m.text), m.id)
     else ensureSchedule(location)
   }
 
   async function onMessage(msg: Message): Promise<void> {
     if (store.hasMessage(msg.id)) return
+    // Board-to-board frames: a directory (#832), a reaction (#687), a channel notice (#854). Their
+    // text is only for the hub's relay; hub-link.ts acks them, so the hub does not send them again.
+    if (msg.body.agents || msg.body.react || msg.body.channel) return
     const now = clock.now()
     const ref = msg.body.thread
     const key = inboundKey(msg.from, ref)
@@ -363,9 +425,13 @@ export function createBridge(o: BridgeOptions): Bridge {
       changed()
       return
     }
-    // A thread already known keeps its place (rule 2); only a new topic is placed by its title.
+    // A thread already known keeps its place (rule 2); only a new topic is placed, by the agent it
+    // is addressed to (`at`, #832) or by its title.
+    const pair = scopeOf(ref) === 'pair'
     const place =
-      role && ref?.title && scopeOf(ref) === 'pair' && !store.thread(key) ? titledPlace(ref.title, role) : null
+      role && ref?.title && pair && !store.thread(key)
+        ? (publishedPlace(msg.body.at, role) ?? publishedPlace(titledAlias(ref.title), role))
+        : null
     const isNew = store.addThread({
       key,
       scope: splitKey(key)?.scope ?? msg.from,
@@ -378,8 +444,12 @@ export function createBridge(o: BridgeOptions): Bridge {
     })
     const t = store.thread(key)
     if (!t) return
-    store.addMessage({ ...base, location: t.location ?? INBOX })
-    if (role) route({ ...base, location: t.location ?? INBOX }, t, role, isNew)
+    // Addressed to an agent in the pair's general: that one message goes there, general itself stays.
+    // shortcut: not to a group, which may answer only threads bound to it; use a topic for one.
+    const aside = role && pair && t.id === GENERAL && t.location === null ? publishedPlace(msg.body.at, role) : null
+    const location = t.location ?? (aside && groupOf(aside) === null ? aside : INBOX)
+    store.addMessage({ ...base, location })
+    if (role) route({ ...base, location }, t, role, isNew, location)
     pump()
     changed()
   }
@@ -493,7 +563,11 @@ export function createBridge(o: BridgeOptions): Bridge {
     } else {
       const newest = store.newestIn(from)
       t = newest ? store.thread(newest.thread) : null
-      if (!t) return no('no hub thread here to answer; give to (with a title for a new topic) or thread')
+      if (!newest || !t) return no('no hub thread here to answer; give to (with a title for a new topic) or thread')
+      if (groupOf(from) === null && newest.location !== from)
+        return no(
+          `the last hub message here was in thread ${refOf(t.scope, t.id, t.scope === TEAM ? null : nameOf(t.scope))}, which has moved; give thread (or to)`,
+        )
     }
     if (t && t.scope === TEAM) return no('the bridge does not post to the team chat or a channel')
     const group = groupOf(from)
@@ -582,29 +656,111 @@ export function createBridge(o: BridgeOptions): Bridge {
       group === null
         ? store.byState(['batched'], from)
         : store.byState(['batched'], null).filter(m => m.location !== null && groupOf(m.location) === group)
+    let again = false
     if (a.thread) {
       const t = findThread(a.thread)
       if (!t) return { ok: false, text: `there is no hub thread ${a.thread}` }
       if (group !== null && !inGroup(t, group)) return { ok: false, text: `hub thread ${a.thread} is not this group's` }
       items = items.filter(m => m.thread === t.key)
+      // Nothing new: the thread's last messages, so a topic it was just moved to can read what woke the
+      // old one. Only where the thread is bound.
+      if (items.length === 0 && (group !== null || placeNow(t) === from)) {
+        items = store.lastIn(t.key, RECENT)
+        again = items.length > 0
+      }
     }
     const shown = items.flatMap(m => {
       const t = store.thread(m.thread)
       const role = roleOf(m.peer)
       return t && role ? [{ head: header(headerFor(m, t, role)), text: m.text, id: m.id }] : []
     })
-    for (const s of shown) store.setState(s.id, 'read')
+    for (const s of shown) {
+      if (!again) store.setState(s.id, 'read')
+      store.arrive(s.id, from)
+    }
     changed()
-    return { ok: true, text: inboxText(shown, a.full === true) }
+    const read = inboxText(shown, a.full === true)
+    return { ok: true, text: again && shown.length > 0 ? `nothing new; the last messages here:\n\n${read}` : read }
+  }
+
+  /** Where a thread's messages go now, in the form a caller's `from` has. */
+  const placeNow = (t: Thread): Location =>
+    t.location === null
+      ? INBOX
+      : t.location.startsWith('host:')
+        ? (topicPlace(t.location.slice(5)) ?? t.location)
+        : t.location
+  /**
+   * Whether a thread may be shown and moved: its peer is allowed now. The title of a held sender's
+   * thread is that sender's text, and it reaches the assistant only once the owner let them in.
+   */
+  const known = (t: Thread): boolean =>
+    t.scope === TEAM ? t.by === SELF || roleOf(t.by) !== null || t.lastAt > 0 : roleOf(t.scope) !== null
+  const threadRef = (t: Thread): string => refOf(t.scope, t.id, t.scope === TEAM ? null : nameOf(t.scope))
+
+  /** `hub_bind` (design 4.3): the thread and what came in it move; the new place gets one row. */
+  function handleBind(from: Location, a: BindArgs): { ok: boolean; text: string } {
+    const no = (why: string) => ({ ok: false, text: `not moved: ${why}` })
+    const t = findThread(a.thread)
+    if (!t || !known(t))
+      return no(`there is no hub thread ${a.thread} (hub_threads and the message headers show the refs)`)
+    const to = bindPlace(a.to)
+    const group = groupOf(from)
+    if (group !== null && !inGroup(t, group)) return no(`hub thread ${a.thread} is not this group's`)
+    if (group !== null && to !== INBOX) return no('a group may only hand its hub thread back (to: "inbox")')
+    if (!to) {
+      const p = cfg.publish.find(x => x.alias === a.to.trim().toLowerCase())
+      if (p)
+        return no(
+          `the topic "${p.at.slice(5)}" of ${p.alias} is not there yet (write once in it, then restart the bridge)`,
+        )
+      const names = ['inbox', ...aliases(), ...topics.flatMap(x => (x.name ? [x.name] : []))]
+      return no(`there is no place "${a.to}" here; the places: ${[...new Set(names)].join(', ')}`)
+    }
+    const ref = threadRef(t)
+    const where = to === INBOX ? 'the inbox' : (topicName(to) ?? aliasOf(to))
+    if (placeNow(t) === to) return { ok: true, text: `ok · hub thread ${ref} is already in ${where}` }
+    // A pair's general nobody wrote in yet has no row to bind.
+    store.addThread(t)
+    store.bind(t.key, to, sent)
+    const unread = store.waiting(t.key)
+    if (unread > 0) ensureSchedule(to)
+    const peer = t.scope === TEAM ? null : { name: nameOf(t.scope), key: t.scope }
+    const row = boundRow(ref, t.title, peer, unread)
+    if (a.now) queueWake(to, row)
+    else addJob('deliver', to, 0, row, clock.now())
+    pump()
+    changed()
+    return { ok: true, text: `ok · hub thread ${ref} is now in ${where}` }
+  }
+  const topicName = (loc: Location): string | undefined => topics.find(t => `host:${t.id}` === loc)?.name
+
+  /** `hub_threads`: what is bound to the caller's place, the last active first. */
+  function handleThreads(from: Location): { ok: boolean; text: string } {
+    const group = groupOf(from)
+    const lines: ThreadLine[] = store
+      .threads()
+      .filter(t => known(t) && (group === null ? placeNow(t) === from : inGroup(t, group)))
+      .sort((a, b) => b.lastAt - a.lastAt)
+      .map(t => ({
+        ref: threadRef(t),
+        title: t.title,
+        peer: t.scope === TEAM ? null : { name: nameOf(t.scope), key: t.scope },
+        lastAt: t.lastAt,
+        unread: store.waiting(t.key),
+      }))
+    return { ok: true, text: threadsText(lines) }
   }
 
   function onModule(f: ModuleFrame): void {
     switch (f.t) {
       case 'hello':
         topics = f.topics
+        listed = true
         resolveInbox()
+        settlePlaces()
         sent.clear()
-        mod?.send({ t: 'welcome', v: BRIDGE_PROTOCOL })
+        mod?.send({ t: 'welcome', v: BRIDGE_PROTOCOL, features: BRIDGE_FEATURES })
         pump()
         changed()
         return
@@ -620,10 +776,74 @@ export function createBridge(o: BridgeOptions): Bridge {
           void handleSend(from, f.args)
             .then(answer)
             .catch(err => answer({ ok: false, text: `not sent: ${err instanceof Error ? err.message : String(err)}` }))
-        else answer(handleInbox(from, f.args))
+        else if (f.op === 'inbox') answer(handleInbox(from, f.args))
+        else if (f.op === 'bind') answer(handleBind(from, f.args))
+        else answer(handleThreads(from))
         return
       }
     }
+  }
+
+  // ---- the directory (design 4.5): what each allowed peer may address, as #832 carries it
+
+  /** The published places of a role. `about` is the owner's words from the config, never Telegram's. */
+  const directoryFor = (role: Role): DirectoryEntry[] =>
+    cfg.publish
+      .filter(p => role === 'owner' || p.members)
+      .slice(0, MAX_DIRECTORY)
+      .map(p => {
+        const about = p.about?.trim().slice(0, MAX_TITLE).trim()
+        return { code: p.alias, ...(about && validAbout(about) && { about }) }
+      })
+
+  /**
+   * Sends a peer its directory, when what it last took differs. The rules are the board's
+   * (offerDirectory in services/team-hub.ts): one in flight at a time, and a board that lets one
+   * expire (it has no agent directories) is asked again after a day, then ever later, up to a week.
+   */
+  async function offerDirectory(peer: string, role: Role): Promise<void> {
+    const now = clock.now()
+    const list = directoryFor(role)
+    const mark = directoryMark(list)
+    const have = store.directory(peer)
+    if (!have && list.length === 0) return
+    if (have?.state === 'acked' && have.mark === mark) return
+    if ((have?.state === 'sent' || have?.state === 'queued') && now <= have.at + DEFAULT_TTL_S * 1000 + 60_000) return
+    if (have?.state === 'expired' && now < have.at + Math.min(have.misses, 7) * 24 * HOUR) return
+    const msg: Message = {
+      v: TEAM_PROTOCOL,
+      id: randomUUID(),
+      from: o.key.pub,
+      to: peer,
+      kind: 'question',
+      reply_to: null,
+      ts: new Date(now).toISOString(),
+      ttl_s: DEFAULT_TTL_S,
+      body: directoryBody(list),
+    }
+    // Written before the first await, so a second call finds this one in flight.
+    store.setDirectory({ peer, mark, id: msg.id, state: 'sent', at: now, misses: have?.misses ?? 0 })
+    const env = await sealEnvelope(o.key, msg)
+    store.addOut({ id: msg.id, to: peer, env: JSON.stringify(env), state: 'queued', at: now })
+    link.send(env)
+  }
+
+  function offerDirectories(): void {
+    for (const p of store.pins()) {
+      // As between boards: one too old to read a directory would drop it unread (#840).
+      const role = readsUncapped(roster.get(p.peer)) ? roleOf(p.peer) : null
+      if (role)
+        offerDirectory(p.peer, role).catch(err => o.log(`directory: ${err instanceof Error ? err.message : err}`))
+    }
+  }
+
+  function settleDirectory(id: string, state: Directory['state']): void {
+    const d = store.directoryById(id)
+    if (!d || d.state === state) return
+    if (state === 'expired') store.setDirectory({ ...d, state, misses: d.misses + 1, at: clock.now() })
+    else store.setDirectory({ ...d, state, ...(state === 'acked' && { misses: 0 }) })
+    // The list may have changed while this one was on its way.
+    if (state === 'acked') offerDirectories()
   }
 
   // ---- the hub
@@ -645,6 +865,7 @@ export function createBridge(o: BridgeOptions): Bridge {
       roster.clear()
       for (const p of peers) if (p.peer !== o.key.pub) roster.set(p.peer, p)
       pinAllowed()
+      offerDirectories()
       pump()
       changed()
     },
@@ -669,13 +890,19 @@ export function createBridge(o: BridgeOptions): Bridge {
           a.by === out.to &&
           (await verify(a.by, ackBytes({ by: a.by, id: f.id, to: o.key.pub, ts: a.ts }), a.sig))
         store.setOut(f.id, ok ? 'acked' : 'delivered', f.at)
-      } else store.setOut(f.id, f.state, f.at)
+        if (ok) settleDirectory(f.id, 'acked')
+      } else {
+        store.setOut(f.id, f.state, f.at)
+        settleDirectory(f.id, f.state === 'expired' ? 'expired' : 'queued')
+      }
       changed()
     },
     onRefused: (id, code) => {
       if (!store.out(id)) return
       store.setOut(id, 'refused', clock.now())
       o.log(`hub: refused ${id.slice(0, 8)} (${code})`)
+      // Not sent again until the list changes, as the board does.
+      settleDirectory(id, 'acked')
       changed()
     },
     unsettled: () => store.unsettled().map(i => JSON.parse(i.env) as Envelope),
@@ -695,7 +922,10 @@ export function createBridge(o: BridgeOptions): Bridge {
       })
       resolveInbox()
       store.prune(clock.now())
-      pruneTimer = clock.setInterval(() => store.prune(clock.now()), HOUR)
+      pruneTimer = clock.setInterval(() => {
+        store.prune(clock.now())
+        offerDirectories()
+      }, HOUR)
       link.start()
       changed()
     },
@@ -711,7 +941,9 @@ export function createBridge(o: BridgeOptions): Bridge {
       cfg = next
       pinAllowed()
       resolveInbox()
+      settlePlaces()
       releaseHeld()
+      offerDirectories()
       changed()
     },
     status,

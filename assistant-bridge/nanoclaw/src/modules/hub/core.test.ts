@@ -39,7 +39,7 @@ afterEach(async () => {
   for (const c of cleanups.splice(0).reverse()) await c();
 });
 
-async function fakeBridge(opts: { welcome?: boolean } = {}): Promise<FakeBridge> {
+async function fakeBridge(opts: { welcome?: boolean; features?: string[] } = {}): Promise<FakeBridge> {
   const path = shortPath();
   rmSync(path, { force: true });
   let conn: Socket | null = null;
@@ -86,7 +86,8 @@ async function fakeBridge(opts: { welcome?: boolean } = {}): Promise<FakeBridge>
         if (!f) continue;
         if (f.t === 'hello') {
           b.hellos++;
-          if (opts.welcome !== false) s.write(encodeFrame({ t: 'welcome', v: 1 }));
+          if (opts.welcome !== false)
+            s.write(encodeFrame({ t: 'welcome', v: 1, ...(opts.features && { features: opts.features }) }));
         }
         b.frames.push(f);
         for (const w of waiters) w();
@@ -265,6 +266,39 @@ describe('the NanoClaw hub module', () => {
     expect(call2).toMatchObject({ op: 'inbox', args: { full: true } });
     b.send({ t: 'result', req: call2.req, ok: true, text: 'nothing waits' });
     expect((await inbox).text).toBe('nothing waits');
+  });
+
+  test('the thread tools go to a bridge that has them', async () => {
+    const b = await fakeBridge({ features: ['bind', 'threads'] });
+    const { host } = fakeHost();
+    const core = start(b.path, host);
+    const moved = core.call(INBOX, 'bind', { thread: '1a2b3c4d', to: 'travel' });
+    const call = await b.take('call');
+    expect(call).toMatchObject({ from: INBOX, op: 'bind', args: { thread: '1a2b3c4d', to: 'travel' } });
+    b.send({ t: 'result', req: call.req, ok: true, text: 'ok · hub thread 1a2b3c4d is now in travel' });
+    expect((await moved).ok).toBe(true);
+
+    const list = core.call(INBOX, 'threads', {});
+    const call2 = await b.take('call');
+    expect(call2).toMatchObject({ op: 'threads', args: {} });
+    b.send({ t: 'result', req: call2.req, ok: true, text: 'no hub thread is bound here' });
+    expect((await list).text).toBe('no hub thread is bound here');
+  });
+
+  test('a bridge older than the thread tools: they say so at once, and sending still works', async () => {
+    const b = await fakeBridge();
+    const { host } = fakeHost();
+    const core = start(b.path, host);
+    for (const op of ['bind', 'threads'] as const) {
+      const answer = await core.call(INBOX, op, op === 'bind' ? { thread: '1a2b3c4d', to: 'travel' } : {});
+      expect(answer.ok).toBe(false);
+      expect(answer.text).toContain('the hub bridge is older than this tool');
+    }
+    expect(b.frames.filter((f) => f.t === 'call')).toEqual([]);
+    const sent = core.call(INBOX, 'send', { text: 'hello' });
+    const call = await b.take('call');
+    b.send({ t: 'result', req: call.req, ok: true, text: 'ok · sent' });
+    expect((await sent).ok).toBe(true);
   });
 
   test('arguments the tools do not take are refused without asking the bridge', async () => {

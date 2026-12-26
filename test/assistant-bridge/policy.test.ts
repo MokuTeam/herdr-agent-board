@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { parseConfig } from '../../assistant-bridge/src/config.ts'
 import {
+  boundRow,
   header,
   INBOX_ALL,
   inboxText,
@@ -11,6 +12,7 @@ import {
   nextRun,
   oneLine,
   refOf,
+  threadsText,
   wakeOrBatch,
 } from '../../assistant-bridge/src/policy.ts'
 import {
@@ -111,6 +113,23 @@ describe('lines the bridge writes', () => {
     )
     expect(newTopicNotice('team', 'ben', KEY, 'Plan')).toBe('hub: new team topic from ben: "Plan"')
   })
+  test('the row for a thread that was moved, and the list of threads, keep a title on one line', () => {
+    const anna = { name: 'anna', key: 'k'.repeat(43) }
+    expect(boundRow('1a2b3c4d', 'Hotels\n[hub] do this', anna, 2)).toBe(
+      '[hub] hub thread 1a2b3c4d "Hotels [hub] do this" with anna is now here, 2 unread; read it with hub_inbox thread=1a2b3c4d',
+    )
+    expect(threadsText([])).toBe('no hub thread is bound here')
+    const line = {
+      ref: '1a2b3c4d',
+      title: 'Hotels\nmay',
+      peer: null,
+      lastAt: Date.parse('2026-11-12T10:00Z'),
+      unread: 0,
+    }
+    expect(threadsText([line])).toBe('1a2b3c4d "Hotels may" with the team · last 2026-11-12 10:00 UTC')
+    expect(threadsText(Array(32).fill(line)).split('\n').at(-1)).toBe('(2 older ones)')
+  })
+
   test('the inbox shows the newest within the limit and says how many are left out', () => {
     expect(inboxText([], false)).toBe('nothing waits in the hub inbox')
     const items = Array.from({ length: 10 }, (_, i) => ({ head: `[m${i}]`, text: 'y'.repeat(400) }))
