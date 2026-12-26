@@ -172,6 +172,7 @@ export function createHub(opts: HubOptions): Hub {
           last_seen: p.last_seen_at,
           ...(caps && { caps }),
           ...(box && { box }),
+          ...(p.ns === 1 && { ns: 1 as const }),
         }
       })
 
@@ -477,6 +478,7 @@ export function createHub(opts: HubOptions): Hub {
     let peer = ''
     let caps: string[] | undefined
     let box: BoxClaim | undefined
+    let ns = false
     /** The box claim as kept, once its signature verified (#371); null without one. */
     let boxJson: string | null = null
     let nonce = ''
@@ -510,6 +512,8 @@ export function createHub(opts: HubOptions): Hub {
       const capsChanged = db.setCaps(row.id, caps ?? null)
       // Its box key goes the same way (#371); an older board says none, and has none in the roster.
       const boxChanged = db.setBox(row.id, boxJson)
+      // And whether it takes NetSuite session sharing (#1343), the same way.
+      const nsChanged = db.setNs(row.id, ns)
       const said = boxJson ? (JSON.parse(boxJson) as BoxClaim) : undefined
       put(conn, { t: 'welcome', peer: row.id, name: row.name, hub: db.hubId(), files: { max: maxFile, quota } })
       put(conn, { t: 'roster', peers: roster() })
@@ -524,8 +528,9 @@ export function createHub(opts: HubOptions): Hub {
               at: clock.now(),
               ...(caps && { caps }),
               ...(said && { box: said }),
+              ...(ns && { ns: 1 as const }),
             })
-      if (old && (capsChanged || boxChanged))
+      if (old && (capsChanged || boxChanged || nsChanged))
         for (const s of sessions.values()) if (s.peer !== row.id) put(s.conn, { t: 'roster', peers: roster() })
       log(`online ${row.id.slice(0, 8)} ${row.name}${fromWhere}`)
     }
@@ -551,6 +556,7 @@ export function createHub(opts: HubOptions): Hub {
         peer = f.peer
         caps = f.caps
         box = f.box
+        ns = f.ns === 1
         nonce = randomBytes(32).toString('base64url')
         challengedAt = clock.now()
         state = 'await_auth'
