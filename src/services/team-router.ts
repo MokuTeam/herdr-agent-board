@@ -21,6 +21,7 @@ import {
   audit,
   changeAgents,
   changeDirectoryState,
+  type InboxItem,
   type OutboxItem,
   readAgents,
   readAllInbox,
@@ -62,14 +63,17 @@ import {
   unreachableText,
 } from '../core/team-agents.ts'
 import {
-  addressCodes,
+  addressesIn,
   assignHandles,
   directoryFor,
+  type HandleSession,
   mentionWord,
+  numbered,
   type ReachWorld,
   reach,
   sharesHandleLane,
-  withoutAddress,
+  shortMention,
+  withoutAddresses,
 } from '../core/team-directory.ts'
 import { validEmoji } from '../core/team-reactions.ts'
 import type { Reads } from '../core/team-unread.ts'
@@ -235,9 +239,21 @@ export interface TeamRouter {
    * What the owner's panel shows (#832): each session with a handle that someone of `peers` can
    * reach now, its lane, and whom. Empty without a peer whose Agents are on: nothing is read then.
    */
-  exposed(
-    peers: string[],
-  ): { code: string; alias?: string; session: { key: string; name: string }; lane: string; reaches: string[] }[]
+  exposed(peers: string[]): {
+    code: string
+    alias?: string
+    /** The alias was another session's address before (#1656): messages to it come here now. */
+    former?: true
+    session: { key: string; name: string }
+    lane: string
+    reaches: string[]
+  }[]
+  /**
+   * The owner's word on a session's published alias (null: none). `taken` while another session
+   * that is not archived has the word as its handle or alias (#1656); an archived one's handle
+   * gets a number, so it does not come back to it.
+   */
+  publishAlias(key: string, name: string | null): { ok: true } | { ok: false; error: 'alias_taken' }
   /**
    * Sends each peer its directory where it changed (#832): to every peer with a session it can
    * reach, and once more to one that had a list before (an empty list takes it back). Nothing is
@@ -357,6 +373,11 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
         reachable.filter(x => open.some(([, sw]) => sharesHandleLane(sw, x))),
         handles,
         new Set(sessions.map(x => x.key)),
+        // A word that was an address before is nobody's to get as a handle; an alias is its session's.
+        new Map([
+          ...Object.keys(state.former ?? {}).map((word): [string, string] => [word, '']),
+          ...Object.entries(state.aliases).map(([key, alias]): [string, string] => [alias.toLowerCase(), key]),
+        ]),
       )
       if (JSON.stringify(next) !== JSON.stringify(handles)) {
         changeDirectoryState(d => {
@@ -365,7 +386,74 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
         handles = next
       }
     }
-    return { handles, aliases: state.aliases, off: globalOff(s.off), peers: s.peers, sessions: reachable }
+    const { aliases, took } = state
+    return { handles, aliases, ...(took && { took }), off: globalOff(s.off), peers: s.peers, sessions: reachable }
+  }
+
+  /** A leading short address (#1656) this board has, or had, a word for; else null. */
+  function shortOf(text: string): ReturnType<typeof shortMention> {
+    const m = shortMention(text)
+    if (!m) return null
+    const state = readDirectoryState()
+    const ours =
+      Object.values(state.aliases).some(a => a.toLowerCase() === m.head) || Object.hasOwn(state.former ?? {}, m.head)
+    // `@name.code` is a member's agent, even where the name was made an alias too.
+    return ours && !(m.tail && isMember(m.head)) ? m : null
+  }
+
+  function isMember(word: string): boolean {
+    const view = team.view()
+    return [view?.me, ...(view?.roster ?? [])].some(
+      p => !!p && (p.peer?.toLowerCase() === word || mentionWord(p.name ?? '').toLowerCase() === word),
+    )
+  }
+
+  /**
+   * The session an alias names (#1656): only when the word is one alias on every list this board
+   * sees (its own and the peers') and no member's name, as publishedAliases takes one.
+   */
+  function byAlias(word: string, w: ReachWorld): HandleSession | null {
+    const got = Object.values(readDirectoryState().got)
+    if (isMember(word) || got.some(g => g.list.some(e => e.alias?.toLowerCase() === word))) return null
+    const hits = w.sessions.filter(x => w.aliases?.[x.key]?.toLowerCase() === word)
+    return hits.length === 1 ? (hits[0] as HandleSession) : null
+  }
+
+  const byHandle = (code: string, w: ReachWorld): HandleSession | undefined =>
+    w.sessions.find(x => w.handles[x.key] === code)
+
+  /**
+   * Who a message addresses, and as what (#832, #1656). With `at` it is a handle, whoever has
+   * it, else this board's alias of that word (the one that took it over). Without, a short address in the text, which in a channel
+   * (`channel`: its key) its member may also use for a session the channel's own switches share.
+   * The writer's own switches are on for either. Null: it addresses none.
+   */
+  function named(
+    i: { at?: string | undefined; text?: string | undefined },
+    from: string,
+    w: () => ReachWorld,
+    channel?: string,
+  ): { word: string; hit: HandleSession | null } | null {
+    /** `hit` when the writer may reach it: by their own switches, or in a channel of theirs by its. */
+    const open = (hit: HandleSession | null | undefined, world: ReachWorld): HandleSession | null => {
+      const own = world.peers[from]
+      if (!hit || world.off || !own?.on) return null
+      const ch = channel && readThreads()[channel]?.members?.includes(from) ? world.peers[channel] : undefined
+      return sharesHandleLane(own, hit) || (!!ch?.on && sharesHandleLane(ch, hit)) ? hit : null
+    }
+    if (i.at) {
+      const world = w()
+      if (byHandle(i.at, world)) return { word: i.at, hit: reach(i.at, from, world) }
+      // A handle no session has: the alias that took it, a peer's same word or name aside.
+      const hits = world.sessions.filter(x => world.aliases?.[x.key]?.toLowerCase() === i.at)
+      return { word: i.at, hit: hits.length === 1 ? open(hits[0], world) : null }
+    }
+    const m = shortOf(i.text ?? '')
+    if (!m) return null
+    const world = w()
+    const space = byAlias(m.head, world)
+    const hit = !space || !m.tail ? space : (byHandle(m.tail, world) ?? byAlias(m.tail, world))
+    return { word: m.written, hit: open(hit, world) }
   }
 
   /**
@@ -377,7 +465,7 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
     for (const [from, list] of Object.entries(readAllInbox())) {
       const i = list.find(x => x.id === line && x.thread === key)
       if (!i) continue
-      return i.at && !i.held && reach(i.at, from, world(s))?.key === session ? from : null
+      return !i.held && named(i, from, () => world(s))?.hit?.key === session ? from : null
     }
     return null
   }
@@ -403,32 +491,61 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
 
   /**
    * `text` as the lane-name check reads it (#1653): without the addresses of this board's agents
-   * that the recipients of the message already have. Those are the ones the last directory sent to
-   * each of them lists (a pair's message has one recipient, a team thread's every member, a
-   * channel's its members), and those written in `answered`, the message this one replies to, that the
-   * last directory sent to its writer lists: the writer has those, and everyone else reads them in
-   * that message. A code nobody was sent stays, so no name can be probed.
+   * that the recipients of the message already have. Those are `@Name.code`, `@alias` and
+   * `@alias.agent` made of what the last directory sent to each of them lists (a pair's message has
+   * one recipient, a team thread's every member, a channel's its members); those written in
+   * `answered`, the message this one replies to, that are made of what was last sent to its writer;
+   * and `arrived`, the short address that message came here by. A word nobody was sent and no
+   * message arrived by stays, so no name can be probed.
    */
   function withoutPublished(
     text: string,
     to: string,
     members: readonly string[] | undefined,
     answered: { text: string | null; from?: string } | undefined,
+    arrived: ReturnType<typeof shortMention>,
   ) {
     const view = team.view()
-    const name = mentionWord(view?.me.name ?? '')
-    if (!name) return text
+    const name = mentionWord(view?.me.name ?? '').toLowerCase()
     const peers =
       to === TEAM ? (view?.roster ?? []).map(p => p.peer).filter(p => !members || members.includes(p)) : [to]
     const { sent } = readDirectoryState()
     const listFor = (p: string): DirectoryEntry[] => (sent[p]?.state === 'expired' ? [] : (sent[p]?.list ?? []))
-    const lists = peers.map(listFor)
-    const listed = (lists[0] ?? []).map(e => e.code).filter(code => lists.every(l => l.some(e => e.code === code)))
-    const written = addressCodes(answered?.text ?? '', name)
-    const theirs = listFor(answered?.from ?? '')
-      .map(e => e.code)
-      .filter(code => written.includes(code))
-    return [...listed, ...theirs].reduce((out, code) => withoutAddress(out, name, code), text)
+    /** Whether an address is made of what every one of `lists` has. */
+    const listed = (lists: DirectoryEntry[][]): ((who: string, code: string | undefined) => boolean) => {
+      const everywhere = (word: (e: DirectoryEntry) => string | undefined): Set<string> =>
+        new Set((lists[0] ?? []).flatMap(e => word(e) ?? []).filter(x => lists.every(l => l.some(e => word(e) === x))))
+      const codes = everywhere(e => e.code)
+      const aliases = everywhere(e => e.alias?.toLowerCase())
+      return (who, code) =>
+        (who === name && !!code && codes.has(code)) ||
+        (aliases.has(who) && (!code || codes.has(code) || aliases.has(code.toLowerCase())))
+    }
+    const all = listed(peers.map(listFor))
+    const writer = listed([listFor(answered?.from ?? '')])
+    const written = addressesIn(answered?.text ?? '')
+    return withoutAddresses(
+      text,
+      (who, code) =>
+        all(who, code) ||
+        (writer(who, code) && written.some(a => a.who === who && a.code === code)) ||
+        (who === arrived?.head && code?.toLowerCase() === arrived.tail),
+    )
+  }
+
+  /**
+   * The short address the message `line` of a thread came here by (#1656), while its writer may
+   * still reach that session: read and weighed by `named`, as when it came in. Null otherwise.
+   */
+  function arrivedBy(key: string, line: string, s: ReturnType<typeof readAgents>): ReturnType<typeof shortMention> {
+    for (const [from, list] of Object.entries(readAllInbox())) {
+      const i = list.find(x => x.id === line && x.thread === key)
+      if (!i) continue
+      if (i.at || i.held) return null
+      const channel = readThreads()[key]?.members ? key : undefined
+      return named(i, from, () => world(s), channel)?.hit ? shortOf(i.text) : null
+    }
+    return null
   }
 
   function nameOf(key: string): string | null {
@@ -575,7 +692,8 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
         const members = thread?.members ?? (key ? readThreads()[key]?.members : undefined)
         // A reply names a message that came in or went out, not held: only one that came in counts.
         const answered = key ? team.threadLines(key).find(l => l.id === replyTo && l.dir === 'in') : undefined
-        const read = withoutPublished(text, to, members, answered)
+        const arrived = key && replyTo ? arrivedBy(key, replyTo, s) : null
+        const read = withoutPublished(text, to, members, answered, arrived)
         const lane = secret ? null : laneHit([read, ...rest].join('\n'), others)
         if (secret) [reason, detail] = ['secret', secret]
         else if (lane) [reason, detail] = ['lane_name', lane]
@@ -674,7 +792,11 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
       // switches this board keeps for its writer, in the team chat or a channel too (#875). Under the
       // default policy an empty board (its first look has not happened yet) proves nothing: routed
       // as any other; with masters only (#872) the mapping alone decides.
-      const addressed = !!e.at && (!isTeam || !!s.peers[e.from]?.on) && (s.mastersOnly || items().length > 0)
+      // A short address (#1656) is read from the text, for a writer whose Agents are on.
+      const text =
+        !e.at && s.peers[e.from]?.on ? readAllInbox()[e.from]?.find(i => i.id === e.id)?.text : (undefined as never)
+      const addressed =
+        (e.at ? !isTeam || !!s.peers[e.from]?.on : !!text && !!shortOf(text)) && (s.mastersOnly || items().length > 0)
       // A channel has switches of its own (#355); the team chat's mute is not a channel's, and it
       // holds for a message addressed there too.
       const own = isTeam ? switchesKey(TEAM, e.thread) : e.from
@@ -718,9 +840,11 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
       // Addressed (#832): the board's mapping, while the session's lane is shared with the sender;
       // anything else goes to the listener with a note, never a guess, and never to an archived
       // session. The notice names the message, so the answer goes to it where it was written (#875).
-      if (addressed && e.at) {
-        const addr = { who, agent: e.via === 'agent', ref, team: isTeam, code: e.at, message: e.id.slice(0, 8) }
-        const hit = reach(e.at, e.from, world(s))
+      const channel = isTeam && readThreads()[e.thread]?.members ? e.thread : undefined
+      const said = addressed ? named({ at: e.at, text }, e.from, () => world(s), channel) : null
+      if (said) {
+        const addr = { who, agent: e.via === 'agent', ref, team: isTeam, code: said.word, message: e.id.slice(0, 8) }
+        const hit = said.hit
         if (hit) {
           const name = nameOf(hit.key) ?? (hit.name || undefined)
           const session: SessionRef = { key: hit.key, ...(name && { name }) }
@@ -738,7 +862,7 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
             notify(session, e.thread, (count: number) => addressedText({ ...addr, count }), t, true)
           return
         }
-        audit('unreachable', isTeam ? null : e.from, { thread: e.thread, code: e.at })
+        audit('unreachable', isTeam ? null : e.from, { thread: e.thread, code: said.word })
         if (listener) notify(listener, e.thread, (count: number) => unreachableText({ ...addr, count }), t, true)
         return
       }
@@ -809,10 +933,48 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
         const code = w.handles[x.key]
         const reaches = code ? peers.filter(p => reach(code, p, w)) : []
         const alias = w.aliases?.[x.key]
+        const had = alias ? readDirectoryState().former?.[alias.toLowerCase()] : undefined
+        const former = had !== undefined && had !== x.key
+        const session = { key: x.key, name: x.name }
         return code && reaches.length
-          ? [{ code, ...(alias && { alias }), session: { key: x.key, name: x.name }, lane: x.lane, reaches }]
+          ? [{ code, ...(alias && { alias }), ...(former && { former }), session, lane: x.lane, reaches }]
           : []
       })
+    },
+
+    publishAlias(key, name) {
+      const word = name?.toLowerCase()
+      const archived = archivedFiles()
+      const state = readDirectoryState()
+      const others = [...Object.entries(state.handles), ...Object.entries(state.aliases)]
+      if (word && others.some(([k, v]) => k !== key && v.toLowerCase() === word && !isArchived(archived, k)))
+        return { ok: false, error: 'alias_taken' }
+      changeDirectoryState(d => {
+        const former = d.former ?? {}
+        d.former = former
+        const old = d.aliases[key]?.toLowerCase()
+        if (old && old !== word) former[old] = key
+        if (!name || !word) {
+          delete d.aliases[key]
+          return
+        }
+        d.aliases[key] = name
+        for (const [k, alias] of Object.entries(d.aliases))
+          if (k !== key && alias.toLowerCase() === word) {
+            delete d.aliases[k]
+            former[word] = k
+          }
+        const used = new Set([...Object.values(d.handles), ...Object.values(d.aliases).map(a => a.toLowerCase())])
+        for (const [k, handle] of Object.entries(d.handles))
+          if (k !== key && handle === word) {
+            let n = 2
+            while (used.has(numbered(word, n))) n++
+            d.handles[k] = numbered(word, n)
+            former[word] = k
+            d.took = [...new Set([...(d.took ?? []), word])]
+          }
+      })
+      return { ok: true }
     },
 
     syncDirectory() {
@@ -829,25 +991,26 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
       const t = now()
       const threads = readThreads()
       const teamMuted = s.peers[TEAM]?.muted === true
-      const hits: { thread: string; from: string; at: string; id: string; receivedAt: number }[] = []
+      const hits: { thread: string; from: string; said: InboxItem; id: string; receivedAt: number }[] = []
       for (const [from, list] of Object.entries(readAllInbox())) {
         if (!s.peers[from]?.on || (s.paused[from] ?? 0) > t) continue
         for (const i of list) {
-          if (!i.at || i.held) continue
+          if (i.held || (!i.at && !shortOf(i.text))) continue
           const key = i.thread ?? threadKey(from, GENERAL)
           const rec = Object.hasOwn(threads, key) ? threads[key] : undefined
           if (rec?.muted || rec?.archived) continue
           if (teamMuted && splitKey(key)?.scope === TEAM && !rec?.members) continue
           const mark = reads ? Math.max(reads.since, reads.threads[key] ?? 0) : 0
           if (i.receivedAt <= mark) continue
-          hits.push({ thread: key, from, at: i.at, id: i.id, receivedAt: i.receivedAt })
+          hits.push({ thread: key, from, said: i, id: i.id, receivedAt: i.receivedAt })
         }
       }
       if (!hits.length) return {}
       const w = world(s)
       const latest = new Map<string, { thread: string; key: string; message: string; receivedAt: number }>()
       for (const h of hits) {
-        const target = reach(h.at, h.from, w)
+        const channel = threads[h.thread]?.members ? h.thread : undefined
+        const target = named(h.said, h.from, () => w, channel)?.hit
         if (!target) continue
         const slot = `${h.thread}\n${target.key}`
         const prev = latest.get(slot)
