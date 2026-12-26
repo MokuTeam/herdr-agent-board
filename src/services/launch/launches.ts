@@ -27,7 +27,7 @@ import { refusalText } from '../../core/launch/place-text.ts'
 import type { NodeFolderFacts } from '../../core/launch/spawn-node.ts'
 import { forkCard } from '../../core/links.ts'
 import { paneOfKey } from '../../core/node-key.ts'
-import { nodeConfig, nodesConfig } from '../../core/nodes.ts'
+import { LOCAL, nodeConfig, nodesConfig } from '../../core/nodes.ts'
 import { isPiItem, piSessionId } from '../../core/pi.ts'
 import { DEFAULT_PROFILE, shownProfiles } from '../../core/profiles.ts'
 import type { SpawnTrail } from '../../core/spawn-limits.ts'
@@ -195,6 +195,29 @@ const LANE_ONLY = [
   'forkAt',
   'parent',
 ]
+/** How long a failed launch's card stays. */
+const FAILED_MS = 30 * 60_000
+/** Whether herdr no longer has the pane the board opened for a launch: gone, or another terminal's now. */
+const paneClosed = (l: Launch, panes: ReadonlyMap<string, string | null>): boolean => {
+  if (!l.pane) return false
+  const terminal = panes.get(l.pane)
+  return terminal === undefined || (!!l.terminal && !!terminal && terminal !== l.terminal)
+}
+const deviceOfLaunch = (l: Launch): string => l.place?.device ?? l.remote ?? LOCAL
+/** Whether two launches ask for the same session: a Retry of the earlier would start the later's again. */
+const sameStart = (a: Launch, b: Launch): boolean =>
+  a.name === b.name &&
+  sameDir(a.cwd, b.cwd) &&
+  a.profile === b.profile &&
+  a.agent === b.agent &&
+  a.model === b.model &&
+  a.effort === b.effort &&
+  // A worktree made already is the folder itself (view).
+  (a.worktreeMade ? '' : (a.worktree?.branch ?? '')) === (b.worktreeMade ? '' : (b.worktree?.branch ?? '')) &&
+  deviceOfLaunch(a) === deviceOfLaunch(b) &&
+  a.message === b.message &&
+  a.resume === b.resume &&
+  a.fork === b.fork
 /** How long herdr may show a start's terminal with no agent before its card there goes (moveStartCards). */
 const EMPTY_MS = 60_000
 /** What a start's card on its pane gives the session's own card (moveStartCards). */
@@ -307,6 +330,8 @@ export function createLaunches({
   const empty = new Map<string, number>()
   const byId = (id: string): Launch | undefined => launches.get(id) ?? [...asking.values()].find(l => l.id === id)
   const closedTabs = new WeakSet<Launch>()
+  /** Launches that gave a session, kept after their card as long as an earlier failed one may (#1646). */
+  const gave = new Set<Launch>()
   removeLeftoverMessages()
   const changed = (): void => onChange()
   const runner = launchRunner({
@@ -786,6 +811,7 @@ export function createLaunches({
         } catch {}
       }
     }
+    if (panes) dismissReplaced(items, panes)
     // Started ones go once their card is on the board; failed ones stay until dismissed (or 30 min).
     // One a master sent to a node goes once the node shows it (#504).
     const now = Date.now()
@@ -796,13 +822,32 @@ export function createLaunches({
       const there = !!l.place?.device && !!placing?.shown(l)
       const done =
         l.state === 'done' && ((!!l.key && !!l.carded && age > 8000) || age > 120_000 || l.dismissed || there)
-      if (done || (l.state === 'failed' && now - l.startedAt > 30 * 60_000)) {
+      if (done || (l.state === 'failed' && now - l.startedAt > FAILED_MS)) {
         launches.delete(id)
         gone = true
       }
     }
     if (gone) changed()
     placing?.observe(items)
+  }
+
+  /**
+   * A failed start whose pane is closed, made again since with success (#1646): its card goes, or its
+   * Retry would start a second copy of the live session. The later launch may be noticed first or
+   * last. A node's pane is not in `panes`: its own board does this.
+   */
+  function dismissReplaced(items: Item[], panes: ReadonlyMap<string, string | null>): void {
+    for (const l of launches.values()) if (l.state === 'done' && l.key) gave.add(l)
+    for (const l of gave) if (Date.now() - l.startedAt > FAILED_MS) gave.delete(l)
+    for (const a of launches.values()) {
+      if (a.state !== 'failed' || deviceOfLaunch(a) !== LOCAL || !paneClosed(a, panes)) continue
+      const b = [...gave].find(
+        x => x.startedAt > a.startedAt && sameStart(a, x) && items.some(i => i.key === x.key && !i.sleeping),
+      )
+      if (!b) continue
+      deps.log(`launch ${a.name} (${a.id}): replaced by launch ${b.id}, its card is dismissed`)
+      dismiss(a.id)
+    }
   }
 
   function decorate(item: Item): Item {
