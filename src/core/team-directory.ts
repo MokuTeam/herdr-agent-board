@@ -154,6 +154,12 @@ export function handleOf(name: string): string | null {
   return validCode(s) ? s : null
 }
 
+/** A handle with a number after it: `name-2`. */
+export function numbered(base: string, n: number): string {
+  const tail = `-${n}`
+  return `${base.slice(0, MAX_CODE - tail.length).replace(/-+$/, '')}${tail}`
+}
+
 /** Handles kept at most: past this, those of sessions no longer on the board go first. */
 export const MAX_HANDLES = 500
 
@@ -163,12 +169,14 @@ export const MAX_HANDLES = 500
  * `-3`... when a session on the board holds it. A handle whose session is no longer on the board
  * (archived, replaced) passes to a new session with that name: the board's mapping, never the old
  * key. `live`: every session on the board (by default those asking), so one in a lane shared with
- * nobody now keeps its handle. `have` is not changed.
+ * nobody now keeps its handle. `reserved`: the words published as aliases, by the session that has
+ * each; no other session gets one as its handle. `have` is not changed.
  */
 export function assignHandles(
   sessions: readonly { key: string; name: string }[],
   have: Record<string, string>,
   live: ReadonlySet<string> = new Set(sessions.map(s => s.key)),
+  reserved: ReadonlyMap<string, string> = new Map(),
 ) {
   const out: Record<string, string> = { ...have }
   const holder = (h: string): string | undefined => Object.keys(out).find(k => out[k] === h)
@@ -178,13 +186,15 @@ export function assignHandles(
     let h = base
     for (let n = 2; ; n++) {
       const k = holder(h)
-      if (k === undefined) break
-      if (!live.has(k)) {
-        delete out[k]
-        break
+      const by = reserved.get(h)
+      if (by === undefined || by === s.key) {
+        if (k === undefined) break
+        if (!live.has(k)) {
+          delete out[k]
+          break
+        }
       }
-      const tail = `-${n}`
-      h = `${base.slice(0, MAX_CODE - tail.length).replace(/-+$/, '')}${tail}`
+      h = numbered(base, n)
     }
     out[s.key] = h
   }
@@ -199,6 +209,8 @@ export interface ReachWorld {
   /** Each session's handle, by its key. */
   handles: Record<string, string>
   aliases?: Record<string, string>
+  /** Words that were another session's handle before an alias took them. */
+  took?: readonly string[]
   /** The owner's global off. */
   off: boolean
   /** The switches by key: a peer's, the team's, a channel's. */
@@ -225,17 +237,25 @@ export function reach(code: string, peer: string, w: ReachWorld): HandleSession 
 
 /**
  * The directory for one peer: every session a message from them could reach now, by handle, the
- * first MAX_DIRECTORY in order (what one message carries).
+ * first MAX_DIRECTORY in order (what one message carries). An alias that took another session's
+ * handle is listed as a handle of its session too, so their board still sends `@Name.word`; where
+ * there is no room, those rows go, never a session's own.
  */
 export function directoryFor(peer: string, w: ReachWorld): DirectoryEntry[] {
-  return w.sessions
+  const byCode = (a: DirectoryEntry, b: DirectoryEntry): number => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0)
+  const also: DirectoryEntry[] = []
+  const own = w.sessions
     .flatMap(s => {
       const code = w.handles[s.key]
       const alias = w.aliases?.[s.key]
-      return code && reach(code, peer, w) ? [{ code, ...(alias && { alias }) }] : []
+      if (!code || !reach(code, peer, w)) return []
+      const word = alias?.toLowerCase()
+      if (word && word !== code && w.took?.includes(word)) also.push({ code: word })
+      return [{ code, ...(alias && { alias }) }]
     })
-    .sort((a, b) => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0))
+    .sort(byCode)
     .slice(0, MAX_DIRECTORY)
+  return [...own, ...also.sort(byCode).slice(0, MAX_DIRECTORY - own.length)].sort(byCode)
 }
 
 /** A peer's name as written after `@`: without its spaces, dots and `@`, which a mention cannot hold. */
@@ -250,25 +270,42 @@ export function leadingMention(text: string): { who: string; code: string; rest:
   return { who: m[1] as string, code: m[2] as string, rest: text.slice(m[0].length).replace(/^[\s,:;]+/, '') }
 }
 
-// Read as leadingMention reads one, anywhere in a text: a word of its own, in brackets, backticks,
-// quotes or bold too, with a full stop after it only where the text goes on with a space or ends. A
-// closing mark counts only where the word ends after it, so it joins nothing to the address.
+// An address as written anywhere in a text: `@Name.code`, `@alias` or `@alias.agent`, read as
+// leadingMention reads one: a word of its own, in brackets, backticks, quotes or bold too, with a
+// full stop after it only where the text goes on with a space or ends. A closing mark counts only
+// where the word ends after it, so it joins nothing to the address.
 const OPEN = '[(\\[`"\'«“„‘*]*'
 const CLOSE = '[`"\'»”“’*]*'
+// The start of a message, for the route: no marks there, a quoted address sends it nowhere.
+const END = String.raw`(?=$|[\s,:;!?)\]]|\.(?:\s|$))`
 const ADDRESS = new RegExp(
-  `(?<=(?:^|\\s)${OPEN})@([^\\s.@]{1,43})\\.([a-z0-9][a-z0-9-]{0,${MAX_CODE - 1}})(?=${CLOSE}(?:$|[\\s,:;!?)\\]]|\\.${CLOSE}[)\\]]*(?:\\s|$)))`,
+  `(?<=(?:^|\\s)${OPEN})@([^\\s.@]{1,43}?)(?:\\.([A-Za-z0-9][A-Za-z0-9-]{0,${MAX_CODE - 1}}))?(?=${CLOSE}(?:$|[\\s,:;!?)\\]]|\\.${CLOSE}[)\\]]*(?:\\s|$)))`,
   'gu',
 )
 
-/** The codes of the addresses `@name.code` a text writes (the name in any case, the code as is). */
-export const addressCodes = (text: string, name: string): string[] =>
-  [...text.matchAll(ADDRESS)].flatMap(m => (m[1]?.toLowerCase() === name.toLowerCase() ? [m[2] as string] : []))
+/** The addresses a text writes: what stands before the dot (lowercased) and after it, as written. */
+export const addressesIn = (text: string): { who: string; code: string | undefined }[] =>
+  [...text.matchAll(ADDRESS)].map(m => ({ who: (m[1] as string).toLowerCase(), code: m[2] }))
 
-/** `text` with the address `@name.code`, wherever addressCodes finds it, replaced by a space. */
-export const withoutAddress = (text: string, name: string, code: string): string =>
-  text.replace(ADDRESS, (all, who: string, c: string) =>
-    c === code && who.toLowerCase() === name.toLowerCase() ? ' ' : all,
-  )
+/** `text` with each address `drop` takes, the whole of it with its `@`, replaced by a space. */
+export const withoutAddresses = (text: string, drop: (who: string, code: string | undefined) => boolean): string =>
+  text.replace(ADDRESS, (all, who: string, code: string | undefined) => (drop(who.toLowerCase(), code) ? ' ' : all))
+
+const SHORT = new RegExp(
+  String.raw`^\s*@([a-z0-9][a-z0-9-]{0,${MAX_CODE - 1}})(?:\.([a-z0-9][a-z0-9-]{0,${MAX_CODE - 1}}))?` + END,
+  'i',
+)
+
+/**
+ * A leading `@alias` or `@alias.agent` (#1656), for the board that gets the text to read: both
+ * words lowercased, and the address as written without its `@`. Null when it starts with neither.
+ */
+export function shortMention(text: string): { head: string; tail: string | undefined; written: string } | null {
+  const m = SHORT.exec(text)
+  if (!m) return null
+  const [, head = '', tail] = m
+  return { head: head.toLowerCase(), tail: tail?.toLowerCase(), written: tail ? `${head}.${tail}` : head }
+}
 
 /** The peer a mention's name stands for: by its name without spaces (any case), or its id; null when none or several. */
 export function peerOfWord<T extends { peer: string; name: string }>(word: string, roster: readonly T[]): T | null {
