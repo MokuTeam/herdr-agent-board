@@ -124,6 +124,8 @@ export const PROFILE_STRINGS: Record<Lang, Record<string, string | string[]>> = 
     'prof.shown': 'Shown',
     'prof.hidden': 'Hidden',
     'prof.closed': 'Closed profile',
+    'prof.closedWarn': '{title} is a closed profile: the whole conversation goes there, with everything already in it.',
+    'prof.closedNotYet': 'Not yet in force on {devices}: update the board there.',
     'prof.closedHint':
       'The board shows its sessions only their own lane, profile and threads. It does not hide files on disk from them.',
     'prof.missing': 'Folder not found',
@@ -273,6 +275,8 @@ export const PROFILE_STRINGS: Record<Lang, Record<string, string | string[]>> = 
     'prof.shown': 'Показан',
     'prof.hidden': 'Скрыт',
     'prof.closed': 'Закрытый профиль',
+    'prof.closedWarn': '{title} — закрытый профиль: беседа уедет туда целиком, со всем, что в ней уже есть.',
+    'prof.closedNotYet': 'На {devices} ещё не действует: обнови там Борду.',
     'prof.closedHint':
       'Борда показывает его сессиям только их раздел, профиль и треды. Файлы на диске от них это не скрывает.',
     'prof.missing': 'Папка не найдена',

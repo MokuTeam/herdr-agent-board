@@ -581,6 +581,15 @@ export function createBoardState({
     // The usage the pill shows: the board's own profile's (the default one's when its env points to
     // none), as before profiles.
     const profiles = boardProfiles(deps, items)
+    if (profiles.some(p => p.closed)) {
+      // Computers that do not say they hold a closed profile's sessions to their own (#1642).
+      const master = masterFlags?.() ?? null
+      const notYet = [
+        ...(others?.devices ?? []).filter(d => d.id !== LOCAL && !d.revoked && !d.status?.closedRule).map(d => d.id),
+        ...(master && !master.closedRule ? [master.master] : []),
+      ]
+      if (notYet.length) for (const p of profiles) if (p.closed) p.notYet = notYet
+    }
     const own = profiles.find(p => p.inherited) ?? profiles.find(p => p.id === DEFAULT_PROFILE)
     // Antigravity (Gemini) usage (#647): omitted when agy is not installed locally or on any active remote node.
     const localAgy = readAgyLimits ? readAgyLimits() : localAgyLimits(cfg.launch)

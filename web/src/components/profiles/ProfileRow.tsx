@@ -124,6 +124,7 @@ export function ProfileRow({ row, disabled, edit, program = 'claude' }: ProfileR
         />
         <span>{t('prof.closed')}</span>
         <span className="profile-closed-hint">{t('prof.closedHint')}</span>
+        {row.notYet && <span className="profile-closed-warn">{t('prof.closedNotYet', { devices: row.notYet })}</span>}
       </label>
       <label className="profile-command">
         <span>{t('prof.command')}</span>

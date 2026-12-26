@@ -34,6 +34,7 @@ import { catOf, colOf, subOf } from '../models/board-view.ts'
 import { moveCardToDevice } from '../models/device-move.ts'
 import { categoryChoices, type MenuCategory, type Point, statusChoices } from '../models/menu-model.ts'
 import { type MoveDeps, moveCard, moveLane } from '../models/profile-move.ts'
+import { movesIntoClosed } from '../models/profiles.ts'
 import { REVEAL_SETTLE_MS, revealSheetDetails } from '../models/sheet-reveal.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
 import type { BoardAction } from '../state/board-ui.ts'
@@ -205,6 +206,8 @@ export interface ActionDeps {
   archive?: ArchiveMenus | undefined
   /** The title of the Claude profile `id`, for a move's toast (#256). */
   profileTitle?: ((id: string) => string) | undefined
+  /** False: moving the conversations of `keys` into the closed profile `id` was called off (#1642). */
+  confirmMove?: ((id: string, keys: readonly string[]) => boolean) | undefined
 }
 
 /** What the menus do with the archive (hooks/useArchive.ts). */
@@ -303,6 +306,7 @@ export function boardActions(deps: ActionDeps): BoardMenuActions {
     giveUpMove: key => deps.giveUpMove?.(key),
     archive: key => deps.archive?.archiveSession(key),
     profile: (key, id) => {
+      if (deps.confirmMove && !deps.confirmMove(id, [key])) return null
       const m = moves()
       return m && moveCard(m, key, id)
     },
@@ -311,6 +315,7 @@ export function boardActions(deps: ActionDeps): BoardMenuActions {
       return m && moveCardToDevice(m, key, id, title)
     },
     laneProfile: (lane, id, keys, usual) => {
+      if (deps.confirmMove && !deps.confirmMove(id, keys)) return null
       const m = moves()
       return m && moveLane(m, lane, keys, id, usual)
     },
@@ -593,6 +598,14 @@ export function useContextMenus(options: ContextMenusOptions): ContextMenus {
           return page().options.archive
         },
         profileTitle: id => page().board.data?.profiles?.find(p => p.id === id)?.title ?? id,
+        // Into a closed profile (#1642) a conversation goes whole: asked before, with Cancel.
+        confirmMove: (id, keys) => {
+          const board = page().board.data
+          const into = keys
+            .map(key => movesIntoClosed(board?.profiles, id, board?.items.find(i => i.key === key)?.profile))
+            .find(Boolean)
+          return !into || window.confirm(page().t('prof.closedWarn', { title: into.title }))
+        },
       }),
     }
     menuDeps.current = deps

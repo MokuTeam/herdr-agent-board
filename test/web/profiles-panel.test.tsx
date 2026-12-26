@@ -561,3 +561,9 @@ test('Shown on a hidden profile: what its install could not do is toasted, as In
   expect(sent(calls)).toEqual([['/api/profiles', 'POST', '1', { op: 'update', id: 'gamedev', hidden: false }]])
   expect(panel.toasts).toEqual([[failed, true]])
 })
+
+test('#1642 a closed profile says where it is not yet in force', () => {
+  const [row] = profileRows([{ ...WORK, closed: true, notYet: ['hub', 'laptop'] }], t)
+  expect([row?.closed, row?.notYet]).toEqual([true, 'hub, laptop'])
+  expect(profileRows([{ ...WORK, notYet: ['hub'] }], t)[0]?.notYet).toBeUndefined()
+})
