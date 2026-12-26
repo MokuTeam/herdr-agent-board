@@ -647,3 +647,44 @@ test('a question closed where the session runs: the service and the log say the 
   expect(audit()).toContainEqual(expect.objectContaining({ op: 'answer-refused', reason: 'undelivered', id: d.id }))
   expect(listEntries()).toEqual([])
 })
+
+test('undelivered: the thread and the decision say the answer is not in force, a closed question stays closed', async () => {
+  const { app } = board(async () => ({ ok: false, error: 'closed', closed: true }))
+  const s = service()
+  const t = optionsAsk()
+  const req = { thread: t.thread, id: t.id, option: 1 }
+  expect(await answerForOwner(app, s, req)).toMatchObject({ code: 'undelivered' })
+  const words = 'The answer through service Trip was not delivered and is not in force.'
+  expect(entries(t.head).at(-1)).toMatchObject({ type: 'note', text: words, author: { kind: 'owner' } })
+  expect(row(t.decision)).toMatchObject({ answer: words })
+  expect(withDecisionsDb(db => getThread(db, t.head))?.status).not.toBe('owner')
+  expect(readCard(ANNA)?.ask).toBeUndefined()
+})
+
+test('undelivered: a waiting line taken back with the grant leaves the question with the owner', async () => {
+  const { app } = board(async () => ({ ok: false, error: 'asleep' }))
+  const s = service()
+  const t = threadAsk('Delete the rows?')
+  expect(await answerForOwner(app, s, { thread: t.thread, id: t.id, text: 'Delete' })).toMatchObject({ queued: true })
+  setAnswerGrant(s.key, false)
+  dropWaiting(s.key)
+  // Only the thread's own line waits on, and it has none of the answer's words.
+  expect(listEntries().filter(e => e.by !== 'threads')).toEqual([])
+  expect(JSON.stringify(listEntries())).not.toContain('Delete')
+  expect(entries(t.head).map(e => e.text)).toContain(
+    'The answer through service Trip was not delivered and is not in force.',
+  )
+  expect(withDecisionsDb(db => getThread(db, t.head))).toMatchObject({ status: 'owner' })
+  expect(entries(t.head).at(-1)).toMatchObject({ type: 'ask', text: 'Delete the rows?' })
+  expect(readCard(ANNA)?.ask).toBe('Delete the rows?')
+
+  const d = ask()
+  setAnswerGrant(s.key, true)
+  const again = ask(spec({ question: 'And the tables?' }))
+  expect(again.id).not.toBe(d.id)
+  await answerForOwner(app, ownerServices()[0] as never, { session: ANNA, id: again.id, option: 1 })
+  setAnswerGrant(s.key, false)
+  dropWaiting(s.key)
+  expect(row(again.id)?.answer).toBe('The answer through service Trip was not delivered and is not in force.')
+  expect(readCard(ANNA)?.ask).toBe('And the tables?')
+})

@@ -258,8 +258,10 @@ takes back a line that still waits in the schedule.
 grant is gone, and a default is not typed once a service has answered its question. A node types a
 service's answer only while its own card still shows that question: one answered in the node's
 terminal, which this board had not heard of yet, gets `code: "undelivered"` (on a queued answer, on
-the next repeat), and the Team audit log says so. This board's record then still names the service's
-answer. A grant taken away while a node is waking its session does not stop the line already sent to it.
+the next repeat), and the Team audit log says so. The same holds for a line taken back with the grant.
+Then the decision's record and a note in the thread say the service's answer was not delivered and is
+not in force; where the question was not closed, the thread is the owner's again. On a node's session
+a default already on its way when the service answers can still be typed. A grant taken away while a node is waking its session does not stop the line already sent to it.
 
 **Only the asking session's own.** A question asked in another session's name (`--session`), here or on a
 node, is never marked.

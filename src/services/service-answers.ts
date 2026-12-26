@@ -6,7 +6,8 @@
 // author marked for services (--service-ok) can be answered, only while its session's card still shows
 // it (answered in the terminal, withdrawn or replaced: not any more), and the line names it: a hook
 // clears that question and no other.
-import { readCard, updateCard } from '../adapters/cards.ts'
+import { readCard, updateCard, writeCard } from '../adapters/cards.ts'
+import { loadConfig } from '../adapters/config-file.ts'
 import type { BoardDb } from '../adapters/db.ts'
 import {
   closeDecision,
@@ -14,12 +15,14 @@ import {
   type DecisionRow,
   getDecision,
   openDecisions,
+  voidAnswer,
 } from '../adapters/decision-store.ts'
 import { ownerServices } from '../adapters/owner-services.ts'
 import { addEntry, removeEntry } from '../adapters/schedule-store.ts'
 import {
   answerHash,
   askedForServices,
+  type DroppedAnswer,
   dropAnswers,
   noteAnswer,
   type ServiceAnswer,
@@ -41,11 +44,12 @@ import {
   serviceWords,
 } from '../core/decisions.ts'
 import { t } from '../core/lang.ts'
+import { parseNodeKey } from '../core/nodes.ts'
 import { isOwnerServiceKey, type OwnerService, ownerServiceBy } from '../core/owner-services.ts'
 import type { Config } from '../core/types.ts'
 import { oneLine, sharedOf, type ThreadEntry, type ThreadHead, threadsConfig } from '../core/work-threads.ts'
 import { answeringOf } from './decisions.ts'
-import { answerAsk, openAsk, withThreadsDb } from './work-threads.ts'
+import { answerAsk, askOwner, openAsk, postEntry, withThreadsDb } from './work-threads.ts'
 
 const ANSWER_MAX = 2000
 
@@ -375,7 +379,8 @@ function claim(
     const line = answerLine(ids, `${said} ${t('svc.only')}`)
     const result = resultOf(readCard(to.session))
     const pending = { session: to.session, name: to.name, line, ...(to.thread && { thread: to.thread }), result }
-    const answer = { service: service.key, hash: answerHash(text), at: now, options: [...options], pending }
+    const thread = to.thread && { thread: to.thread }
+    const answer = { service: service.key, hash: answerHash(text), at: now, options: [...options], ...thread, pending }
     for (const one of ids) noteAnswer(one, answer)
     return { session: to.session, name: to.name, line, ids, service: service.key }
   }
@@ -483,7 +488,7 @@ async function deliver(
       : { ok: false as const, error: ERRORS.old_node, closed: true as const }
     app.changed()
     if (!told.ok && 'closed' in told && told.closed && check.allowed()) {
-      lostAnswer(ids)
+      lostAnswer(ids, !app.takes(session))
       return { ok: false, code: 'undelivered', error: ERRORS.undelivered }
     }
     let queued: string | undefined
@@ -547,19 +552,78 @@ export async function answerForOwner(
   return deliver(app, claimed.ids, claimed, now, claimed.service)
 }
 
-/** An answer that was taken and never typed: its question was closed where the session runs. */
-export function lostAnswer(ids: readonly string[]): void {
+/**
+ * An answer that was taken and never typed: what it wrote says it is not in force. `reopen`: the
+ * question was not closed where the session runs either, so it is the owner's again.
+ */
+export function lostAnswer(ids: readonly string[], reopen = false): void {
+  let first: ServiceAnswer | undefined
   for (const id of ids) {
     const done = serviceAnswer(id)
-    if (!done) continue
+    if (!done || done.lost) continue
     const { pending: _, queued: _q, ...rest } = done
     noteAnswer(id, { ...rest, lost: true })
     const service = ownerServices().find(s => s.key === done.service) ?? null
     auditAnswer(service, { id }, { refused: 'undelivered' })
+    first ??= done
   }
+  if (first) voidRecords(first, ids, reopen)
+}
+
+function voidRecords(done: ServiceAnswer, ids: readonly string[], reopen: boolean): void {
+  const name = ownerServices().find(s => s.key === done.service)?.name ?? done.service
+  const words = t('svc.lost', { name })
+  // A thread was answered, so threads were on: a config that says nothing now still gets the note.
+  const threads = threadsConfig(loadConfig().threads || true)
+  const now = Date.now()
+  const open = withThreadsDb(false, db =>
+    db?.write('owner', () => {
+      let asked: { session: string; question: string; entry?: string } | undefined
+      for (const id of ids) {
+        voidAnswer(db, id, words, 'owner')
+        const row = getDecision(db, id)
+        if (row && !row.thread) asked = { session: row.session, question: row.question }
+      }
+      const head = done.thread ? getThread(db, done.thread) : null
+      if (!head || !threads) return asked
+      const entries = entriesOf(db, head.id)
+      const ask = entries.find(e => e.type === 'ask' && ids.includes(e.id))
+      // Nothing has set its status since our answer did: the thread is as we left it.
+      const untouched = !!ask && entries.findLast(e => e.set?.status !== undefined)?.replyTo === ask.id
+      const owner = { db, cfg: threads, actor: { kind: 'owner' as const }, now }
+      const noted = postEntry(owner, head, { text: words })
+      if (!reopen || !untouched || ask.author.kind !== 'session') return undefined
+      if (head.status === 'done' || head.status === 'dropped') return undefined
+      const again = askOwner({ ...owner, actor: ask.author }, noted.head, ask.text)
+      return { session: ask.author.key, question: again.head.waitingOn, entry: again.entry.id }
+    }),
+  )
+  // This board's own card, which the answer cleared: a node keeps its own.
+  if (!reopen || !open || parseNodeKey(open.session) || readCard(open.session)?.ask) return
+  writeCard(open.session, {
+    ask: open.question,
+    askSince: now,
+    by: 'agent',
+    decision: '',
+    ...(open.entry && { askEntry: { id: open.entry, since: now } }),
+  })
 }
 
 /** The grant taken away or the service revoked: its answers not typed yet do not go. */
 export function dropWaiting(service: string): void {
-  for (const entry of dropAnswers(service)) removeEntry(entry, 'cancelled')
+  // One answer's ids wait in one entry, taken at one time.
+  const answers = new Map<string, DroppedAnswer[]>()
+  for (const d of dropAnswers(service)) {
+    const key = d.queued ?? String(d.at)
+    answers.set(key, [...(answers.get(key) ?? []), d])
+  }
+  for (const dropped of answers.values()) {
+    const queued = dropped[0]?.queued
+    // An entry gone already was typed by the schedule.
+    if (queued && !removeEntry(queued, 'cancelled')) continue
+    lostAnswer(
+      dropped.map(d => d.id),
+      true,
+    )
+  }
 }

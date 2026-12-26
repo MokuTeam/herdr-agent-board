@@ -112,6 +112,16 @@ export function closeDecision(
   })
 }
 
+/** A service's answer that never reached its session (#1402): the record says so in place of its words. */
+export function voidAnswer(db: BoardDb, id: string, answer: string, by: string): void {
+  db.write(by, tx => {
+    const before = getDecision(db, id)
+    if (before?.via !== 'service') return
+    tx.db.query('UPDATE decisions SET answer = ? WHERE id = ?').run(answer, id)
+    tx.journal({ store: 'decisions', op: 'close', ref: id, before, after: getDecision(db, id) })
+  })
+}
+
 /** Hold: the default is off, the question stays open. False when it is not open. */
 export function holdDecision(db: BoardDb, id: string, at: number, by: string): boolean {
   return db.write(by, tx => {

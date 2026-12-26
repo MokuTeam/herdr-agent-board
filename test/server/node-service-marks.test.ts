@@ -4,6 +4,7 @@ import { expect, test } from 'bun:test'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { addOwnerService, setAnswerGrant } from '../../src/adapters/owner-services.ts'
+import { dropWaiting } from '../../src/services/service-answers.ts'
 import { tool } from '../support/mcp-client.ts'
 import { nodePair, type PairNode } from '../support/node-pair.ts'
 import { type Sandbox, until } from '../support/sandbox.ts'
@@ -157,4 +158,23 @@ test("a node's ask in another session's name is never marked for services; its o
   node.proxy.restore()
   await until(async () => (await answer(table, last.id)).code === 'undelivered', 30_000)
   expect(typedWith('Drop the table?')).toEqual([])
+  // The master's thread does not show it as the owner's answer.
+  const shown = (await asA('thread', 'show', table, '--full')).stdout
+  expect(shown).toContain('The answer through service Trip was not delivered and is not in force.')
+
+  // The grant taken away while the line still waits: the question, open on the node, is the owner's again.
+  const views = await newThread('Views')
+  await asA('thread', 'ask', views, '--service-ok', 'Drop the views?')
+  const open = await untilOpen('Drop the views?')
+  await node.proxy.cut('silent')
+  expect(await answer(views, open.id)).toMatchObject({ ok: true, queued: true })
+  Object.assign(process.env, { APPDATA: pair.master.box.env.APPDATA, LOCALAPPDATA: pair.master.box.env.LOCALAPPDATA })
+  setAnswerGrant(added.service.key, false)
+  dropWaiting(added.service.key)
+  Object.assign(process.env, saved)
+  node.proxy.restore()
+  await until(async () => (await asA('thread', 'show', views, '--full')).stdout.includes('not delivered'), 15_000)
+  expect((await asA('thread', 'show', views)).stdout).toMatch(/\bowner\b.*Drop the views\?/s)
+  expect(card().ask).toBe('Drop the views?')
+  expect(typedWith('Drop the views?')).toEqual([])
 }, 120_000)

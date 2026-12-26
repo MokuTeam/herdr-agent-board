@@ -18,6 +18,8 @@ export interface ServiceAnswer {
   options?: string[]
   /** Its question was closed where the session runs before the line was typed: it never is. */
   lost?: true
+  /** The thread it answered. */
+  thread?: string
   /** The schedule entry its line waits in, to take it back with the grant. */
   queued?: string
   /** The line its session has not had yet: a repeat of the answer delivers it. */
@@ -67,19 +69,26 @@ export function noteAsk(ids: readonly (string | undefined)[], serviceOk: boolean
 /** When the question was asked, if a service may answer it. */
 export const askedForServices = (id: string): number | null => read().asks[id] ?? null
 
+/** An answer's question, and the schedule entry its line waited in. */
+export interface DroppedAnswer {
+  id: string
+  queued?: string
+  at: number
+}
+
 /** What this service answered and its session has not had yet: the lines no longer go. */
-export function dropAnswers(service: string): string[] {
-  const queued: string[] = []
+export function dropAnswers(service: string): DroppedAnswer[] {
+  const dropped: DroppedAnswer[] = []
   if (Object.values(read().done).some(d => d.service === service && (d.queued || d.pending)))
     change(s => {
-      for (const d of Object.values(s.done)) {
-        if (d.service !== service) continue
-        if (d.queued) queued.push(d.queued)
+      for (const [id, d] of Object.entries(s.done)) {
+        if (d.service !== service || !(d.queued || d.pending)) continue
+        dropped.push({ id, at: d.at, ...(d.queued && { queued: d.queued }) })
         delete d.queued
         delete d.pending
       }
     })
-  return queued
+  return dropped
 }
 
 export const answerHash = (text: string): string => createHash('sha256').update(text).digest('base64url')
