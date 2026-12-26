@@ -596,7 +596,7 @@ test('#1126 board send --now delivers immediately when /urgent succeeds and fall
     const dialog = await send(box, ['--now', 'Monitor', 'queued dialog'])
     expect(dialog.code).toBe(0)
     expect(dialog.out).toContain('ok · queued for Monitor [4f5a6b7c] on laptop (queued: dialog open):')
-    expect(scheduled(box)).toMatchObject([{ key: MON, text: 'queued dialog', idle: true }])
+    expect(scheduled(box)).toMatchObject([{ key: MON, text: 'queued dialog' }])
 
     // Older board returning 404 -> falls back cleanly.
     urgentAnswer = { status: 404, body: { error: 'not found' } }
@@ -608,7 +608,7 @@ test('#1126 board send --now delivers immediately when /urgent succeeds and fall
     const callsBeforeAgy = urgentCalls.length
     const agy = await send(box, ['--now', 'Gemini', 'queued agy'])
     expect(agy.code).toBe(0)
-    expect(agy.out).toContain('(queued: agy does not support mid-turn delivery)')
+    expect(agy.out).toContain('(queued: agy does not support --now)')
     expect(urgentCalls).toHaveLength(callsBeforeAgy)
 
     // On a node: forwards --now via /api/node/call.
@@ -764,7 +764,7 @@ test('#1192 real cli findNotify resolves via nodes and without nodes, handles /c
 
     expect(JSON.parse((await runThread(['show', 'atlas-1', '--json'])).stdout).entries.length).toBe(countBefore)
 
-    // No-nodes path: resolves local panes from herdr snapshot without /api/board (Claude mid-turn, codex idle).
+    // No-nodes path: resolves local panes from herdr snapshot without /api/board (Claude and Codex mid-turn).
     server.stop(true)
     config(box, { threads: true, web: false })
     const CODEX_ID = '56565656-3333-4333-8333-333333333333'
@@ -820,7 +820,9 @@ test('#1192 real cli findNotify resolves via nodes and without nodes, handles /c
     const localClaudeEntry = localSched.find(e => e.key === MON)
     expect(localClaudeEntry).toMatchObject({ key: MON, pane: 'p2' })
     expect(localClaudeEntry?.idle).toBeUndefined()
-    expect(localSched.find(e => e.key === CODEX_ID)).toMatchObject({ key: CODEX_ID, pane: 'p3', idle: true })
+    const localCodexEntry = localSched.find(e => e.key === CODEX_ID)
+    expect(localCodexEntry).toMatchObject({ key: CODEX_ID, pane: 'p3' })
+    expect(localCodexEntry?.idle).toBeUndefined()
     expect((await runThread(['post', 'atlas-1', '--notify', 'Same Local', 'fail'])).code).toBe(1)
     expect((await runThread(['post', 'atlas-1', '--notify', 'ghost', 'fail'])).code).toBe(1)
   } finally {

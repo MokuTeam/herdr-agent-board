@@ -55,7 +55,7 @@ import {
   watchesFor,
   watchesOf,
 } from '../adapters/work-thread-store.ts'
-import { canSendNowAgent, resolveTarget, targetsOf } from '../core/agent-send.ts'
+import { canSendNowAgent, resolveTarget, targetsOf, waitsUntilFree } from '../core/agent-send.ts'
 import { AGY_AGENT, isAgySession } from '../core/agy.ts'
 import { CODEX_AGENT, isCodexSession } from '../core/codex.ts'
 import { CLAUDE_AGENT } from '../core/launch/agents.ts'
@@ -279,8 +279,10 @@ export interface NotifyTarget {
   name: string
   pane?: string
   cwd?: string
-  /** The target's agent kind (`claude`, `agy`, `pi`, `codex`, ...); non-Claude harnesses get `idle: true`. */
+  /** The target's agent kind (`claude`, `agy`, `pi`, `codex`, ...): some take a line only once free (waitsUntilFree). */
   agent?: string | null
+  /** A MokuPilot day: its inbox takes the line, not a prompt. */
+  day?: boolean
   /** The terminal of one that goes by its pane (#1446). */
   terminal?: string
 }
@@ -300,6 +302,7 @@ export function findNotifyTarget(items: readonly unknown[], word: string, own = 
     key: hit.target.key,
     name: hit.target.name,
     agent: hit.target.agent,
+    ...(hit.target.day && { day: true }),
     ...(hit.target.device === null && hit.target.pane && { pane: hit.target.pane }),
     ...(hit.target.device === null && hit.target.cwd && { cwd: hit.target.cwd }),
   }
@@ -326,6 +329,7 @@ function resolveNotifyList(raw: readonly NotifyTarget[] | undefined, actor: Part
       ...(pane && { pane }),
       ...(cwd && { cwd }),
       ...(item.agent !== undefined && { agent: item.agent }),
+      ...(item.day && { day: true }),
       ...paneTerminal(key, item.terminal),
     })
   }
@@ -334,8 +338,8 @@ function resolveNotifyList(raw: readonly NotifyTarget[] | undefined, actor: Part
 
 /**
  * Deliver an entry immediately to directly notified sessions (#1192), waking sleepers and
- * bypassing the watch digest and its 60 s gap. Only Claude sessions are delivered mid-turn;
- * non-Claude harnesses (`agy`, `pi`, `codex`, ...) wait until idle.
+ * bypassing the watch digest and its 60 s gap. Claude and Codex sessions are delivered mid-turn;
+ * other harnesses (`agy`, `pi`, ...) wait until idle.
  */
 function notifySessions(
   ctx: ThreadsCtx,
@@ -353,7 +357,7 @@ function notifySessions(
     const party: SessionParty = { kind: 'session', key: t.key, name: t.name }
     try {
       const targetKey = ctx.resolveKey ? ctx.resolveKey(t.key) : t.key
-      const idle = !canSendNowAgent(t.agent)
+      const idle = t.day ? !canSendNowAgent(t.agent) : waitsUntilFree(t)
       schedule.add({
         key: targetKey,
         ...(t.name && { name: t.name }),

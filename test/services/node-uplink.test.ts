@@ -871,14 +871,14 @@ describe("the master's side", () => {
     expect(answer('u-2')).toEqual({
       code: 0,
       out: [
-        'ok · queued for Monitor [3e4f5a6b] on laptop (queued: dialog open): the board types it in once it is free, waking it first if it sleeps; the answer comes back as a board reminder',
+        'ok · queued for Monitor [3e4f5a6b] on laptop (queued: dialog open): the board types it in as soon as it can, waking it first if it sleeps; the answer comes back as a board reminder',
       ],
       err: [],
     })
     expect(answer('u-3')).toEqual({
       code: 0,
       out: [
-        'ok · queued for Elsewhere [8c9d0e1f] on node server-2 (queued: older node does not support --now): the board types it in once it is free, waking it first if it sleeps; the answer comes back as a board reminder',
+        'ok · queued for Elsewhere [8c9d0e1f] on node server-2 (queued: older node does not support --now): the board types it in as soon as it can, waking it first if it sleeps; the answer comes back as a board reminder',
       ],
       err: [],
     })
@@ -890,7 +890,7 @@ describe("the master's side", () => {
     expect(answer('u-5')).toEqual({
       code: 0,
       out: [
-        'ok · queued for Sleeper [99999999] on laptop (queued: session is asleep): the board types it in once it is free, waking it first if it sleeps; the answer comes back as a board reminder',
+        'ok · queued for Sleeper [99999999] on laptop (queued: session is asleep): the board types it in as soon as it can, waking it first if it sleeps; the answer comes back as a board reminder',
       ],
       err: [],
     })

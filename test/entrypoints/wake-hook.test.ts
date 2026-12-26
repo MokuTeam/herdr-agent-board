@@ -434,7 +434,7 @@ test('#251 round trip: Default → Work and the reply Work → Default, by the C
   const there = await runHook(w, 'pre-send', sendFrom('centium ops', 'mail for you\x1b[31m: case 42', SID_ME))
   expect(denied(there)).toBe(
     "Queued for Centium Ops in profile Work through the board (Claude Code reaches only this profile's sessions, " +
-      'so it did not send it): the board types it in as a board reminder from Monitor once Centium Ops is free, ' +
+      'so it did not send it): the board types it in as a board reminder from Monitor right away, even while Centium Ops works, ' +
       `waking it first if it sleeps.${NO_SCHEDULER} Do not send it again. The reply comes back the same way, as a ` +
       'board reminder from Centium Ops.',
   )
@@ -445,12 +445,12 @@ test('#251 round trip: Default → Work and the reply Work → Default, by the C
     pane: 'p-Centium Ops',
     cwd: 'C:\\Work\\Проект 100%',
     text: 'mail for you[31m: case 42',
-    idle: true,
     by: 'agent',
     from: { key: SID_ME, name: 'Monitor' },
     fromProfile: 'Default',
     replyTo: 'Monitor [3e4f5a6b]',
   })
+  expect(first?.idle).toBeUndefined()
   expect(first?.next).toBeLessThanOrEqual(Date.now())
   expect(promptOf(first as ScheduleEntry, first?.next ?? 0)).toBe(
     '[board reminder from Monitor; SendMessage from profile Default, answer with SendMessage to Monitor [3e4f5a6b]] ' +
@@ -496,14 +496,13 @@ test('#251 Work → Default: SendMessage to a Default sleeper goes through the b
   const r = await runHook(w, 'pre-send', sendFrom('Monitor', 'done: case 42', SID_O), { CLAUDE_CONFIG_DIR: w.work })
   const reason = denied(r)
   expect(reason).toStartWith('Queued for Monitor in profile Default through the board')
-  expect(reason).toContain('as a board reminder from Centium Ops once Monitor is free')
+  expect(reason).toContain('as a board reminder from Centium Ops right away, even while Monitor works')
   expect(scheduled(w)).toMatchObject([
     {
       key: SID_ME,
       name: 'Monitor',
       pane: 'p9',
       text: 'done: case 42',
-      idle: true,
       from: { key: SID_O, name: 'Centium Ops' },
       fromProfile: 'Work',
       replyTo: 'Centium Ops [2d3e4f5a]',
@@ -629,7 +628,7 @@ test('#251 no reply path: a caller with no Claude name, or in a profile the boar
 
   const nameless = denied(await runHook(w, 'pre-send', sendFrom('Centium Ops', 'hi', SID_ME)))
   expect(nameless).toEndWith('No reply comes back this way: this session has no name.')
-  expect(nameless).toContain('as a board reminder from 3e4f5a6b once')
+  expect(nameless).toContain('as a board reminder from 3e4f5a6b right away')
   const hidden = denied(
     await runHook(w, 'pre-send', sendFrom('Centium Ops', 'hi again', SID_OPS), { CLAUDE_CONFIG_DIR: ops }),
   )

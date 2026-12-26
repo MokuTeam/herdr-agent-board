@@ -96,6 +96,34 @@ test('what the receiver is told: the name and ref to answer with board send, and
   )
 })
 
+test('#1677 a message goes into the running turn of Claude Code and Codex; the others get it once they are free', () => {
+  const now = targetsOf([card(A, 'Worker', { agent: 'claude' }), card(B, 'Coder', { agent: 'codex', pane: 'w1:p2' })])
+  const later = targetsOf([
+    card(A, 'Worker', { agent: 'agy' }),
+    card(B, 'Coder', { agent: 'pi', pane: 'w1:p2' }),
+    card(C, 'Day', { agent: 'claude', day: true, pane: null }),
+    card('pane-w1:p3', 'Unknown', { session: null, pane: 'w1:p3' }),
+  ])
+  expect([now.length, later.length]).toEqual([2, 4])
+  const from = { key: 'pane-m', name: 'atlas', device: null }
+  const plan = (targets: typeof now, to: string) => {
+    const p = planSend({ targets, to, message: 'x', from, own: 'laptop', now: 1000 })
+    if ('error' in p) throw new Error(p.error)
+    return { idle: p.entry.idle, line: p.line }
+  }
+  for (const t of now) {
+    const p = plan(now, t.key)
+    expect(p.idle).toBeUndefined()
+    expect(p.line).toContain('the board types it in right away, even while it works, waking it first if it sleeps')
+    expect(queuedFallbackLine(t, 'laptop', 'dialog open')).toContain('the board types it in as soon as it can, waking')
+  }
+  for (const t of later) {
+    const p = plan(later, t.key)
+    expect(p.idle).toBe(true)
+    expect(p.line).toContain('the board types it in once it is free, waking it first if it sleeps')
+  }
+})
+
 test('the payload’s own computer and the devices that are not online', () => {
   const payload = {
     devices: [

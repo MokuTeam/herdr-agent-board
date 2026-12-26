@@ -11,9 +11,9 @@
 //   device when it moved to another (#639: the one with the older activity).
 // - A name picks the cards named so, case aside; a ref in brackets after it ("Name [1a2b3c4d]", 8 or
 //   more hex) the one whose session id starts so. The whole key or session id picks its card.
-// - What goes into the schedule: an entry due now, typed in once the session is free (`idle`),
-//   signed by the sender, with the name and ref an answer goes to (`replyTo`) and, from another
-//   computer, which one (`fromDevice`). The receiver is told to answer with `board send`
+// - What goes into the schedule: an entry due now, typed into the running turn where the agent takes
+//   it there (takesMidTurn), else once the session is free (`idle`), signed by the sender, with the
+//   name and ref an answer goes to (`replyTo`) and, from another computer, which one (`fromDevice`). The receiver is told to answer with `board send`
 //   (core/schedule-rules.ts promptOf), which works on every computer of the board.
 import { type BgTaskSummary, bgTaskActive, isBgTaskStuck } from './bg-task.ts'
 import { CODEX_AGENT } from './codex.ts'
@@ -189,6 +189,20 @@ export function targetsOf(items: unknown, own = '', o: { includePaneless?: boole
 
 /** Harnesses known to accept typed input mid-turn (`board send --now`, #1126). */
 export const canSendNowAgent = (agent: string | null | undefined): boolean => agent === 'claude'
+
+/**
+ * Agents that take typed text into the running turn, at its next step, as they take the owner's own
+ * (Claude Code, and Codex, whose Enter steers the turn). Any other one gets a message once it is free (#1677).
+ */
+const takesMidTurn = (agent: string | null | undefined): boolean => agent === 'claude' || agent === CODEX_AGENT
+
+/** Whether a message goes to `t` only once it is free: a MokuPilot day has no prompt to type into. */
+export const waitsUntilFree = (t: { agent?: string | null | undefined; day?: boolean | undefined }): boolean =>
+  !!t.day || !takesMidTurn(t.agent)
+
+/** When the board types a message into `name`, for the line its sender reads. */
+export const typedWhen = (t: Parameters<typeof waitsUntilFree>[0], name: string): string =>
+  waitsUntilFree(t) ? `once ${name} is free` : `right away, even while ${name} works`
 
 /** A local session on this computer running an agent other than Claude Code (`agy`, `pi`, `codex`, ...). */
 export const isOtherAgent = (t: Pick<Target, 'device' | 'agent'>): boolean =>
@@ -452,7 +466,7 @@ export function messageEntry(target: Target, text: string, from: Sender, now: nu
     text,
     at: now,
     next: now,
-    idle: true,
+    ...(waitsUntilFree(target) && { idle: true as const }),
     by: 'agent' as const,
     from: { key: from.key, name },
     // A name with its ref, or the whole key for a sender with no name or no hex id: either finds it again.
@@ -570,7 +584,7 @@ export function planSend(
     target,
     entry,
     line:
-      `ok · queued for ${labelOf(target)} ${whereOf(target, a.own)}: the board types it in once it is free, waking ` +
+      `ok · queued for ${labelOf(target)} ${whereOf(target, a.own)}: the board types it in ${typedWhen(target, 'it')}, waking ` +
       'it first if it sleeps; the answer comes back as a board reminder',
   }
 }
@@ -581,8 +595,8 @@ export function typedNowLine(target: Target, own: string): string {
 
 export function queuedFallbackLine(target: Target, own: string, why: string): string {
   return (
-    `ok · queued for ${labelOf(target)} ${whereOf(target, own)} (queued: ${why}): the board types it in once it is ` +
-    'free, waking it first if it sleeps; the answer comes back as a board reminder'
+    `ok · queued for ${labelOf(target)} ${whereOf(target, own)} (queued: ${why}): the board types it in ` +
+    `${waitsUntilFree(target) ? 'once it is free' : 'as soon as it can'}, waking it first if it sleeps; the answer comes back as a board reminder`
   )
 }
 
