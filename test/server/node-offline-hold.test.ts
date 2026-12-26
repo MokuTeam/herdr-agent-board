@@ -5,7 +5,9 @@
 import { describe, expect, setDefaultTimeout, test } from 'bun:test'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { messageEntry, targetsOf } from '../../src/core/agent-send.ts'
 import { dayName } from '../../src/core/mokupilot-day.ts'
+import { NOTIFY_BY } from '../../src/core/work-threads.ts'
 import { createNodeProxy } from '../../src/server/routes/node-proxy.ts'
 import { defaultDeps } from '../../src/services/deps.ts'
 import { startScheduler } from '../../src/services/scheduler.ts'
@@ -650,6 +652,66 @@ describe('offline node hold (#695)', () => {
       expect(readRuns(box).map(r => [r.id, r.result])).toEqual([
         ['b87601', 'sent'],
         ['b87602', 'sent'],
+      ])
+    } finally {
+      sched.stop()
+      for (const k of Object.keys(process.env)) if (!(k in savedEnv)) delete process.env[k]
+      Object.assign(process.env, savedEnv)
+    }
+  })
+
+  test('#1677 a message to a node goes in while the session works, not over unsent text; one that waits until free waits', async () => {
+    const box = await sandbox()
+    showPanes(box, [])
+    const savedEnv = { ...process.env }
+    Object.assign(process.env, box.env)
+    const cfg = {
+      language: 'en',
+      categories: [{ id: 'other', title: 'Other', color: 'gray' }],
+      scheduleTickSec: 0.2,
+      scheduleWaitMin: 60,
+      nodes: { id: 'master', devices: { 'server-1': { link: { kind: 'direct', url: 'http://127.0.0.1:1' } } } },
+    }
+    const bodies: Record<string, unknown>[] = []
+    const link = {
+      state: () => ({ state: 'online', since: 0, heardAt: null }),
+      payload: () => ({ stale: false }),
+      onState: () => () => {},
+      fetch: (_path: string, init: RequestInit): Promise<Response> => {
+        bodies.push(JSON.parse(String(init.body)))
+        return Promise.resolve(Response.json({ ok: true }))
+      },
+    }
+    const item = { key: S1, session: 's-server-1', name: 's-server-1', agent: 'claude', status: 'working' }
+    const proxy = createNodeProxy({
+      cfg: cfg as never,
+      links: { link: () => link as never, onChange: () => () => {} },
+      find: key => (key === S1 ? (item as never) : undefined),
+      own: () => [],
+      remote: () => [item as never],
+      local: [],
+    })
+    const now = Date.now()
+    const [target] = targetsOf([{ ...item, device: 'server-1', pane: 'p1' }])
+    if (!target) throw new Error('no target')
+    const said = messageEntry(target, 'into the turn', { key: 'pane-m', name: 'atlas' }, now - 1000)
+    putEntry(box, { id: 'a16771', created: now - 1000, ...said })
+    putEntry(box, {
+      id: 'a16772',
+      created: now - 900,
+      ...said,
+      text: 'a thread line',
+      by: NOTIFY_BY,
+      replyBy: undefined,
+    })
+    putEntry(box, { id: 'a16773', created: now - 800, ...said, text: 'once free', idle: true })
+    const sched = startScheduler({ deps: defaultDeps(cfg as never), remote: () => proxy })
+    try {
+      await until(() => readRuns(box).length === 2, 10_000)
+      await until(() => readEntry(box, 'a16773')?.why === 'busy', 10_000)
+      expect(bodies.map(b => [String(b.text).replace(/^\[[^\]]*\] /, ''), b.draft])).toEqual([
+        ['into the turn', true],
+        ['a thread line', true],
       ])
     } finally {
       sched.stop()

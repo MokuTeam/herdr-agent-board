@@ -1328,9 +1328,9 @@ function closedWarning(body: Record<string, unknown>, to: string, from: string):
 
 /**
  * `board send [--now] <name|key> "<text>" [--file <path>]...` (#619, #1035, #1126, core/agent-send.ts):
- * a message to a session on the board, this computer's or a node's, typed in once it is free and
- * waking it first if it sleeps; the answer comes back the same way. With `--now`, types directly
- * into a Claude Code pane even mid-turn (falling back to the queue if not possible). A name two
+ * a message to a session on the board, this computer's or a node's, typed in even while it works
+ * (core/agent-send.ts waitsUntilFree) and waking it first if it sleeps; the answer comes back the
+ * same way. With `--now`, types directly into a Claude Code pane even mid-turn (falling back to the queue if not possible). A name two
  * sessions share takes the ref the list shows ("Name [1a2b3c4d]"). On a node it goes to the master,
  * which holds the board (services/nodes/uplink.ts), and is not kept when the master is not there.
  */

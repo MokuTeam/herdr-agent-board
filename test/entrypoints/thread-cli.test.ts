@@ -1304,19 +1304,24 @@ test('#1192 --notify delivers a plain note immediately with waking, records on e
   const shownJson = await json(master, ['show', 'atlas-1'])
   expect(shownJson.entries[1]?.notified).toEqual([anna])
 
-  // Non-Claude targets (agy, pi, codex, or unknown agent) get idle: true and still noWake: undefined.
-  for (const agent of ['agy', 'pi', 'codex', null] as const) {
-    const res = await run(mapper, ['post', 'atlas-1', '--notify', 'gemini', `ping ${agent ?? 'unknown'}`], {
-      findSession: find,
-      findNotify: async w => (w === 'gemini' ? { key: gemini.key, name: gemini.name, agent } : findNotify(w)),
-      now: NOW + 1500,
-    })
+  // Targets that take no message in their turn (agy, pi, or unknown agent) get idle: true, as does a Codex day; Codex does not. All noWake: undefined.
+  for (const [agent, day] of [['agy'], ['pi'], ['codex'], ['codex', true], [null]] as const) {
+    const res = await run(
+      mapper,
+      ['post', 'atlas-1', '--notify', 'gemini', `ping ${day ? 'day' : (agent ?? 'unknown')}`],
+      {
+        findSession: find,
+        findNotify: async w =>
+          w === 'gemini' ? { key: gemini.key, name: gemini.name, agent, ...(day && { day }) } : findNotify(w),
+        now: NOW + 1500,
+      },
+    )
     assert.equal(res.code, 0)
   }
   const gemDirect = listEntries().filter(e => e.key === gemini.key && e.by === NOTIFY_BY)
-  assert.equal(gemDirect.length, 4)
+  assert.equal(gemDirect.length, 5)
   assert.equal(
-    gemDirect.every(e => e.idle === true && e.noWake === undefined),
+    gemDirect.every(e => e.idle === (e.text.includes('ping codex') ? undefined : true) && e.noWake === undefined),
     true,
   )
 
@@ -1334,7 +1339,7 @@ test('#1192 --notify delivers a plain note immediately with waking, records on e
   })
   assert.deepEqual(newRes, { code: 0, out: 'ok · atlas-2 · next · notified: anna, ben', err: '' })
   expect(
-    listEntries().some(e => e.key === ben.key && e.by === NOTIFY_BY && e.text.includes('atlas-1 #8: done: all set')),
+    listEntries().some(e => e.key === ben.key && e.by === NOTIFY_BY && e.text.includes('atlas-1 #9: done: all set')),
   ).toBe(true)
   expect(
     listEntries().some(

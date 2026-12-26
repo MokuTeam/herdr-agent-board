@@ -134,7 +134,13 @@ function nobodyCame(ctx: PaneThreadsCtx, items: readonly Item[], head: ThreadHea
       ...(sharingOf(head) && { private: true }),
       ...more,
     })
-  const told = giver && say({ notify: [{ key: giver.key, name: itemParty(giver).name, agent: giver.agent ?? null }] })
+  const told =
+    giver &&
+    say({
+      notify: [
+        { key: giver.key, name: itemParty(giver).name, agent: giver.agent ?? null, ...(giver.day && { day: true }) },
+      ],
+    })
   // One that waits on the owner already keeps what it asks.
   if (!told || told.notifyFailed)
     say(head.status === 'owner' ? {} : { status: 'owner', waitingOn: oneLine(text, WAITING_MAX) })

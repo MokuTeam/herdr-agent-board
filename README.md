@@ -2393,7 +2393,10 @@ an hour to sleep, when it is on). The board's entries are files, and the board k
   this computer's loopback clients reach it: not a remote listener, the master door or a relayed
   request. Stateless: each POST is one message, answered with JSON (202 for a notification).
 - `board send <name|key> "<text>"` (#619) sends a message to any session on the board, this
-  computer's or a node's, due now and typed in once it is free, waking it first if it sleeps.
+  computer's or a node's, due now, waking it first if it sleeps. Claude Code and Codex get it while
+  they work too, at the next step of the running turn, as your own mid-turn messages (#1677); an
+  open dialog or text you started typing holds it. Antigravity, pi, any other agent and a MokuPilot
+  day get it once they are free.
   `board send --now <name|key> "<text>"` (and MCP `agents` `send` with `now: true`, #1126) is for
   urgent messages only: types directly into a Claude Code pane even mid-turn when no dialog or
   draft is open, falling back to the normal queue with a reason otherwise.
@@ -2912,9 +2915,9 @@ more shown, ListAgents also lists the other shown profiles' running and sleeping
 with its profile, and `SendMessage` to a name that only another shown profile has (not the
 caller's own, running or asleep: that one still wins) goes through the board: a reminder due now
 for that session, "[board reminder from <caller's Claude name>; SendMessage from profile <its
-profile>, answer with SendMessage to <name> [<first 8 of its session id>]] <text>", typed in once
-it is free and waking it first if it sleeps; the native call is denied with a reason that says it
-was queued, for whom, in which profile, whether a board with the scheduler runs now, and that the
+profile>, answer with SendMessage to <name> [<first 8 of its session id>]] <text>", typed in
+even while it works and waking it first if it sleeps; the native call is denied with a reason that
+says it was queued, for whom, in which profile, whether a board with the scheduler runs now, and that the
 reply comes back the same way (or why it cannot: the caller has no Claude name, or its profile is
 hidden). A running session counts only when herdr runs it (`/awake`); a ref of 8 or more hex
 characters after the name picks one session among several of that name; a name that still fits

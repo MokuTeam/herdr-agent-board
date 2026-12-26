@@ -47,7 +47,7 @@ export const AGENT_TOOLS = [
   {
     name: 'SendMessage',
     description:
-      'Send a message to another session on the board (Claude, Antigravity, pi, Codex, or on a connected device). The board types it in once the target session is free, waking it first if it sleeps; the reply comes back as a board reminder. Set now: true for urgent messages only (types mid-turn into Claude Code, falls back to the queue otherwise).',
+      'Send a message to another session on the board (Claude, Antigravity, pi, Codex, or on a connected device). The board types it in, even while the target works (Antigravity and pi get it once they are free), waking it first if it sleeps; the reply comes back as a board reminder. Set now: true for urgent messages only (types mid-turn into Claude Code, falls back to the queue otherwise).',
     inputSchema: {
       type: 'object',
       properties: {
