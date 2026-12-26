@@ -1090,6 +1090,21 @@ function ordered(cats: unknown[], ids: unknown[]): unknown[] {
  */
 export const editCategories = (body: unknown): EditResult => editConfig(raw => categoriesEdited(raw, body))
 
+/**
+ * Marks a lane's name an everyday word, or unmarks it (#1676). Not an op of editCategories: it
+ * widens what agents may post, so only Team's route does it, behind the passkey.
+ */
+export const markLaneName = (id: string, on: boolean): EditResult =>
+  editConfig(raw => {
+    const cats = categoriesOf(raw)
+    const cat = cats.filter(editable).find(c => c.id === id)
+    if (!cat) return { ok: false, error: t('err.cat.missing', { id }) }
+    if (on) cat.plainName = true
+    else delete cat.plainName
+    raw.categories = cats
+    return { ok: true }
+  })
+
 /** editCategories on a raw config, in place (Settings → Time makes a lane in its own edit of the file). */
 export function categoriesEdited(raw: Raw, body: unknown): EditResult {
   let cats = categoriesOf(raw)
@@ -1124,9 +1139,6 @@ export function categoriesEdited(raw: Raw, body: unknown): EditResult {
       // The lane's usual profile: '' clears it; one that is no id is ignored.
       if (b.profile === '') delete cat.profile
       else if (typeof b.profile === 'string' && ID.test(b.profile)) cat.profile = b.profile
-      // Its name is an everyday word (#1676): the page's alone to set; no command sends it.
-      if (b.plainName === true) cat.plainName = true
-      else if (b.plainName === false) delete cat.plainName
       break
     }
     case 'delete': {

@@ -43,7 +43,7 @@ import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { writeCard } from '../../adapters/cards.ts'
-import { editTeamServices } from '../../adapters/config-file.ts'
+import { editTeamServices, markLaneName } from '../../adapters/config-file.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { uploadsCheck } from '../../adapters/own-files.ts'
 import {
@@ -422,6 +422,19 @@ export function teamRoutes(
     })
   }
 
+  /** A lane's name marked an everyday word or not (#1676), and the drafts held for it read again. */
+  function markLane(lane: string, on: boolean): { status: number; body: Record<string, unknown> } {
+    const r = markLaneName(lane, on)
+    if (!r.ok) return { status: 400, body: r }
+    // The board's config follows at once; the watcher reads the same back.
+    const found = lanes().categories.find(c => c.id === lane)
+    if (found && on) found.plainName = true
+    else if (found) delete found.plainName
+    router?.recheckDrafts()
+    audit('lane-word', null, { by: 'ui', lane, on })
+    return { status: 200, body: { ok: true } }
+  }
+
   /**
    * Service agents (#819) changed in config.json's `team.services` under its lock, checked again as
    * the list stands then: `{ add: { name, lane } }` or `{ remove: key }`. The board's config follows
@@ -472,6 +485,7 @@ export function teamRoutes(
       const r = await team.sendDraft(a.id)
       return { status: r.ok ? 200 : r.error === 'draft' ? 404 : 400, body: { ...r } }
     }
+    if (a.kind === 'lane-word') return markLane(a.lane, true)
     if (a.kind === 'trust')
       return team.trust(a.peer)
         ? { status: 200, body: { ok: true } }
@@ -591,6 +605,7 @@ export function teamRoutes(
         ...(d?.file && { file: d.file.name }),
       }
     }
+    if (a.kind === 'lane-word') return { kind: a.kind, lane: categoryInfo(lanes(), a.lane).title }
     if (a.kind === 'trust') {
       const p = team.view()?.roster.find(r => r.peer === a.peer)
       return { kind: a.kind, who: team.nameOf(a.peer), ...(p && { fingerprint: p.fingerprint }) }
@@ -1068,6 +1083,25 @@ export function teamRoutes(
           if (wait) return wait
         }
         const r = editServices(body)
+        return json(r.status, r.body)
+      },
+    },
+    {
+      method: 'POST',
+      path: '/api/team/lane-word',
+      async handle(req, ctx) {
+        if (!team.view()) return undefined
+        const refused = ctx.refuse('board-header') ?? ctx.refuse('origin')
+        if (refused) return refused
+        const raw = await ctx.rawBody()
+        const body = isRecord(raw) ? raw : {}
+        const lane = lanes().categories.find(c => c.id === body.lane)?.id
+        // personal and other are never looked for.
+        if (!lane || lane === 'personal' || lane === 'other' || typeof body.on !== 'boolean')
+          return json(400, { ok: false, error: 'body' })
+        const wait = body.on ? held(req, { kind: 'lane-word', lane }) : null
+        if (wait) return wait
+        const r = body.on ? await perform({ kind: 'lane-word', lane }) : markLane(lane, false)
         return json(r.status, r.body)
       },
     },

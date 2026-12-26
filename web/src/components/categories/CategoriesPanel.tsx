@@ -24,6 +24,7 @@ import {
 } from '../../models/categories.ts'
 import { onNodePage } from '../../models/master-owned.ts'
 import { reducedMotion } from '../../models/spring.ts'
+import { ownerPost } from '../../models/team-confirm.ts'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
 import { NewIcon } from '../icons.tsx'
 import { Panel } from '../panel/Panel.tsx'
@@ -71,7 +72,9 @@ export function CategoriesPanel({ open, focus, onClose, onOpen }: CategoriesPane
       // The panel's controls are off while the board cannot edit.
       if (!canEdit) return false
       try {
-        await api.post('/api/categories', body)
+        // The mark widens what agents may post (#1676): Team's route, behind the passkey when that is on.
+        if (body.op === 'plain-name') await ownerPost('/api/team/lane-word', { lane: body.id, on: body.plainName })
+        else await api.post('/api/categories', body)
         return true
       } catch (err) {
         toast(errorText(err, t), true)

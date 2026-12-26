@@ -4,11 +4,12 @@
 // (test/hub/harness.ts) answers GET /api/team, guards its POSTs, and a sent question reaches the
 // peer and comes back acked.
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from 'bun:test'
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { envelopeBytes, generateKey, type KeyPair, verify } from '../../src/core/team.ts'
 import { ackOf, type Client, type Harness, msgOf, question, startHarness } from '../hub/harness.ts'
 import { serveBoard, sharedSandbox } from '../support/board-server.ts'
+import { boardConfig } from '../support/mcp-client.ts'
 import type { Sandbox } from '../support/sandbox.ts'
 import { type SoftAuthenticator, softAuthenticator } from '../support/soft-authenticator.ts'
 
@@ -710,6 +711,10 @@ describe('#367 the switch "Confirm with a passkey", off by default', () => {
     writeFileSync(join(stateOf(box), 'team-key.json'), JSON.stringify({ v: 1, ...me }), { mode: 0o600 })
     ;({ url } = await serveBoard(box, {
       language: 'en',
+      categories: [
+        { id: 'other', title: 'Other', color: 'gray' },
+        { id: 'video', title: 'Video', color: 'red' },
+      ],
       team: { hub: hub.url.replace(/\/v1$/, ''), name: 'me' },
     }))
     const end = Date.now() + 8000
@@ -772,5 +777,42 @@ describe('#367 the switch "Confirm with a passkey", off by default', () => {
     expect(await windowAnswers(off.id as string)).toEqual([200, { ok: true, done: true }])
     expect(((await (await fetch(`${url}/api/team/passkeys`)).json()) as Reply).required).toBe(false)
     await sentAtOnce(post(url, '/api/team/send', { to: anna.pub, text: 'off again' }))
+  })
+
+  test('#1676 a lane’s name is marked everyday only here, behind the passkey while it is on; unmarking is free', async () => {
+    const lanes = [{ id: 'video', title: 'Video', color: 'red' }]
+    boardConfig(box, url, { categories: lanes })
+    const marked = () => {
+      const file = join(box.env.APPDATA as string, 'herdr/plugins/config/agent-board/config.json')
+      return (JSON.parse(readFileSync(file, 'utf8')) as { categories: { plainName?: true }[] }).categories[0]?.plainName
+    }
+    const mark = (on: boolean) => post(url, '/api/team/lane-word', { lane: 'video', on })
+
+    // The categories route, which `board cat` and any process may write through, neither sets nor clears it.
+    await post(url, '/api/categories', { op: 'update', id: 'video', plainName: true })
+    expect(marked()).toBeUndefined()
+    expect(await answer(mark(true))).toEqual(ok)
+    expect(marked()).toBe(true)
+    await post(url, '/api/categories', { op: 'update', id: 'video', plainName: false })
+    expect(marked()).toBe(true)
+    expect(await answer(mark(false))).toEqual(ok)
+    expect(await answer(post(url, '/api/team/lane-word', { lane: 'other', on: true }))).toEqual([
+      400,
+      { ok: false, error: 'body' },
+    ])
+
+    const [, on] = (await answer(post(url, '/api/team/passkeys', { op: 'on' }))) as [number, Reply]
+    expect(await windowAnswers(on.id as string)).toEqual([200, { ok: true, done: true }])
+    // A request alone, as an agent's from a terminal, marks nothing: it gets a window to confirm.
+    const [status, asked] = (await answer(mark(true))) as [number, Reply]
+    expect([status, asked.error]).toEqual([428, 'confirm'])
+    expect(marked()).toBeUndefined()
+    const shown = (await (await fetch(`${url}/api/team/confirm/${asked.id}`)).json()) as { action: unknown }
+    expect(shown.action).toEqual({ kind: 'lane-word', lane: 'Video' })
+    expect(await windowAnswers(asked.id as string)).toMatchObject([200, { ok: true }])
+    expect(marked()).toBe(true)
+    expect(await answer(mark(false))).toEqual(ok)
+    const [, off] = (await answer(post(url, '/api/team/passkeys', { op: 'off' }))) as [number, Reply]
+    expect(await windowAnswers(off.id as string)).toEqual([200, { ok: true, done: true }])
   })
 })

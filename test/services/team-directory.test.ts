@@ -1380,6 +1380,43 @@ describe('a lane whose name the owner marked an everyday word (#1676)', () => {
   })
 })
 
+describe('the drafts after a lane’s name is marked from one of them (#1676)', () => {
+  test('a draft offers the lane by its title; what else holds it stays and shows', async () => {
+    const w = await world()
+    shareWithAnna(w, [])
+    const post = (text: string) => w.router.agentPost({ to: w.P.pub, text, session: { key: 'sess-listener' } })
+    const token = ['ghp', 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'].join('_')
+    await post('news of acme')
+    await post('news of acme and globex')
+    await post('news in the acme lane')
+    await post(`acme ${token}`)
+    const acme = { lane: 'acme', title: 'Acme Corp' }
+    expect(w.s.svc.drafts().map(d => [d.reason, d.word, d.offer])).toEqual([
+      ['lane_name', 'acme', acme],
+      ['lane_name', 'acme', acme],
+      ['lane_name', 'acme', acme],
+      ['secret', undefined, undefined],
+    ])
+    const lane = LANES.find(l => l.id === 'acme') as { plainName?: true }
+    lane.plainName = true
+    try {
+      w.router.recheckDrafts()
+      expect(w.s.svc.drafts().map(d => [d.reason, d.word, d.offer])).toEqual([
+        // Nothing holds it any more: it still waits for the owner, unsent.
+        [undefined, undefined, undefined],
+        // The other lane it names holds it, and is the one offered now.
+        ['lane_name', 'globex', { lane: 'globex', title: 'Globex' }],
+        // A reference to the marked lane holds as before; there is nothing left to mark.
+        ['lane_name', 'acme', undefined],
+        ['secret', undefined, undefined],
+      ])
+      expect(sent(w.ws)).toEqual([])
+    } finally {
+      delete lane.plainName
+    }
+  })
+})
+
 describe('a short address in marks (#1660)', () => {
   async function marked() {
     const w = await world()

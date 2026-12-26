@@ -22,12 +22,14 @@ import {
   changeAgents,
   changeDirectoryState,
   changeOutbox,
+  type Draft,
   type InboxItem,
   type OutboxItem,
   readAgents,
   readAllInbox,
   readAllOutbox,
   readDirectoryState,
+  readDrafts,
   readThreads,
   type SessionRef,
 } from '../adapters/team-store.ts'
@@ -267,6 +269,8 @@ export interface TeamRouter {
    * sent while no peer has Agents on and none ever got a list. Resolves how many went.
    */
   syncDirectory(): Promise<number>
+  /** The lane_name drafts read again, after a lane's name was marked an everyday word (#1676). */
+  recheckDrafts(): void
   /**
    * Unread messages that addressed a live session by its handle (#880), by thread key: each
    * session whose handle still reaches it for the sender (Agents on, lane shared, not archived)
@@ -585,6 +589,16 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
     return null
   }
 
+  /** What a draft held by `hit` keeps: the word, what was read, and the lane while its word is not marked. */
+  function laneHold(
+    hit: { lane: string; word: string },
+    check: { text: string; lanes: string[] },
+  ): Pick<Draft, 'word' | 'offer' | 'check'> {
+    const marked = cfg.categories.find(c => c.id === hit.lane)?.plainName === true
+    const offer = { lane: hit.lane, title: categoryInfo(cfg, hit.lane).title }
+    return { word: hit.word, check, ...(!marked && { offer }) }
+  }
+
   function nameOf(key: string): string | null {
     const k = resolveKey(key)
     const item = items().find(i => i.key === k)
@@ -677,6 +691,7 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
       const listener = resolveListener(s)?.key === session.key
       let reason: string | null = null
       let detail: string | undefined
+      let laneFields: Pick<Draft, 'word' | 'offer' | 'check'> | undefined
       // A new thread's title and link go out as well as the text: they are checked with it, and a
       // file's name too.
       // A shared thread's entry (#394): its fields go out as well, in `work`, and are checked with it.
@@ -734,8 +749,10 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
         const lane = secret ? null : laneHit([read, ...rest].join('\n'), others)
         if (secret) [reason, detail] = ['secret', secret]
         // The word as the text has it: it says why without telling a lane's id (a closed session's).
-        else if (lane) [reason, detail] = ['lane_name', lane.word]
-        else if (key) {
+        else if (lane) {
+          ;[reason, detail] = ['lane_name', lane.word]
+          laneFields = laneHold(lane, { text: [read, ...rest].join('\n'), lanes: others.map(l => l.id) })
+        } else if (key) {
           // What the owner sent from a draft is a person's step: it breaks a run as a person's message does.
           const lines = team
             .threadLines(key)
@@ -751,7 +768,7 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
         const d = team.draft(to, text, {
           ...(thread && { thread }),
           reason,
-          ...(reason === 'lane_name' && detail && { word: detail }),
+          ...laneFields,
           session,
           ...(replyTo && { replyTo }),
           ...(file && name && { file: { path: file.path, name } }),
@@ -912,6 +929,17 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
       const later = limits().channelGapMin
       const waits = later > 0 && !!handler && (rec?.members?.length ?? 0) > 2 && !meantFor(target.key, e)
       notify(target, e.thread, (count: number) => noticeText({ ...base, count }), t, false, waits ? later : 0)
+    },
+
+    recheckDrafts() {
+      for (const d of readDrafts()) {
+        if (d.reason !== 'lane_name' || !d.check) continue
+        const lanes = cfg.categories
+          .filter(c => d.check?.lanes.includes(c.id))
+          .map(c => ({ id: c.id, title: categoryInfo(cfg, c.id).title, plainName: c.plainName === true }))
+        const hit = laneHit(d.check.text, lanes)
+        team.redraft(d.id, hit ? { reason: 'lane_name', ...laneHold(hit, d.check) } : {})
+      }
     },
 
     ownerAddressed(thread, id, address) {

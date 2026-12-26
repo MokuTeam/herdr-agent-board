@@ -61,6 +61,8 @@ export function confirmLines(a: Reply, t: Translator): ConfirmLines {
         ...(typeof a.file === 'string' && { items: [t('team.confirm.file', { name: a.file })] }),
         note: unlocks,
       }
+    case 'lane-word':
+      return { title: t('team.confirm.laneWord', { lane: String(a.lane ?? '') }) }
     case 'trust':
       return {
         title: t('team.confirm.trust', { who: who ?? '' }),

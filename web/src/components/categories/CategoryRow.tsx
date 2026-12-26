@@ -146,7 +146,7 @@ export function CategoryRow({ category: c, count, edit, onPicked, folders, subCo
           void edit({ op: 'update', id: c.id, title: next })
         },
         profile: id => void edit({ op: 'update', id: c.id, profile: id }),
-        plainName: on => void edit({ op: 'update', id: c.id, plainName: on }),
+        plainName: on => void edit({ op: 'plain-name', id: c.id, plainName: on }),
         folder: lane,
       }}
     />
