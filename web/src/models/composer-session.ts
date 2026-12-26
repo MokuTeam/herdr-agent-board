@@ -6,7 +6,7 @@
 // draft stays stored until the session has the message, and one not sent stays at the foot with
 // Retry and Edit. The page's state and effects come in as `deps`.
 import type { Item, Translator } from '../../../src/core/types.ts'
-import { type Asked, askedKey } from './asked.ts'
+import { type Asked, askedKey, askedOf, typed } from './asked.ts'
 import { type Attachment, canSubmit, isUploading, sentText, uploadedPaths } from './composer.ts'
 import type { Draft, DraftBook } from './drafts.ts'
 import {
@@ -102,10 +102,13 @@ export interface ComposerSession {
   send(): Promise<void>
   /**
    * The open session's question answered from its block (#1633): a message of its own, the box and
-   * its draft left as they are. One per question: a second while the first is here does nothing.
+   * its draft left as they are. One per question. Null: not taken (another message of the session
+   * is on its way, or an answer to this question is already here), and the caller keeps the text.
    */
-  say(text: string, asked: Asked): Promise<void>
+  say(text: string, asked: Asked): Promise<void> | null
   answer(key: string, asked: Asked): AnswerState | null
+  /** The board's cards changed: an answer taken is forgotten once its card stops showing that question. */
+  cards(): void
   discard(): void
   /**
    * The board's messages the thread of `key` shows at its foot now, the sheet open on `open` with
@@ -142,7 +145,8 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
   let open: string | null = null // the session open as of the last opening
   let onTheirWay: ReadonlySet<string> = new Set()
   const outbox = new Map<string, readonly OutboxEntry[]>() // session -> the board's messages its thread does not show yet
-  const answered = new Set<string>() // questions the session took an answer to, after its bubble is gone
+  // The questions a session took an answer to, kept after the bubble is gone.
+  const answered = new Map<string, { key: string; asked: Asked }>()
   const answerId = (key: string, asked: Asked): string => `${key}\n${askedKey(asked)}`
 
   function save(text: string): void {
@@ -215,7 +219,7 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
     const onShow = openNow === key
     if (r.ok && it) {
       drafts.clear(draftKey(it), id)
-      if (entry.asked) answered.add(answerId(key, entry.asked))
+      if (entry.asked) answered.set(answerId(key, entry.asked), { key, asked: entry.asked })
       patch(key, id, { state: 'sent', sentAt: deps.now() })
       // A pane with no Claude session has no transcript to show it in.
       if (!it.session)
@@ -234,6 +238,15 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
         },
         it.device ? NODE_REDRAW_AFTER_SEND_MS : REDRAW_AFTER_SEND_MS,
       )
+    } else if (!r.ok && r.code === 'asked' && entry.asked && page.item(key)?.attention === 'question') {
+      // Sent again it would be refused again: the text goes back into the question's block.
+      const now = typed.get(key)?.text
+      typed.set(key, { of: askedKey(entry.asked), text: now ? `${entry.text}\n${now}` : entry.text })
+      put(
+        key,
+        entries(key).filter(e => e.id !== id),
+      )
+      deps.toast(r.error, true)
     } else {
       const error = r.ok ? '' : r.error
       patch(key, id, { state: 'failed', error, anyway: !r.ok && r.code === 'stale' ? true : undefined })
@@ -315,11 +328,12 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
       return deliver(key, entry.id)
     },
 
-    async say(words, asked) {
+    say(words, asked) {
       const page = deps.page()
       const key = page.open
       const text = words.trim()
-      if (!page.canMutate || !key || !text || onTheirWay.has(key) || !page.item(key) || answerOf(key, asked)) return
+      if (!page.canMutate || !key || !text || onTheirWay.has(key) || !page.item(key) || answerOf(key, asked))
+        return null
       const id = `answer-${deps.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
       const entry: OutboxEntry = {
         id,
@@ -339,6 +353,24 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
     },
 
     answer: answerOf,
+
+    cards() {
+      let forgot = false
+      for (const [of, { key, asked }] of answered) {
+        const it = deps.page().item(key)
+        if (it?.attention === 'question' && askedKey(askedOf(it)) === askedKey(asked)) continue
+        answered.delete(of)
+        // Its bubble may still be at the foot: it no longer stands for an answer.
+        put(
+          key,
+          entries(key).map(e =>
+            e.state === 'sent' && e.asked && answerId(key, e.asked) === of ? { ...e, asked: undefined } : e,
+          ),
+        )
+        forgot = true
+      }
+      if (forgot) deps.changed()
+    },
 
     discard() {
       if (open && onTheirWay.has(open)) return

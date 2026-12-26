@@ -24,8 +24,8 @@ export interface OutboxControls {
   waiting(key: string | null): readonly OutboxEntry[]
   retry(id: string, anyway?: boolean): void
   edit(id: string): void
-  /** The open session's question answered from its block (#1633). */
-  say(text: string, asked: Asked): void
+  /** The open session's question answered from its block (#1633); false: not taken, keep the text. */
+  say(text: string, asked: Asked): boolean
   /** What became of the answer to it; null: none yet. */
   answer(key: string, asked: Asked): AnswerState | null
   /** Counts their changes: the thread's foot is drawn anew. */
@@ -39,7 +39,7 @@ export const NO_OUTBOX: OutboxControls = {
   waiting: () => [],
   retry() {},
   edit() {},
-  say() {},
+  say: () => false,
   answer: () => null,
   version: 0,
   foot: 0,
@@ -143,6 +143,10 @@ export function useComposer(
   // The open session's thread has some of them now, or they waited long enough: they go for good.
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new detail, a change or a redraw is when to look
   useLayoutEffect(() => session.settle(), [session, open, openDetail, version])
+  // Which answers still stand goes by the cards: looked at whenever they change.
+  useLayoutEffect(() => {
+    if (board.data) session.cards()
+  }, [session, board.data])
 
   return {
     text,
@@ -160,7 +164,11 @@ export function useComposer(
       waiting: key => session.waiting(key, open, openDetail),
       retry: (id, anyway) => void session.retry(id, anyway),
       edit: session.edit,
-      say: (text, asked) => void session.say(text, asked),
+      say: (text, asked) => {
+        const sent = session.say(text, asked)
+        void sent
+        return sent !== null
+      },
       answer: session.answer,
       version,
       foot,

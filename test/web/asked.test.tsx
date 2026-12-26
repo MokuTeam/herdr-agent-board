@@ -7,7 +7,7 @@ import { act } from 'react'
 import { translator } from '../../src/core/i18n/translator.ts'
 import type { Item } from '../../src/core/types.ts'
 import type { OutboxControls } from '../../web/src/hooks/useComposer.ts'
-import { type Asked, askedOf, yesNo } from '../../web/src/models/asked.ts'
+import { type Asked, askedOf, typed, yesNo } from '../../web/src/models/asked.ts'
 import { composerSession, type SendResult } from '../../web/src/models/composer-session.ts'
 import { draftBook } from '../../web/src/models/drafts.ts'
 
@@ -31,7 +31,7 @@ afterAll(() => {
 
 test('the two buttons are offered only for a plainly yes-or-no question', () => {
   const ru = { yes: 'Да', no: 'Нет' }
-  expect(yesNo('Добавить проект в разрешение на выпуски, как у остальных?')).toEqual(ru)
+  expect(yesNo('Добавить проект в разрешение на выпуски?')).toEqual(ru)
   expect(yesNo('Всё готово. Можно выпускать?')).toEqual(ru)
   expect(yesNo('Should I merge it?')).toEqual({ yes: 'Yes', no: 'No' })
   for (const q of [
@@ -43,12 +43,27 @@ test('the two buttons are offered only for a plainly yes-or-no question', () => 
     'Which one?',
     'Is the report right?',
     'Готово.',
+    'Что делаем с дублями: удалить, объединить, оставить как есть?',
+    'Удалить какую из двух веток?',
+    'Начать с чего?',
+    'Удалить кого из списка?',
+    'Which do you prefer: should I delete them, archive them?',
+    'Should I delete them, archive them?',
+    'Удалить, объединить, оставить?',
   ])
     expect(yesNo(q)).toBeNull()
 })
 
-test('an answer goes once, with the question it is for, and leaves the box and its draft alone', async () => {
-  const it = { key: 'a', session: 'sa', name: 'A', question: 'Ship it?', lastText: 'Ready. Ship it?' } as Item
+/** One session's composer, its box half typed; a send waits for `answer`. */
+function composer() {
+  const it = {
+    key: 'a',
+    session: 'sa',
+    name: 'A',
+    attention: 'question',
+    question: 'Ship it?',
+    lastText: 'Ready. Ship it?',
+  } as Item
   const posts: Record<string, unknown>[] = []
   const storage = new Map<string, string>()
   let answer: (r: SendResult) => void = () => {}
@@ -67,9 +82,9 @@ test('an answer goes once, with the question it is for, and leaves the box and i
       item: () => it,
       t: translator('en'),
     }),
-    setText: () => expect.unreachable(),
+    setText() {},
     clearFiles() {},
-    releaseFiles: () => expect.unreachable(),
+    releaseFiles() {},
     restoreFiles() {},
     revoke() {},
     sending() {},
@@ -88,10 +103,17 @@ test('an answer goes once, with the question it is for, and leaves the box and i
     later() {},
     now: () => 1_000_000,
   })
+  return { box, it, posts, storage, answer: (r: SendResult) => answer(r) }
+}
+
+test('an answer goes once, with the question it is for, and leaves the box and its draft alone', async () => {
+  const { box, it, posts, storage, answer } = composer()
   const asked = askedOf(it)
   const first = box.say('Да', asked)
-  await box.say('Да', asked)
+  expect(box.say('Да', asked)).toBeNull()
   expect(posts).toHaveLength(1)
+  // Another message of the session is on its way: not taken, and the caller is told.
+  expect(box.say('Да', { ...asked, last: 'Newer. Ship it?' })).toBeNull()
   expect(posts[0]).toMatchObject({ text: 'Да', session: 'sa', files: [], asked })
   expect(box.answer('a', asked)).toEqual({ state: 'sending' })
   answer({ ok: true })
@@ -104,23 +126,58 @@ test('an answer goes once, with the question it is for, and leaves the box and i
   expect(storage.size).toBe(0)
 })
 
+test('the same question asked again can be answered once its card stopped showing it', async () => {
+  const { box, it, posts, answer } = composer()
+  const asked = askedOf(it)
+  const first = box.say('Yes', asked)
+  answer({ ok: true })
+  await first
+  box.cards()
+  expect(box.answer('a', asked)).toEqual({ state: 'sent' })
+  it.attention = ''
+  box.cards()
+  it.attention = 'question'
+  box.cards()
+  expect(box.answer('a', asked)).toBeNull()
+  void box.say('Yes', asked)
+  expect(posts).toHaveLength(2)
+})
+
+test('an answer the board refused as for another question goes back into the block', async () => {
+  const { box, it, answer } = composer()
+  const asked = askedOf(it)
+  const first = box.say('only the sandbox', asked)
+  it.lastText = 'Newer. Ship it?'
+  answer({ ok: false, error: 'changed', code: 'asked' })
+  await first
+  expect(typed.get('a')?.text).toBe('only the sandbox')
+  expect(box.answer('a', askedOf(it))).toBeNull()
+  expect(box.waiting('a', 'a', null)).toEqual([])
+  typed.delete('a')
+})
+
 test('the block opens the whole message and holds text typed for another question', async () => {
   const { createRoot } = await import('react-dom/client')
   const { AskedReply } = await import('../../web/src/components/sheet/AskedReply.tsx')
   const { I18nProvider } = await import('../../web/src/i18n/I18nProvider.tsx')
   const said: [string, Asked][] = []
+  let refuse = false
   const outbox: OutboxControls = {
     waiting: () => [],
     retry() {},
     edit() {},
-    say: (text, asked) => void said.push([text, asked]),
+    say: (text, asked) => {
+      if (refuse) return false
+      said.push([text, asked])
+      return true
+    },
     answer: () => null,
     version: 0,
     foot: 0,
   }
   const q = (sel: string) => dom.window.document.querySelector(sel) as HTMLElement | null
   const root = createRoot(q('#root') as HTMLElement)
-  const draw = (question: string, why = '') =>
+  const draw = (question: string, why = '', busy = false) =>
     act(async () =>
       root.render(
         <I18nProvider lang="en">
@@ -129,6 +186,7 @@ test('the block opens the whole message and holds text typed for another questio
             conversation={[{ role: 'assistant', text: `The first paragraph.\n\n${question}`, at: 1 }]}
             outbox={outbox}
             why={why}
+            busy={busy}
           />
         </I18nProvider>,
       ),
@@ -159,6 +217,23 @@ test('the block opens the whole message and holds text typed for another questio
     'only the first one',
     { question: 'Which file should go?', last: 'Long text. Which file should go?' },
   ])
+
+  // Typed text takes the buttons away; a send not taken keeps it, and a message on its way says why.
+  await draw('Should I send it?')
+  await type('but only in the sandbox')
+  expect(q('[data-answer]')).toBeNull()
+  await draw('Should I send it?', '', true)
+  expect(q('.asked-reply')?.textContent).toContain('Another message is still on its way')
+  expect((q('.asked-send') as HTMLButtonElement).disabled).toBe(true)
+  await draw('Should I send it?')
+  refuse = true
+  // Twice: the first press only takes this question for the text.
+  await click('.asked-send')
+  await click('.asked-send')
+  expect((q('textarea') as HTMLTextAreaElement).value).toBe('but only in the sandbox')
+  expect(said).toHaveLength(2)
+  await type('')
+  expect(q('[data-answer="Yes"]')).not.toBeNull()
 
   await draw('Which file should go?', 'This device is offline')
   expect(q('form')).toBeNull()

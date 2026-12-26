@@ -6,12 +6,9 @@ import type { ConversationTurn } from '../../../../src/core/transcript.ts'
 import type { Item } from '../../../../src/core/types.ts'
 import type { OutboxControls } from '../../hooks/useComposer.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
-import { askedKey, askedOf, yesNo } from '../../models/asked.ts'
+import { askedKey, askedOf, typed, yesNo } from '../../models/asked.ts'
 import { sendsOnKey } from '../../models/composer.ts'
 import { MessageText } from './MessageText.tsx'
-
-// Typed and not sent, by session, through a switch to another one and back.
-const typed = new Map<string, { of: string; text: string }>()
 
 export interface AskedReplyProps {
   item: Item
@@ -20,9 +17,11 @@ export interface AskedReplyProps {
   outbox: OutboxControls
   /** Why no answer can go from here; '' when one can. */
   why: string
+  /** Another message to the session is still on its way: the answer waits for it. */
+  busy?: boolean
 }
 
-export function AskedReply({ item, conversation, outbox, why }: AskedReplyProps) {
+export function AskedReply({ item, conversation, outbox, why, busy = false }: AskedReplyProps) {
   const t = useT()
   const asked = askedOf(item)
   const of = askedKey(asked)
@@ -38,13 +37,13 @@ export function AskedReply({ item, conversation, outbox, why }: AskedReplyProps)
   const words = yesNo(asked.question)
 
   function say(answer: string) {
-    typed.delete(item.key)
-    outbox.say(answer, asked)
+    // The text leaves the field only once it is on its way.
+    if (outbox.say(answer, asked)) typed.delete(item.key)
     redraw()
   }
 
   function submit() {
-    if (!text.trim()) return
+    if (!text.trim() || busy) return
     if (!moved) return say(text)
     // The first press only takes the new question for this text.
     typed.set(item.key, { of, text })
@@ -76,11 +75,24 @@ export function AskedReply({ item, conversation, outbox, why }: AskedReplyProps)
               {t('asked.moved')}
             </p>
           )}
+          {busy && (
+            <p className="asked-note" role="status">
+              {t('asked.busy')}
+            </p>
+          )}
           {item.sleeping && <p className="asked-note">{t('asked.wakes')}</p>}
-          {words && (
+          {/* Not over typed text: a button would send its word and leave that behind. */}
+          {words && !text.trim() && (
             <div className="asked-quick">
               {[words.yes, words.no].map(word => (
-                <button type="button" className="button" data-answer={word} key={word} onClick={() => say(word)}>
+                <button
+                  type="button"
+                  className="button"
+                  data-answer={word}
+                  key={word}
+                  disabled={busy}
+                  onClick={() => say(word)}
+                >
                   {word}
                 </button>
               ))}
@@ -106,7 +118,7 @@ export function AskedReply({ item, conversation, outbox, why }: AskedReplyProps)
                 submit()
               }}
             />
-            <button type="submit" className="button asked-send" disabled={!text.trim()}>
+            <button type="submit" className="button asked-send" disabled={busy || !text.trim()}>
               {t('asked.send')}
             </button>
           </div>

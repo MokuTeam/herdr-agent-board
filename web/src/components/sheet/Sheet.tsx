@@ -9,6 +9,7 @@
 
 import { type ReactNode, type Ref, useLayoutEffect, useRef, useState } from 'react'
 import { manualArchiveBlock } from '../../../../src/core/archive.ts'
+import { TEACH_HEADER } from '../../../../src/core/teach-header.ts'
 import type { AssistantTurn } from '../../../../src/core/transcript.ts'
 import { canSendNow } from '../../../../src/core/turn-keys.ts'
 import type { Item } from '../../../../src/core/types.ts'
@@ -362,12 +363,14 @@ export function SheetView(props: SheetViewProps) {
   const asking = !hasForm && item?.column === 'me'
   // The question a turn ended with is answered in its own block (#1633).
   const reply =
-    asking && item?.attention === 'question' ? (
+    // The teach dialog's card (services/teach-dialog.ts) asks nothing a message answers.
+    asking && item?.attention === 'question' && item.question !== TEACH_HEADER ? (
       <AskedReply
         key={item.key}
         item={item}
         conversation={detail.data?.conversation}
         outbox={composer.outbox}
+        busy={composer.sending}
         why={
           missing
             ? t('detail.missing')

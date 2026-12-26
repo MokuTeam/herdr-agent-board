@@ -206,7 +206,7 @@ function reactThread(scene: Scene): Element {
     outbox: {
       waiting: (key: string | null) => box?.waiting(key, open, detail.data) ?? [],
       retry() {},
-      say() {},
+      say: () => false,
       answer: () => null,
       edit() {},
       version: 0,
