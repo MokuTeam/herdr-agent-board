@@ -235,11 +235,13 @@ the service removes it. The board trusts the service to check that the person an
 A granted service sees one more tool on `/mcp`, `owner_questions`; its token is checked on every call.
 
 - `op: "list"`: the open questions of `board ask` and `board thread ask` (also a thread's question its
-  card no longer shows), each with `id`, `session`, `thread`, the full `question`, `options`,
+  card no longer shows, as not answerable), each with `id`, `session`, `thread`, the full `question`, `options`,
   `recommend`, `askedAt`, `defaultAt`, `answerable` and, when not, `why`.
 - `op: "answer"`: `id` with `thread`, or with `session` for a question with no thread, and `option`
-  (its number) or `text`. Only the question named is answered: one answered, withdrawn or replaced
-  is refused. The same answer again says `repeated` and writes nothing; while the session has not had
+  (its number) or `text`; where the question has options, only `option`. Only the question named is
+  answered, and only while its session's card still shows it: one answered (also in the terminal),
+  withdrawn or replaced, or with another question asked since, is refused and listed with
+  `why: "gone"`. The same answer again says `repeated` and writes nothing; while the session has not had
   the line, the repeat delivers it. `told: false, queued: true` means the session did not take the
   line yet; the schedule types it later.
 
@@ -248,7 +250,12 @@ one line, and nothing in it reads as a line of the board's. The session gets it 
 `[board reminder: owner service] answer to question <ids>: «the question» …`, so its hook does not take
 it for your own words and clears only the question named; a message from another session cannot start
 with that tag. A repeat after a failure types nothing once the session has asked another question,
-run `board done` with a result or closed the thread: the service is told so.
+run `board done` with a result or closed the thread: the service is told so. The line says that it
+answers only that question and confirms nothing else. Taking the grant away or revoking the service
+takes back a line that still waits in the schedule.
+
+**Only the asking session's own.** A question asked in another session's name (`--session`), here or on a
+node, is never marked.
 
 **Only what its author marked.** A service answers a question only when it was asked with
 `--service-ok` (`board ask … --service-ok`, `board thread ask … --service-ok`, `service_ok: true` on the
@@ -257,7 +264,8 @@ and answered on the board: unmarked, asked before the grant, asked again without
 with a value of another type. Agents are told never to mark money, logins and access, deletion,
 releases or messages to other people. A question on a shared thread is answered on the board
 (`why: "shared"`), and so is one from a node whose board is older than this
-(`why: "old_node"`): update the node. A question without options is answered with `text`; with
+(`why: "old_node"`): update the node. The MCP tools show `service_ok` only while some service has the grant
+(on a node, whose board has no services, use the CLI flag). A question without options is answered with `text`; with
 decisions off a `board ask` has no id and is not listed. Secret forms never are. Your page, phone,
 nodes, Hold and defaults work as before. Each answer and refusal is in the Team audit log with its
 reason, without the token or the words.

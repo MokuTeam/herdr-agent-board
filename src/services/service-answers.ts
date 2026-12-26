@@ -3,8 +3,9 @@
 // is named exactly: a card's session and decision id, or a thread and its open ask's entry id. The
 // check of that id and the record are one step under the database's write lock and the card's lock;
 // the session is told after, and a line it did not get waits in the schedule. Only a question its
-// author marked for services (--service-ok) can be answered, and the line names it: a hook clears
-// that question and no other.
+// author marked for services (--service-ok) can be answered, only while its session's card still shows
+// it (answered in the terminal, withdrawn or replaced: not any more), and the line names it: a hook
+// clears that question and no other.
 import { readCard, updateCard } from '../adapters/cards.ts'
 import type { BoardDb } from '../adapters/db.ts'
 import {
@@ -19,6 +20,7 @@ import { addEntry, removeEntry } from '../adapters/schedule-store.ts'
 import {
   answerHash,
   askedForServices,
+  dropAnswers,
   noteAnswer,
   type ServiceAnswer,
   serviceAnswer,
@@ -31,8 +33,11 @@ import {
   type CardDecision,
   cardDecisionOf,
   DECISIONS_FROM,
+  decisionAnswerOf,
   decisionsConfig,
+  quotedAsk,
   SERVICE_TAG,
+  serviceWords,
 } from '../core/decisions.ts'
 import { t } from '../core/lang.ts'
 import { isOwnerServiceKey, type OwnerService, ownerServiceBy } from '../core/owner-services.ts'
@@ -49,12 +54,15 @@ import { answeringOf } from './decisions.ts'
 import { answerAsk, openAsk, withThreadsDb } from './work-threads.ts'
 
 const ANSWER_MAX = 2000
-const QUOTE_MAX = 200
+
+export { serviceWords }
 
 export interface ServiceAnswersApp {
   cfg: Pick<Config, 'decisions' | 'threads'>
   /** Whether the session's board takes a named answer: this one does, a node of an older one not. */
   takes(session: string): boolean
+  /** A node session's card as its node shows it now; null for this board's own. */
+  nodeCard(session: string): { ask?: unknown; decision?: unknown; decisionAnswer?: unknown } | null
   /** Types `line` into the session, waking it (the board's send). */
   tell(session: string, line: string): Promise<{ ok: true } | { ok: false; error: string }>
   /** The board's payload goes out again. */
@@ -74,7 +82,10 @@ export interface ServiceQuestion {
   askedAt: number
   defaultAt: number | null
   answerable: boolean
-  /** Why not: `board_only` (not marked for services), `shared` (a shared thread's) or `old_node`. */
+  /**
+   * Why not: `board_only` (not marked for services), `gone` (its session's card no longer shows it),
+   * `shared` (a shared thread's) or `old_node`.
+   */
   why?: Why
 }
 
@@ -86,7 +97,7 @@ export interface AnswerRequest {
   text?: unknown
 }
 
-type Why = 'board_only' | 'shared' | 'old_node'
+type Why = 'board_only' | 'gone' | 'shared' | 'old_node'
 
 export type AnswerResult =
   | { ok: true; repeated?: true; told?: boolean; queued?: boolean }
@@ -105,6 +116,7 @@ const ERRORS = {
   closed: 'the thread waits for Confirm or Keep open on the board',
   long: `the answer has more than ${ANSWER_MAX} characters`,
   option: 'no such option',
+  pick: 'that question has options: answer with option (its number), not with text',
 } as const
 type Code = keyof typeof ERRORS
 
@@ -114,13 +126,8 @@ class Refusal extends Error {
   }
 }
 
-/** The words on one line, nothing in them able to read as a line of the board's own. */
-export const serviceWords = (v: unknown): string =>
-  String(v ?? '')
-    .replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ')
-    .replace(/[[［【]\s*board/gi, '(board')
-    .replace(/</g, '‹')
-    .trim()
+/** A question in the list, as its line quotes it but whole: nothing invisible, no reversed text. */
+const shown = (question: string): string => serviceWords(oneLine(question, question.length))
 
 type Granted = OwnerService & { answersSince: number }
 
@@ -169,6 +176,31 @@ function decisionOfAsk(db: BoardDb, head: ThreadHead, ask: ThreadEntry): Decisio
   )
 }
 
+/**
+ * Whether the session's card still shows this very question: by its decision's id, or for a plain
+ * one by its words. A node's also as the node shows it: the copy here follows an answer typed there
+ * only later.
+ */
+function stillAsked(app: ServiceAnswersApp, session: string, q: { decision: string } | { question: string }): boolean {
+  const shows = (card: ReturnType<ServiceAnswersApp['nodeCard']>): boolean => {
+    if (!card?.ask) return false
+    if ('question' in q)
+      return card.decision === undefined && oneLine(card.ask, WAITING_MAX) === oneLine(q.question, WAITING_MAX)
+    return cardDecisionOf(card.decision)?.id === q.decision && decisionAnswerOf(card.decisionAnswer)?.id !== q.decision
+  }
+  const node = app.nodeCard(session)
+  if (!node) return shows(readCard(session))
+  // A node's decision has its copy here; its plain question only the node's own card.
+  return shows(node) && (!('decision' in q) || shows(readCard(session)))
+}
+
+/** A thread's open ask still waiting: with options by its open decision, else by the card's words. */
+function threadStillAsked(app: ServiceAnswersApp, db: BoardDb, head: ThreadHead, ask: ThreadEntry): boolean {
+  if (!decisionOfAsk(db, head, ask))
+    return stillAsked(app, ask.author.kind === 'session' ? ask.author.key : '', { question: ask.text })
+  return linked(db, head.id, ask.id).some(r => stillAsked(app, r.session, { decision: r.id }))
+}
+
 /** Every open question a service may read; null without the grant. */
 export function serviceQuestions(app: ServiceAnswersApp, key: string): ServiceQuestion[] | null {
   const service = grantOf(key)
@@ -182,14 +214,16 @@ export function serviceQuestions(app: ServiceAnswersApp, key: string): ServiceQu
         const ask = threadAsk(db, head)
         if (ask?.author.kind !== 'session') continue
         const row = decisionOfAsk(db, head, ask)
-        const why = sharedOf(head) ? 'shared' : whyNot(app, ask.author.key, ask.id, since)
+        const why = sharedOf(head)
+          ? 'shared'
+          : (whyNot(app, ask.author.key, ask.id, since) ?? (threadStillAsked(app, db, head, ask) ? null : 'gone'))
         list.push({
           id: ask.id,
           session: ask.author.key,
-          name: ask.author.name,
+          name: serviceWords(ask.author.name),
           thread: head.key,
-          question: ask.text,
-          options: row?.options ?? [],
+          question: shown(ask.text),
+          options: (row?.options ?? []).map(serviceWords),
           recommend: row?.recommend ?? null,
           askedAt: ask.at,
           defaultAt: row && row.answeredAt === null ? row.defaultAt : null,
@@ -200,13 +234,15 @@ export function serviceQuestions(app: ServiceAnswersApp, key: string): ServiceQu
     if (decisionsConfig(app.cfg.decisions))
       for (const row of openDecisions(db)) {
         if (row.thread || cardOpen(row.session)?.id !== row.id) continue
-        const why = whyNot(app, row.session, row.id, since)
+        const why =
+          whyNot(app, row.session, row.id, since) ??
+          (stillAsked(app, row.session, { decision: row.id }) ? null : 'gone')
         list.push({
           id: row.id,
           session: row.session,
-          name: row.name,
-          question: row.question,
-          options: row.options,
+          name: serviceWords(row.name),
+          question: shown(row.question),
+          options: row.options.map(serviceWords),
           recommend: row.recommend,
           askedAt: row.askedAt,
           defaultAt: row.defaultAt,
@@ -233,7 +269,7 @@ function takeOff(db: BoardDb, row: DecisionRow, answer: string, now: number): bo
   return taken
 }
 
-/** The answer's words: an option's label by its number, or the text. */
+/** The answer's words: where the question has options, one of them by its number; else the text. */
 function words(req: AnswerRequest, options: readonly string[]): string {
   const byNumber = req.option !== undefined && req.option !== null
   const byText = req.text !== undefined && req.text !== null
@@ -243,6 +279,7 @@ function words(req: AnswerRequest, options: readonly string[]): string {
     if (label === undefined) throw new Refusal('option')
     return serviceWords(label)
   }
+  if (options.length) throw new Refusal('pick')
   const text = typeof req.text === 'string' ? serviceWords(req.text) : ''
   if (!text) throw new Refusal('bad')
   if (text.length > ANSWER_MAX) throw new Refusal('long')
@@ -277,20 +314,23 @@ function movedOn(db: BoardDb, to: NonNullable<ServiceAnswer['pending']>, id: str
  */
 function repeated(
   db: BoardDb,
-  service: OwnerService,
+  service: Granted,
   req: AnswerRequest,
   id: string,
   options: readonly string[],
 ): Repeat | null {
   const done = serviceAnswer(id)
   if (!done) return null
-  if (done.service !== service.key || done.hash !== answerHash(words(req, options))) throw new Refusal('answered')
+  if (done.service !== service.key || done.hash !== answerHash(words(req, done.options ?? options)))
+    throw new Refusal('answered')
+  // Taken under a grant the owner has since taken away: it does not go under a new one.
+  if (done.pending && done.at < service.answersSince) throw new Refusal('stale')
   if (done.pending && !sending.has(id) && movedOn(db, done.pending, id, done.at)) throw new Refusal('stale')
   return { repeat: id, pending: done.pending }
 }
 
 /** The question itself in every line, so an answer cannot read as one to another question. */
-const quoted = (question: string): string => `«${serviceWords(oneLine(question, QUOTE_MAX))}»`
+const quoted = (question: string): string => `«${quotedAsk(oneLine(question, question.length))}»`
 
 interface Repeat {
   repeat: string
@@ -302,8 +342,9 @@ interface Claimed {
   name: string
   /** What the session is told, and what waits in the schedule when it was not. */
   line: string
-  /** The questions it answers. */
+  /** The questions it answers, and the service that did. */
   ids: string[]
+  service: string
   /** Defaults that waited in the schedule for the closed decisions. */
   defaults: (string | null)[]
 }
@@ -325,12 +366,14 @@ function claim(
   if (!id || !session === !thread) throw new Refusal('bad')
   const signed = (text: string): string => t('svc.through', { name: service.name, text })
   // The line is kept with the answer until its session has it.
-  const done = (to: { session: string; name: string; thread?: string }, ids: string[], text: string, said: string) => {
-    const line = answerLine(ids, said)
+  type To = { session: string; name: string; thread?: string }
+  const done = (to: To, ids: string[], text: string, said: string, options: readonly string[]) => {
+    const line = answerLine(ids, `${said} ${t('svc.only')}`)
     const result = resultOf(readCard(to.session))
     const pending = { session: to.session, name: to.name, line, ...(to.thread && { thread: to.thread }), result }
-    for (const one of ids) noteAnswer(one, { service: service.key, hash: answerHash(text), at: now, pending })
-    return { session: to.session, name: to.name, line, ids }
+    const answer = { service: service.key, hash: answerHash(text), at: now, options: [...options], pending }
+    for (const one of ids) noteAnswer(one, answer)
+    return { session: to.session, name: to.name, line, ids, service: service.key }
   }
   const mayTake = (key: string, id: string): void => {
     const why = whyNot(app, key, id, service.answersSince)
@@ -351,10 +394,12 @@ function claim(
       if (!decisionsConfig(app.cfg.decisions) || row.answeredAt !== null) throw new Refusal('gone')
       if (cardOpen(row.session)?.id !== row.id) throw new Refusal('gone')
       mayTake(row.session, row.id)
+      if (!stillAsked(app, row.session, { decision: row.id })) throw new Refusal('gone')
       const text = words(req, row.options)
       if (!takeOff(db, row, signed(text), now)) throw new Refusal('gone')
       const to = { session: row.session, name: row.name }
-      return { ...done(to, [row.id], text, `${quoted(row.question)} — ${signed(text)}`), defaults: [row.entry] }
+      const said = `${quoted(row.question)} — ${signed(text)}`
+      return { ...done(to, [row.id], text, said, row.options), defaults: [row.entry] }
     }
 
     const threads = threadsConfig(app.cfg.threads)
@@ -371,6 +416,7 @@ function claim(
     if (open?.author.kind !== 'session') throw new Refusal('gone')
     if (sharedOf(head)) throw new Refusal('shared')
     mayTake(open.author.key, open.id)
+    if (!threadStillAsked(app, db, head, open)) throw new Refusal('gone')
     const text = words(req, options)
     const decisions = linked(db, head.id, open.id)
     for (const r of decisions) if (answeringOf(readCard(r.session), now)) throw new Refusal('busy')
@@ -386,7 +432,7 @@ function claim(
     const to = { session: open.author.key, name: open.author.name, thread: head.id }
     const ids = [open.id, ...decisions.map(r => r.id)]
     const said = `thread ${head.key}: ${quoted(open.text)} — ${written.text}`
-    return { ...done(to, ids, text, said), defaults: decisions.map(r => r.entry) }
+    return { ...done(to, ids, text, said, options), defaults: decisions.map(r => r.entry) }
   })
 }
 
@@ -422,24 +468,29 @@ async function deliver(
   ids: readonly string[],
   { session, name, line }: { session: string; name: string; line: string },
   now: number,
+  service: string,
 ): Promise<AnswerResult> {
   for (const id of ids) sending.add(id)
   try {
     const typed = `${SERVICE_TAG} ${line}`
     const told = await app.tell(session, typed).catch(err => ({ ok: false as const, error: String(err) }))
     app.changed()
-    if (!told.ok)
+    let queued: string | undefined
+    if (!told.ok) {
+      // The grant taken away while the send was trying: nothing waits to be typed.
+      if (!grantOf(service)) return { ok: true, told: false }
       try {
         const entry = { key: session, name, text: line, at: now, next: now, from: { ...DECISIONS_FROM } }
-        addEntry({ ...entry, by: 'decisions' }, { overCap: true })
+        queued = addEntry({ ...entry, by: 'decisions' }, { overCap: true }).id
       } catch {
         return { ok: true, told: false }
       }
+    }
     for (const id of ids) {
       const done = serviceAnswer(id)
       if (!done) continue
       const { pending, ...rest } = done
-      noteAnswer(id, rest)
+      noteAnswer(id, { ...rest, ...(queued && { queued }) })
     }
     return told.ok ? { ok: true, told: true } : { ok: true, told: false, queued: true }
   } finally {
@@ -476,10 +527,15 @@ export async function answerForOwner(
     auditAnswer(service, req, { repeated: true })
     if (!pending) return { ok: true, repeated: true }
     const ids = answeredQuestions(`${SERVICE_TAG} ${pending.line}`)
-    return { ...(await deliver(app, ids, pending, now)), repeated: true } as AnswerResult
+    return { ...(await deliver(app, ids, pending, now, granted.key)), repeated: true } as AnswerResult
   }
   auditAnswer(service, req, null)
   for (const entry of claimed.defaults) if (entry) removeEntry(entry, 'cancelled')
   app.changed()
-  return deliver(app, claimed.ids, claimed, now)
+  return deliver(app, claimed.ids, claimed, now, claimed.service)
+}
+
+/** The grant taken away or the service revoked: its answers not typed yet do not go. */
+export function dropWaiting(service: string): void {
+  for (const entry of dropAnswers(service)) removeEntry(entry, 'cancelled')
 }

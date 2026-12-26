@@ -190,8 +190,9 @@ export function promptOf(entry: ScheduleEntry, now: number): string {
   }
   if (entry.kind === 'restart') return restartPrompt(entry)
   // An owner service's answer that waited (#1402): under its own tag, which names its question.
-  if (entry.from?.key === DECISIONS_FROM.key && entry.text.startsWith('answer to question '))
-    return `${SERVICE_TAG} ${entry.text}`
+  // `by` as well: a session can give its own entry that `from`.
+  const decided = entry.by === 'decisions' && entry.from?.key === DECISIONS_FROM.key
+  if (decided && entry.text.startsWith('answer to question ')) return `${SERVICE_TAG} ${entry.text}`
   const notes: string[] = []
   if (entry.cron) {
     const runs = countRuns(entry.cron, entry.next, now)

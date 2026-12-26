@@ -302,6 +302,30 @@ export const answerLine = (ids: readonly string[], words: string): string =>
 export const answeredQuestions = (prompt: unknown): string[] =>
   ANSWERS.exec(String(prompt ?? '').trim())?.[1]?.split(',') ?? []
 
+/** An answer's words on one line, nothing in them able to read as a line of the board's own (#1402). */
+export const serviceWords = (v: unknown): string =>
+  String(v ?? '')
+    .replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ')
+    .replace(/[[［【]\s*board/gi, '(board')
+    .replace(/</g, '‹')
+    .trim()
+
+/** A question as an owner service's line quotes it. */
+export const quotedAsk = (question: string): string => serviceWords([...question].slice(0, 200).join(''))
+
+/**
+ * Whether an owner service's line answers this plain thread question (#1402): it has no decision id
+ * on the card, so the line's own quote names it (a node's card, which its master cannot take it off).
+ */
+export function answersAsk(prompt: unknown, ask: unknown): boolean {
+  const line = String(prompt ?? '').trim()
+  if (typeof ask !== 'string' || !ask || !ANSWERS.test(line)) return false
+  return line
+    .replace(ANSWERS, '')
+    .replace(/^thread [\w-]+: /, '')
+    .startsWith(`«${quotedAsk(ask.replace(/\s+/g, ' ').trim())}» — `)
+}
+
 /** A card's decision as kept, when it reads as one. */
 export function cardDecisionOf(raw: unknown): CardDecision | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null

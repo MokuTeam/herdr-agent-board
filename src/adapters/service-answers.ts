@@ -14,6 +14,10 @@ export interface ServiceAnswer {
   service: string
   hash: string
   at: number
+  /** The question's options then: a repeat by number reads them, when the question is gone. */
+  options?: string[]
+  /** The schedule entry its line waits in, to take it back with the grant. */
+  queued?: string
   /** The line its session has not had yet: a repeat of the answer delivers it. */
   pending?: { session: string; name: string; line: string; thread?: string; result?: string }
 }
@@ -60,6 +64,21 @@ export function noteAsk(ids: readonly (string | undefined)[], serviceOk: boolean
 
 /** When the question was asked, if a service may answer it. */
 export const askedForServices = (id: string): number | null => read().asks[id] ?? null
+
+/** What this service answered and its session has not had yet: the lines no longer go. */
+export function dropAnswers(service: string): string[] {
+  const queued: string[] = []
+  if (Object.values(read().done).some(d => d.service === service && (d.queued || d.pending)))
+    change(s => {
+      for (const d of Object.values(s.done)) {
+        if (d.service !== service) continue
+        if (d.queued) queued.push(d.queued)
+        delete d.queued
+        delete d.pending
+      }
+    })
+  return queued
+}
 
 export const answerHash = (text: string): string => createHash('sha256').update(text).digest('base64url')
 export const serviceAnswer = (id: string): ServiceAnswer | null => read().done[id] ?? null

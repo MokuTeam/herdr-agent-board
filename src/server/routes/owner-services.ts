@@ -11,6 +11,7 @@ import { isAttachmentThread, isOwnerServiceKey, localAttachmentScope } from '../
 import { validName } from '../../core/team.ts'
 import type { OwnerAction } from '../../core/team-confirm.ts'
 import { localAttachment } from '../../services/local-attachment-read.ts'
+import { dropWaiting } from '../../services/service-answers.ts'
 import type { TeamConfirm } from '../../services/team-confirm.ts'
 import { json, type Route } from '../http.ts'
 import { isLoopback } from './mcp.ts'
@@ -40,6 +41,7 @@ export function ownerServicesRoutes(
         if (!isRecord(raw)) return json(400, { ok: false, error: 'body' })
         if (raw.op === 'revoke' && typeof raw.key === 'string') {
           if (!revokeOwnerService(raw.key)) return json(404, { ok: false, error: 'service' })
+          dropWaiting(raw.key)
           changed()
           return json(200, { ok: true })
         }

@@ -32,6 +32,7 @@ export const DECISION_STRINGS: Record<Lang, Record<string, string | string[]>> =
     'dec.byButton': 'you, by button',
     'dec.byService': 'you, through a service',
     'svc.through': 'The owner through service {name}: {text}',
+    'svc.only': '(This answers only that question and confirms nothing else.)',
     'svc.marked':
       'an owner service can answer only a question asked with --service-ok; never mark money, logins and access, deletion, releases or messages to other people',
     'dec.byDefault': 'by default',
@@ -74,6 +75,7 @@ export const DECISION_STRINGS: Record<Lang, Record<string, string | string[]>> =
     'dec.byButton': 'вы, кнопкой',
     'dec.byService': 'вы, через сервис',
     'svc.through': 'Владелец через сервис {name}: {text}',
+    'svc.only': '(Это ответ только на тот вопрос: ничего другого он не подтверждает.)',
     'svc.marked':
       'сервис владельца ответит только на вопрос с --service-ok; не помечайте деньги, входы и доступы, удаление, выпуск и сообщения другим людям',
     'dec.byDefault': 'по умолчанию',

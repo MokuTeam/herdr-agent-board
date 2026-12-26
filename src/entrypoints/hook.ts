@@ -39,6 +39,7 @@ import { brief, briefVersionFor, waitReminder } from '../core/brief.ts'
 import { calendarConfig } from '../core/calendar.ts'
 import {
   answeredQuestions,
+  answersAsk,
   cardDecisionOf,
   type DecisionAnswer,
   decisionAnswerFor,
@@ -179,7 +180,10 @@ async function main(): Promise<void> {
   const fromBoard = isNotice(input.prompt)
   // An owner service's answer (#1402) clears the question it names, and no other: a node's card.
   const named = answeredQuestions(input.prompt)
-  const clears = (c: typeof card): boolean => !fromBoard || named.includes(cardDecisionOf(c?.decision)?.id ?? '')
+  const clears = (c: typeof card): boolean =>
+    !fromBoard ||
+    named.includes(cardDecisionOf(c?.decision)?.id ?? '') ||
+    (c?.decision === undefined && answersAsk(input.prompt, c?.ask))
   // A card with an open decision (#487) loses it with its ask; only such a card has one.
   const answered = (c: typeof card): CardPatch | null =>
     c?.pin || (c?.ask && clears(c))

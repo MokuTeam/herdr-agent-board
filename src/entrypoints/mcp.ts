@@ -65,6 +65,16 @@ export const AGENT_TOOLS = [
 ] as const
 
 /** The two tools (5.4). Small on purpose: every session that has the server carries this text. */
+/** The tools of a board where no owner service may answer (#1402): as they were without the mark. */
+function withoutServiceMark(tools: readonly unknown[]): unknown[] {
+  return tools.map(tool => {
+    const { inputSchema, ...rest } = tool as { inputSchema?: { properties?: Record<string, unknown> } }
+    if (!inputSchema?.properties?.service_ok) return tool
+    const { service_ok, ...properties } = inputSchema.properties
+    return { ...rest, inputSchema: { ...inputSchema, properties } }
+  })
+}
+
 export const TOOLS = [
   {
     name: 'threads',
@@ -287,7 +297,7 @@ export function jsonRpcServer(o: {
           case 'ping':
             return notification ? null : reply(id, {})
           case 'tools/list':
-            return reply(id, { tools: o.tools })
+            return reply(id, { tools: anyAnswerGrant() ? o.tools : withoutServiceMark(o.tools) })
           case 'tools/call': {
             const p = isObj(req.params) ? req.params : {}
             const args = isObj(p.arguments) ? p.arguments : {}
@@ -377,3 +387,5 @@ export async function serve(
   }
   if (buf.trim()) await take(buf)
 }
+
+import { anyAnswerGrant } from '../adapters/owner-services.ts'

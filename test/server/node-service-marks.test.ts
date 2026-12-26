@@ -1,7 +1,7 @@
 // A node session asks in another session's name (#1402): `board thread ask --session` there reaches the
 // master under the named session's key, and is not marked for owner services. Real master and node.
 import { expect, test } from 'bun:test'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { addOwnerService, setAnswerGrant } from '../../src/adapters/owner-services.ts'
 import { tool } from '../support/mcp-client.ts'
@@ -51,6 +51,15 @@ test("a node's ask in another session's name is never marked for services; its o
       (await tool(pair.master.url, 'owner_questions', { op: 'list' }, { 'x-board-owner-service': added.token })).text,
     ).questions as { id: string; question: string; answerable: boolean; why?: string }[]
 
+  const untilOpen = async (question: string) => {
+    let found: Awaited<ReturnType<typeof list>>[number] | undefined
+    await until(async () => {
+      found = (await list()).find(q => q.question === question && q.answerable)
+      return found !== undefined
+    }, 15_000)
+    return found as NonNullable<typeof found>
+  }
+
   // As session A in its own pane.
   const asA = (...args: string[]) =>
     node.box.run('cli', { args, env: { HERDR_PANE_ID: 'p1', CLAUDE_CODE_SESSION_ID: A } }).exited
@@ -67,4 +76,43 @@ test("a node's ask in another session's name is never marked for services; its o
   const foreign = await asA('thread', 'ask', key, '--service-ok', 'Theirs?', '--session', B)
   expect(foreign.code, foreign.stderr).toBe(0)
   expect((await list()).filter(q => q.question === 'Theirs?')).toMatchObject([{ answerable: false, why: 'board_only' }])
+
+  // Its own plain question, answered through the service: the line reaches the node, whose hook takes
+  // the question off the card there.
+  await asA('thread', 'ask', key, '--service-ok', 'Ship it?')
+  const q = await untilOpen('Ship it?')
+  const pane = { pane_id: 'p1', agent: 'claude', agent_session: { value: A }, agent_status: 'idle', cwd: node.box.dir }
+  node.box.state({
+    'api snapshot': { result: { snapshot: { panes: [pane], tabs: [], workspaces: [] } } },
+    'pane get': { result: { pane } },
+    'agent get': { result: { agent: { agent: 'claude', agent_status: 'idle', agent_session: { value: A } } } },
+    'agent read': { text: ['─'.repeat(40), '❯ ', '─'.repeat(40), '  ? for shortcuts'].join('\n') },
+    'agent prompt': { result: {} },
+  })
+  const card = () => JSON.parse(readFileSync(join(node.box.cards, `${A}.json`), 'utf8')) as { ask?: string }
+  expect(card().ask).toBe('Ship it?')
+  const got = await tool(
+    pair.master.url,
+    'owner_questions',
+    { op: 'answer', thread: key, id: q.id, text: 'yes' },
+    { 'x-board-owner-service': added.token },
+  )
+  expect(JSON.parse(got.text)).toMatchObject({ ok: true })
+  const typed = () => node.box.calls().find(c => c.join(' ').includes('[board reminder: owner service]'))
+  await until(() => typed() !== undefined, 15_000)
+  const hook = Bun.spawn([process.execPath, join(import.meta.dir, '../../src/entrypoints/hook.ts')], {
+    env: { ...node.box.env, HERDR_PANE_ID: 'p1' },
+    stdin: new TextEncoder().encode(
+      JSON.stringify({
+        hook_event_name: 'UserPromptSubmit',
+        session_id: A,
+        cwd: node.box.dir,
+        prompt: typed()?.at(-1),
+      }),
+    ),
+    stdout: 'ignore',
+    stderr: 'inherit',
+  })
+  expect(await hook.exited).toBe(0)
+  expect(card().ask ?? '').toBe('')
 }, 90_000)

@@ -1831,8 +1831,11 @@ export async function tellAfterMove(
   key: string,
   text: string,
   tell: () => Promise<{ ok: true } | { ok: false; error: string; moving?: boolean }>,
+  /** false: the caller queues the line itself, under its own sender (#1402). */
+  keep = true,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
-  const queue = (): { ok: true } => {
+  const queue = (): { ok: true } | { ok: false; error: string } => {
+    if (!keep) return { ok: false, error: 'moving' }
     addEntry({ key, text, next: Date.now() })
     return { ok: true }
   }

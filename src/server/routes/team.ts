@@ -87,6 +87,7 @@ import type { Config } from '../../core/types.ts'
 import { safeName, TEAM_FILE_PATH } from '../../core/upload-name.ts'
 import { threadsConfig } from '../../core/work-threads.ts'
 import { localAttachment, readLocalAttachment } from '../../services/local-attachment-read.ts'
+import { dropWaiting } from '../../services/service-answers.ts'
 import type { TeamConfirm } from '../../services/team-confirm.ts'
 import type { PostFile, PostTarget, TeamService } from '../../services/team-hub.ts'
 import type { TeamRouter } from '../../services/team-router.ts'
@@ -510,6 +511,7 @@ export function teamRoutes(
     }
     if (a.kind === 'owner-service-answers') {
       if (!setAnswerGrant(a.key, a.allow)) return { status: 404, body: { ok: false, error: 'service' } }
+      if (!a.allow) dropWaiting(a.key)
       ownerServicesChanged?.()
       return { status: 200, body: { ok: true } }
     }

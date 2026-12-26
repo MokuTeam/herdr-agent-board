@@ -1836,23 +1836,32 @@ export async function startServer({
   lookAtSwitches()
 
   // Types an answer into the session that asked: the Decisions page, and an owner service (#1402).
-  async function tellSession(key: string, text: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  async function tellSession(
+    key: string,
+    text: string,
+    keep = true,
+  ): Promise<{ ok: true } | { ok: false; error: string }> {
     const { t } = await import('../core/lang.ts')
     // During a move to the other agent (#1117), kept for the session the card ends up with.
-    return tellAfterMove(key, text, async () => {
-      // A node's session (#781): through its node, as the scheduler's delivery goes; only with `nodes`.
-      if (parseNodeKey(key)) {
-        if (!nodeProxy) return { ok: false, error: t('err.gone') }
-        const r = await nodeProxy.send(key, text, { requestId: randomUUID(), idle: false, noWake: false })
-        return r.ok || r.unsent ? { ok: true } : { ok: false, error: r.error, moving: r.moving === true }
-      }
-      const { collect } = await import('../services/board.ts')
-      const { send } = await import('../services/actions.ts')
-      const item = (await collect(deps)).find(i => i.key === key)
-      if (!item) return { ok: false, error: t('err.gone') }
-      const r = await send(deps, item, text)
-      return r.ok || r.unsent ? { ok: true } : { ok: false, error: String(r.error ?? '') }
-    })
+    return tellAfterMove(
+      key,
+      text,
+      async () => {
+        // A node's session (#781): through its node, as the scheduler's delivery goes; only with `nodes`.
+        if (parseNodeKey(key)) {
+          if (!nodeProxy) return { ok: false, error: t('err.gone') }
+          const r = await nodeProxy.send(key, text, { requestId: randomUUID(), idle: false, noWake: false })
+          return r.ok || r.unsent ? { ok: true } : { ok: false, error: r.error, moving: r.moving === true }
+        }
+        const { collect } = await import('../services/board.ts')
+        const { send } = await import('../services/actions.ts')
+        const item = (await collect(deps)).find(i => i.key === key)
+        if (!item) return { ok: false, error: t('err.gone') }
+        const r = await send(deps, item, text)
+        return r.ok || r.unsent ? { ok: true } : { ok: false, error: String(r.error ?? '') }
+      },
+      keep,
+    )
   }
 
   const htmlTickets = createHtmlTickets()
@@ -2181,7 +2190,18 @@ export async function startServer({
         // An owner service's read of the open questions and its answer to one (#1402).
         answers: {
           cfg,
-          tell: (key, line) => tellSession(resolveSessionKey(key), line),
+          tell: (key, line) => tellSession(resolveSessionKey(key), line, false),
+          nodeCard: key => {
+            const resolved = resolveSessionKey(key)
+            const node = parseNodeKey(resolved)
+            if (!node) return null
+            if (nodeLinks?.link(node.device)?.state().state !== 'online') return {}
+            const item = allItems().find(i => i.key === resolved)
+            if (!item) return {}
+            // As the node's card has it: its ask shows as the question, or beside the column that hides it.
+            const { decision, decisionAnswer } = item
+            return { ask: item.attention === 'ask' ? item.question : item.nodeAsk, decision, decisionAnswer }
+          },
           // A node's hook knows a named answer only from the board version that says so (#1402).
           takes: key => {
             const node = parseNodeKey(resolveSessionKey(key))
