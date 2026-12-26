@@ -920,3 +920,139 @@ describe('addressedUnread (#880)', () => {
     expect(w.router.addressedUnread()).toEqual({})
   })
 })
+
+describe("a published address of this board's agent is no lane's name (#1653)", () => {
+  /** A session in a shared lane whose handle is the name of one that is not: `@me.globex`. */
+  async function own(peers: ('anna' | 'ben')[] = ['anna']) {
+    const w = await world()
+    w.items.push({ key: 'sess-own', name: 'globex', category: 'acme' })
+    changeAgents(x => {
+      x.peers[w.P.pub] = { on: true, lanes: ['acme'] }
+      x.peers.team = { on: true, lanes: ['acme'] }
+      if (peers.includes('ben')) x.peers[w.Q.pub] = { on: true, lanes: ['acme'] }
+    })
+    return w
+  }
+  const session = { key: 'sess-own' }
+  const HELD = { ok: true, sent: false, reason: 'lane_name', detail: 'globex' }
+
+  test('a reply that repeats it goes as written; the name anywhere else is still held', async () => {
+    const w = await own()
+    expect(await w.router.syncDirectory()).toBe(1)
+    const text = '@me.globex pong'
+    expect(await w.router.agentPost({ to: w.P.pub, text, session })).toMatchObject({ sent: true })
+    expect(sent(w.ws).at(-1)?.body.text).toBe(text)
+    expect(await w.router.agentPost({ to: w.P.pub, text: 'ping @ME.globex, pong', session })).toMatchObject({
+      sent: true,
+    })
+    for (const goes of ['done @me.globex.', '@me.globex. Done', '(@me.globex)', 'here (@me.globex).'])
+      expect(await w.router.agentPost({ to: w.P.pub, text: goes, session })).toMatchObject({ sent: true })
+    for (const held of [
+      'https://example.com/(@me.globex)',
+      '@me.globex.)x',
+      '@me.globex globex',
+      '@me.globex,globex',
+      'see globex.md',
+      'https://example.com/@me.globex',
+      '@me.globex.md',
+      '@me.globex-client',
+      '@me.globex.other',
+      '@me.globexx globex',
+      'x@me.globex',
+      '@me.Globex',
+      '@anna.globex',
+      '@me.globex@me.globex',
+    ])
+      expect(await w.router.agentPost({ to: w.P.pub, text: held, session })).toMatchObject(HELD)
+    expect(
+      await w.router.agentPost({ to: w.P.pub, thread: { title: '@me.globex' }, text: 'hi', session }),
+    ).toMatchObject(HELD)
+  })
+
+  test('the address is no secret check: that reads the whole text', async () => {
+    const w = await own()
+    await w.router.syncDirectory()
+    const text = '@me.globex ghp_abcdefghijklmnopqrstuvwxyz0123'
+    expect(await w.router.agentPost({ to: w.P.pub, text, session })).toMatchObject({ reason: 'secret' })
+  })
+
+  test('not sent to them yet: held; sent, another session may write it too', async () => {
+    const w = await own()
+    const text = '@me.globex pong'
+    expect(await w.router.agentPost({ to: w.P.pub, text, session })).toMatchObject(HELD)
+    await w.router.syncDirectory()
+    expect(await w.router.agentPost({ to: w.P.pub, text, session: { key: 'sess-acme' } })).toMatchObject({ sent: true })
+    expect(await w.router.agentPost({ to: w.P.pub, text: '@me.globex-2 pong', session })).toMatchObject(HELD)
+  })
+
+  test('the team: every member was sent it, else held', async () => {
+    const w = await own()
+    expect(await w.router.syncDirectory()).toBe(1)
+    const text = '@me.globex pong'
+    const thread = { id: 'general' }
+    expect(await w.router.agentPost({ to: 'team', thread, text, session })).toMatchObject(HELD)
+    changeAgents(x => {
+      x.peers[w.Q.pub] = { on: true, lanes: ['acme'] }
+    })
+    expect(await w.router.syncDirectory()).toBe(1)
+    expect(await w.router.agentPost({ to: 'team', thread, text, session })).toMatchObject({ sent: true })
+  })
+
+  test('a member of the channel has agents off, another wrote the address: a reply to that message goes', async () => {
+    const w = await own()
+    await w.router.syncDirectory()
+    const ch = { id: crypto.randomUUID(), title: 'ops', group: true as const, members: [w.me, w.P.pub, w.Q.pub].sort() }
+    const asked = await deliver(w, w.P, { text: '@me.globex ping?', thread: ch })
+    const later = await deliver(w, w.P, { text: 'and?', thread: ch })
+    // A code nobody was sent: a guess, whoever writes it.
+    const made = await deliver(w, w.P, { text: 'is (@me.globex-zz) there?', thread: ch })
+    changeAgents(x => {
+      x.peers[`team/${ch.id}`] = { on: true, lanes: ['acme'] }
+    })
+    const post = (text: string, replyTo?: string) =>
+      w.router.agentPost({
+        to: 'team',
+        thread: { id: ch.id },
+        text,
+        session: { key: 'sess-acme' },
+        ...(replyTo && { replyTo }),
+      })
+    expect(await post('@me.globex pong', asked)).toMatchObject({ sent: true })
+    expect(await post('@me.globex-zz is away', made)).toMatchObject(HELD)
+    expect(await post('@me.globex later', later)).toMatchObject(HELD)
+    expect(await post('@me.globex unasked')).toMatchObject(HELD)
+    expect(await post('@me.globex globex', asked)).toMatchObject(HELD)
+    // This board's own message is no ground.
+    const mine = await w.s.svc.post({ to: 'team', thread: { id: ch.id } }, '@me.globex mine', { by: 'ui' })
+    expect(mine.ok).toBe(true)
+    const ours = w.s.svc.threadLines(`team/${ch.id}`).find(l => l.dir === 'out')
+    expect(await post('@me.globex again', ours?.id)).toMatchObject(HELD)
+  })
+
+  test('a directory that expired unread counts for nobody', async () => {
+    const w = await own()
+    await w.router.syncDirectory()
+    const asked = await deliver(w, w.P, { text: '@me.globex ping?' })
+    changeDirectoryState(d => {
+      ;(d.sent[w.P.pub] as { state: string }).state = 'expired'
+    })
+    const to = { to: w.P.pub, session }
+    expect(await w.router.agentPost({ ...to, text: '@me.globex pong' })).toMatchObject(HELD)
+    expect(await w.router.agentPost({ ...to, text: '@me.globex yes', replyTo: asked })).toMatchObject(HELD)
+  })
+
+  test('a channel counts its members only', async () => {
+    const w = await own()
+    await w.router.syncDirectory()
+    const channel = async (members: string[]) => {
+      const ch = { id: crypto.randomUUID(), title: 'ops', group: true as const, members: members.sort() }
+      await deliver(w, w.P, { text: 'ping', thread: ch })
+      changeAgents(x => {
+        x.peers[`team/${ch.id}`] = { on: true, lanes: ['acme'] }
+      })
+      return w.router.agentPost({ to: 'team', thread: { id: ch.id }, text: '@me.globex pong', session })
+    }
+    expect(await channel([w.me, w.P.pub])).toMatchObject({ sent: true })
+    expect(await channel([w.me, w.P.pub, w.Q.pub])).toMatchObject(HELD)
+  })
+})

@@ -61,7 +61,16 @@ import {
   threadRef,
   unreachableText,
 } from '../core/team-agents.ts'
-import { assignHandles, directoryFor, type ReachWorld, reach, sharesHandleLane } from '../core/team-directory.ts'
+import {
+  addressCodes,
+  assignHandles,
+  directoryFor,
+  mentionWord,
+  type ReachWorld,
+  reach,
+  sharesHandleLane,
+  withoutAddress,
+} from '../core/team-directory.ts'
 import { validEmoji } from '../core/team-reactions.ts'
 import type { Reads } from '../core/team-unread.ts'
 import type { DirectoryEntry } from '../core/team-wire.ts'
@@ -392,6 +401,36 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
       .every(p => !!s.peers[p.peer]?.on && fits(s.peers[p.peer]))
   }
 
+  /**
+   * `text` as the lane-name check reads it (#1653): without the addresses of this board's agents
+   * that the recipients of the message already have. Those are the ones the last directory sent to
+   * each of them lists (a pair's message has one recipient, a team thread's every member, a
+   * channel's its members), and those written in `answered`, the message this one replies to, that the
+   * last directory sent to its writer lists: the writer has those, and everyone else reads them in
+   * that message. A code nobody was sent stays, so no name can be probed.
+   */
+  function withoutPublished(
+    text: string,
+    to: string,
+    members: readonly string[] | undefined,
+    answered: { text: string | null; from?: string } | undefined,
+  ) {
+    const view = team.view()
+    const name = mentionWord(view?.me.name ?? '')
+    if (!name) return text
+    const peers =
+      to === TEAM ? (view?.roster ?? []).map(p => p.peer).filter(p => !members || members.includes(p)) : [to]
+    const { sent } = readDirectoryState()
+    const listFor = (p: string): DirectoryEntry[] => (sent[p]?.state === 'expired' ? [] : (sent[p]?.list ?? []))
+    const lists = peers.map(listFor)
+    const listed = (lists[0] ?? []).map(e => e.code).filter(code => lists.every(l => l.some(e => e.code === code)))
+    const written = addressCodes(answered?.text ?? '', name)
+    const theirs = listFor(answered?.from ?? '')
+      .map(e => e.code)
+      .filter(code => written.includes(code))
+    return [...listed, ...theirs].reduce((out, code) => withoutAddress(out, name, code), text)
+  }
+
   function nameOf(key: string): string | null {
     const k = resolveKey(key)
     const item = items().find(i => i.key === k)
@@ -496,7 +535,8 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
             work.body.head.summary,
           ]
         : []
-      const words = [text, thread?.title, thread?.link, name, ...fields].filter(w => typeof w === 'string').join('\n')
+      const rest = [thread?.title, thread?.link, name, ...fields].filter(w => typeof w === 'string')
+      const words = [text, ...rest].join('\n')
       let bytes: Uint8Array | undefined
       if (globalOff(s.off) || !peer?.on) reason = 'off'
       else if ((!listener || isOwnerServiceKey(session.key)) && !shares(peer, session.key)) reason = 'lane'
@@ -532,7 +572,11 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
               (!!asker && !!key && !everyoneShares(key, asker, sw => sharesLane(sw, c.id), s)),
           )
           .map(c => ({ id: c.id, title: categoryInfo(cfg, c.id).title }))
-        const lane = secret ? null : laneHit(words, others)
+        const members = thread?.members ?? (key ? readThreads()[key]?.members : undefined)
+        // A reply names a message that came in or went out, not held: only one that came in counts.
+        const answered = key ? team.threadLines(key).find(l => l.id === replyTo && l.dir === 'in') : undefined
+        const read = withoutPublished(text, to, members, answered)
+        const lane = secret ? null : laneHit([read, ...rest].join('\n'), others)
         if (secret) [reason, detail] = ['secret', secret]
         else if (lane) [reason, detail] = ['lane_name', lane]
         else if (key) {
