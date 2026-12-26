@@ -19,6 +19,7 @@ import type { WakeSessions } from '../../src/core/wake/sessions.ts'
 import { createWakeEngine, type WakeEngineDeps } from '../../src/services/wake/engine.ts'
 import { isolatedHome } from '../support/env.ts'
 import { type FakePane, type FakeWakeHerdr, fakeWakeHerdr } from '../support/fake-wake-herdr.ts'
+import { limitScreen } from '../support/limit-screen.ts'
 import { spawnCollector } from '../support/spawn-collect.ts'
 import { profilesConfig, runningSession, SID, SID2 } from '../support/wake-fixtures.ts'
 
@@ -389,6 +390,24 @@ test.each([
   await engine.reapRound()
   expect(w.io.calls.filter(c => c[0] === 'agent' && c[1] === 'prompt')).toEqual([])
   expect(typed(w.io)).toEqual([])
+})
+
+test('the reaper leaves a session that waits for its usage limit; a sleep asked for still works', async () => {
+  const pane = claudePane('w1:p1', SID)
+  const other = claudePane('w1:p2', SID2)
+  const w = world({ panes: [pane, other], reaper: { maxPerRound: 1 } })
+  runningSession(w.work, { id: SID, name: 'Billing', cwd: PROJECT })
+  runningSession(w.work, { id: SID2, name: 'Mail', cwd: PROJECT, n: 2 })
+  exitsOnPrompt(w.io, pane, join(w.work, 'sessions', '1.json'))
+  exitsOnPrompt(w.io, other, join(w.work, 'sessions', '2.json'))
+  w.io.inputBoxes['w1:p1'] = limitScreen()
+  w.settings.reaper.enabled = true
+  const engine = createWakeEngine(w.deps)
+
+  await engine.reapRound()
+  expect(exits(w.io)).toEqual(['w1:p2'])
+  expect(await engine.sleep(SID)).toMatchObject({ ok: true })
+  expect(exits(w.io)).toEqual(['w1:p2', 'w1:p1'])
 })
 
 test('the reaper puts nobody to sleep while it is off; on, at most maxPerRound, never a session it could not wake', async () => {

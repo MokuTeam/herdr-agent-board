@@ -93,6 +93,7 @@ import {
   cleanText,
   DAY_AWAY_WHY,
   HELD_PROMPT_MS,
+  LIMIT_WHY,
   NODE_OFFLINE_WHY,
   promptOf,
   type ScheduleEntry,
@@ -253,6 +254,8 @@ export type RemoteSent =
       busy?: boolean
       dialog?: boolean
       draft?: boolean
+      /** With `busy`: Claude waits there for its usage limit to reset. */
+      limit?: true
       /** With `draft`: which unsent text the node's input box holds (#1327), as the node's own wait would say. */
       draftId?: string
       offline?: boolean
@@ -299,6 +302,8 @@ export interface RemoteDelivery {
       idle: boolean
       noWake: boolean
       draft?: boolean
+      /** Not the user's own message: held while Claude waits there for its usage limit. */
+      holdAtLimit?: boolean
       verifyDelivery?: boolean
       continuationBudgetMs?: number
       continuationAgent?: ContinuationAgent
@@ -966,7 +971,7 @@ export function startScheduler({
         }
         if (entry.receipt && !r.ok && r.busy) {
           deferReport(entry)
-          return wait(entry, now, r.draft ? 'draft' : r.dialog ? 'dialog' : 'busy', false, {}, stuck)
+          return wait(entry, now, whyNot(r), false, {}, stuck)
         }
         if (entry.receipt && !r.ok) {
           settleReport(entry, 'delivery-unknown')
@@ -1112,8 +1117,8 @@ export function startScheduler({
     )
   }
 
-  const whyNot = (r: { draft?: boolean; dialog?: boolean; busy?: boolean; error: string }): string =>
-    r.draft ? 'draft' : r.dialog ? 'dialog' : r.busy ? 'busy' : r.error
+  const whyNot = (r: { draft?: boolean; dialog?: boolean; limit?: true; busy?: boolean; error: string }): string =>
+    r.draft ? 'draft' : r.dialog ? 'dialog' : r.limit ? LIMIT_WHY : r.busy ? 'busy' : r.error
 
   function cancelContinuation(entry: ScheduleEntry): void {
     settleContinuation(entry, 'cancelled')
@@ -1192,6 +1197,7 @@ export function startScheduler({
       idle: !!entry.idle,
       noWake: entry.noWake === true,
       ...((entry.kind === 'telegram' || entry.asked) && { draft: true }),
+      holdAtLimit: true,
       verifyDelivery: true,
       ...(entry.codexRun && { codexRun: entry.codexRun }),
       ...(entry.asked && { asked: entry.asked }),
@@ -1290,6 +1296,9 @@ export function startScheduler({
     return item?.sleeping && !r.gone && !r.busy ? { why: 'node' } : {}
   }
 
+  /** ScheduleEntry keepLimit; an entry an older version wrote says it by who it came from. */
+  const keepsLimit = (e: ScheduleEntry): boolean => e.keepLimit ?? !!e.from
+
   /**
    * A restart, as far as it can go now (see the top of the file). Each step is written to the
    * entry before it starts: a board that stops halfway leaves the session asleep at worst, and
@@ -1310,7 +1319,7 @@ export function startScheduler({
       // makes (its profile guard). One it refuses is refused now; herdr not answering waits.
       const guard = await checkWake(deps, item)
       if (!guard.ok) return guard.refused ? giveUp(entry, guard.error) : wait(entry, now, guard.error, false)
-      const ready = await readyToSleep(deps, item)
+      const ready = await readyToSleep(deps, item, { keepLimit: keepsLimit(entry) })
       // Background tasks hold it TASKS_WAIT_MS at most, counted from when they began to: a hold
       // for any other reason starts that count over.
       if (!ready.ok && ready.why === 'tasks') {
@@ -1383,7 +1392,7 @@ export function startScheduler({
       if (claim(entry.id, now)) await moved(entry, item, false)
       return
     }
-    const ready = await readyToSleep(deps, item)
+    const ready = await readyToSleep(deps, item, { keepLimit: keepsLimit(entry) })
     if (!ready.ok) return ready.profile ? giveUp(entry, ready.why) : wait(entry, now, ready.why, false)
     if (!claim(entry.id, now)) return
     // herdr's status as just read, not the tick's: a turn that ended meanwhile is not "working".
@@ -1533,8 +1542,9 @@ export function startScheduler({
     extra: Record<string, unknown> = {},
     stuck: StuckAs = {},
   ): void {
-    // Only time spent trying counts: a gap (the board was off) is not waiting.
-    const step = watchedSince(entry, now)
+    // Only time spent trying counts: a gap (the board was off) is not waiting. Nor is a usage limit's
+    // wait, which ends by itself and may outlast scheduleWaitMin (a 5-hour or a weekly one).
+    const step = why === LIMIT_WHY ? 0 : watchedSince(entry, now)
     const waited = (Number(entry.waited) || 0) + step
     // Its own words only where they are the board's (`gone`: another profile's session in its pane).
     const say = stuck.why ?? (gone ? why : sayable(why))
