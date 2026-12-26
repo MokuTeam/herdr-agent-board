@@ -162,6 +162,7 @@
 //                            changes devices (#696)
 // --session <id|name|pane> targets another session's card (for coordinating sessions).
 
+import '../services/held-folders.ts'
 import { randomUUID } from 'node:crypto'
 import { readFileSync, statSync } from 'node:fs'
 import { homedir, hostname, userInfo } from 'node:os'
@@ -317,7 +318,7 @@ import {
   findCardCallWaitByCallId,
   formatCallStartReceiptJson,
 } from '../services/call-start.ts'
-import { closedView } from '../services/closed-profile.ts'
+import { adoptSelf, closedView } from '../services/closed-profile.ts'
 import { defaultDeps } from '../services/deps.ts'
 import { type MoveOutcome, moveMany } from '../services/move.ts'
 import { agyCallerOf, agySessionOf, codexCallerOf, codexSessionOf, ownSessionOf } from '../services/own-session.ts'
@@ -1785,7 +1786,13 @@ async function main(): Promise<void> {
   }
 
   closed = await closedView({ cfg, cwd: process.cwd(), paneOf })
-  if (closed && (await closedCommand(closed))) return
+  if (closed) {
+    // Who calls is the board's to tell: another's id or pane in the env opens nothing.
+    if (closed.stranger || closed.foreignPane)
+      throw new Error(`board ${cmd}: not available to sessions of this profile`)
+    adoptSelf(closed)
+    if (await closedCommand(closed)) return
+  }
 
   if (cmd === 'cats') {
     if (await tryNodeRead('cats', "note: the board's computer is not reachable; showing this node's categories only"))

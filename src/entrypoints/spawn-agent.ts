@@ -58,6 +58,7 @@
 //
 // --thread <key> (case files, #488, services/launch/case-start.ts) starts a fresh session from the
 // case's brief, always on this computer, and gives it the thread; the line ends in " thread=<key>".
+import '../services/held-folders.ts'
 import { homedir } from 'node:os'
 import { dedicatedCodexHome } from '../adapters/codex-home.ts'
 import { loadConfig, readConfigFile } from '../adapters/config-file.ts'

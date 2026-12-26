@@ -23,6 +23,7 @@
 // session. Without `node` no call goes up. config.json's kill switch is read first: wake off, or a
 // config.json that does not parse, and wake is asked nothing.
 // Wake not running or not answering, or anything else amiss: silent, and the tool runs as it would.
+import '../services/held-folders.ts'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -712,15 +713,16 @@ async function main(): Promise<void> {
     ownSleepers(list, { configDir: process.env.CLAUDE_CONFIG_DIR, home: homedir() })
   // A closed profile's session (#1642) hears of its own profile's sessions alone, and the board
   // carries nothing of it elsewhere: the rest is Claude Code's own answer.
-  const closed =
-    hasClosedProfile(raw) &&
-    !!(await (
-      await import('../services/closed-profile.ts')
-    ).closedView({
-      cfg: { categories: [] },
-      cwd: '',
-      session: String(input.session_id ?? ''),
-    }))
+  const view = hasClosedProfile(raw)
+    ? await (await import('../services/closed-profile.ts')).closedView({
+        cfg: { categories: [] },
+        cwd: '',
+        session: String(input.session_id ?? ''),
+      })
+    : null
+  // An input that names another session than the one this process is: the board does nothing of it.
+  if (view?.stranger) return
+  const closed = !!view
 
   if (mode === 'pre-send') {
     const named = String((isRecord(input.tool_input) ? input.tool_input.to : undefined) ?? '')

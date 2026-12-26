@@ -23,6 +23,7 @@
 // `board resume …` after a restart (core/resume.ts), by a process of its own; every other session
 // is left to herdr's own `claude --resume <id>`, and nothing more is read or started for it.
 // Claude Code waits for it: an empty or broken input ends it at once, silently, with exit code 0.
+import '../services/held-folders.ts'
 import { homedir } from 'node:os'
 import { type CardPatch, isProjectMaster, readCard, writeCard } from '../adapters/cards.ts'
 import { loadConfig, readConfigFile } from '../adapters/config-file.ts'
@@ -124,6 +125,16 @@ async function main(): Promise<void> {
   const pane = process.env.HERDR_PANE_ID
   if (!sid || typeof sid !== 'string' || !pane) return
   const nativeClaude = process.env.HERDR_ENV === '1' && !process.env.PI_CODING_AGENT && !input.agent_id
+  // A closed profile's session (#1642): its own lane, and nothing of the owner's or of others'. An
+  // input that names a session other than the one this process is gets nothing done.
+  const closed = hasClosedProfile(readConfigFile())
+    ? await (await import('../services/closed-profile.ts')).closedView({
+        cfg: loadConfig(),
+        cwd: text(input.cwd) ?? '',
+        session: sid,
+      })
+    : null
+  if (closed?.stranger) return
   if (event === 'SessionEnd') {
     if (nativeClaude && input.reason === 'clear' && isProjectMaster(sid)) {
       const { noteClaudeClear } = await import('../adapters/claude-clear.ts')
@@ -145,7 +156,7 @@ async function main(): Promise<void> {
     if (!input.agent_id) writeCard(sid, { lastStopAt: now })
     const cfg = readConfigFile()
     if (cfg && threadTurnsEnabled(cfg)) {
-      const bridgeKey = await boardKeyOf(pane, sid)
+      const bridgeKey = closed ? null : await boardKeyOf(pane, sid)
       const key = bridgeKey ?? (nodeConfig(cfg.node) ? process.env.CLAUDE_CODE_SESSION_ID || sid : sid)
       const claude = !bridgeKey && !process.env.PI_CODING_AGENT && !input.agent_id ? {} : undefined
       await threadTurn(cfg, key, 'stop', pane, now, undefined, bridgeKey ?? sid, undefined, claude).catch(() => {})
@@ -196,7 +207,8 @@ async function main(): Promise<void> {
   // A pi session's ask and wait are on pi's card; the brief stays with the Claude session it went to.
   // pi's card is told the profile too: the folder this Claude runs in is the account pi's turn
   // goes to, whichever of the bridge's providers it took.
-  const boardKey = event === 'UserPromptSubmit' ? await boardKeyOf(pane, sid) : null
+  // A closed session has its own card alone: what a pane might name is not asked.
+  const boardKey = event === 'UserPromptSubmit' && !closed ? await boardKeyOf(pane, sid) : null
   if (event === 'UserPromptSubmit') {
     const cfg = readConfigFile()
     if (cfg && threadTurnsEnabled(cfg)) {
@@ -260,14 +272,6 @@ async function main(): Promise<void> {
     const calendar = calendarConfig(cfg.calendar) !== null || via.calendar
     const mcp = boardMcpRegistered('claude', { rawConfig: readConfigFile(), profileDir: dir })
     const team = teamConfig(cfg.team) !== null || via.team
-    // A closed profile's session (#1642): its own lane, and nothing of the owner's or of others'.
-    const closed = hasClosedProfile(readConfigFile())
-      ? await (await import('../services/closed-profile.ts')).closedView({
-          cfg: gated,
-          cwd: text(input.cwd) ?? '',
-          session: sid,
-        })
-      : null
     // The lanes as cfg's, sub-lanes (#1251) as the gates read them: `gated` is cfg without `node`.
     context = brief(
       closed ? ownLanes(gated, closed.lane) : gated,

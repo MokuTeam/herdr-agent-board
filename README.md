@@ -1092,17 +1092,22 @@ closed session and the others, and paired computers (nodes) are not finished, so
 profile as closed until they are.
 
 The board tells the caller's profile itself: from the session's card, from `CLAUDE_CONFIG_DIR`, and
-from the profile folder a parent process is registered in (not on Windows). With a closed profile
-present, a Claude session whose profile it cannot tell counts as closed. Codex, agy and pi are
-unaffected.
+from the profile folder a parent process is registered in. Which session a closed caller is, the
+parents say alone (that registry): a session id or `HERDR_PANE_ID` in the env counts only where it
+agrees, and a caller the parents do not name is refused (on Windows that was not checked). With a
+closed profile present, a Claude session whose profile it cannot tell counts as closed. Codex, agy
+and pi are unaffected.
 
-It filters what the board hands out, and no more. A session with a shell can still read the board's
-config and state folders and other profiles' transcripts on disk, call the board's loopback port by
-hand (the board cannot tell who calls), ask `herdr` itself (`herdr pane list` and `pane read` show
-every session and its screen), change config.json, move the board's folders for a command of its own
-(`APPDATA`, `LOCALAPPDATA`, `HOME`), or run a command with its environment and ancestry hidden from
-the board (on Windows parents are not looked at). To close that, deny the profile those paths and the port in its
-Claude permissions or sandbox.
+A closed session cannot move the board's folders: with a closed profile in the usual place
+(`~/.config`, `~/.local/state` of the home the system has for you), its `APPDATA`,
+`LOCALAPPDATA`, `HERDR_BOARD_CARDS_DIR` and `HOME` are not read (not on Windows).
+
+It filters what the board hands out, and no more. It holds an agent's ordinary work, any `board`
+command, and a borrowed id, flag or variable. A session with a shell that means to can still read the
+board's config and state folders and other profiles' transcripts on disk, change config.json, call the
+board's loopback port by hand (the board cannot tell who calls), ask `herdr` itself (`herdr pane
+list` and `pane read` show every session and its screen), or run a command cut off from its parents.
+To close that, deny the profile those paths and the port in its Claude permissions or sandbox.
 
 ## pi
 
