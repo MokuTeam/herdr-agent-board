@@ -76,13 +76,16 @@ export interface DroppedAnswer {
   at: number
 }
 
-/** What this service answered and its session has not had yet: the lines no longer go. */
-export function dropAnswers(service: string): DroppedAnswer[] {
+/**
+ * What this service answered and its session has not had yet: the lines no longer go. `underway`:
+ * being typed right now, left to the send, whose last look says no.
+ */
+export function dropAnswers(service: string, underway: ReadonlySet<string>): DroppedAnswer[] {
   const dropped: DroppedAnswer[] = []
   if (Object.values(read().done).some(d => d.service === service && (d.queued || d.pending)))
     change(s => {
       for (const [id, d] of Object.entries(s.done)) {
-        if (d.service !== service || !(d.queued || d.pending)) continue
+        if (d.service !== service || !(d.queued || d.pending) || underway.has(id)) continue
         dropped.push({ id, at: d.at, ...(d.queued && { queued: d.queued }) })
         delete d.queued
         delete d.pending

@@ -688,3 +688,20 @@ test('undelivered: a waiting line taken back with the grant leaves the question 
   expect(row(again.id)?.answer).toBe('The answer through service Trip was not delivered and is not in force.')
   expect(readCard(ANNA)?.ask).toBe('And the tables?')
 })
+
+test("a node session's line is the schedule's from the start, never sent straight to the node", async () => {
+  const node = `@server-1:${ANNA}`
+  const { app, told } = board()
+  app.nodeCard = () => readCard(node)
+  const s = service()
+  const d = withDecisionsDb(db =>
+    askDecision(db, { key: node, name: 'anna', spec: spec(), ask: spec().question, now: Date.now(), device: true }),
+  )
+  expect(await answerForOwner(app, s, { session: node, id: d.id, option: 1 })).toEqual({
+    ok: true,
+    told: false,
+    queued: true,
+  })
+  expect(told).toEqual([])
+  expect(listEntries()).toMatchObject([{ key: node, by: 'decisions', asked: [d.id] }])
+})

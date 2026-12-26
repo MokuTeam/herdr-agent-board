@@ -722,8 +722,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
         idle: false,
         ...(decided?.ctx ?? {}),
         // A node's `thread ask --session` comes under the named session's key (#1402): it says whose it is.
-        // A node that says nothing keeps its options as before, and is not marked.
-        own: async () => call.own !== false,
+        // Another's, or a node that says nothing, is not marked; all else goes as before.
         ...((call.own !== true || !nodeAnswers(id)) && { noServiceOk: true }),
         ...settleCtx,
         // The ask's entry id, which the node's card keeps with a plain question (#1402).
@@ -788,6 +787,8 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
     let id: string | null = null
     const ctx: Partial<ThreadCmdContext> = {
       decisions: on,
+      // The call is the session's own: the node sends only its own key.
+      own: async () => true,
       // Options make it a decision here; a plain question stays the node card's ask alone, as before.
       reserveAsk: async spec =>
         spec.options.length ? svc.reserveDecision({ key, name, spec, now: Date.now(), device: true }) : undefined,

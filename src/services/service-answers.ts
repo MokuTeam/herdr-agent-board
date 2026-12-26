@@ -481,20 +481,29 @@ async function deliver(
   for (const id of ids) sending.add(id)
   try {
     const typed = `${SERVICE_TAG} ${line}`
-    // Taken back with the grant while the send wakes the session or reads its screen: not typed.
-    const check = { asked: [...ids], allowed: () => !!serviceAnswer(ids[0] as string)?.pending }
-    const told = app.takes(session)
-      ? await app.tell(session, typed, check).catch(err => ({ ok: false as const, error: String(err) }))
-      : { ok: false as const, error: ERRORS.old_node, closed: true as const }
+    // Asked again right before typing: not once the grant it was taken under is gone.
+    const taken = serviceAnswer(ids[0] as string)?.at ?? now
+    const granted = () => (grantOf(service)?.answersSince ?? Number.POSITIVE_INFINITY) <= taken
+    const check = { asked: [...ids], allowed: () => granted() && !!serviceAnswer(ids[0] as string)?.pending }
+    // A node's line is the schedule's from the start: every try of it has one request id, so the node
+    // knows a repeat of a send whose reply was lost.
+    const told = !app.takes(session)
+      ? { ok: false as const, error: ERRORS.old_node, closed: true as const }
+      : parseNodeKey(session)
+        ? { ok: false as const, error: 'queued' }
+        : await app.tell(session, typed, check).catch(err => ({ ok: false as const, error: String(err) }))
     app.changed()
-    if (!told.ok && 'closed' in told && told.closed && check.allowed()) {
+    if (!told.ok && 'closed' in told && told.closed && granted()) {
       lostAnswer(ids, !app.takes(session))
       return { ok: false, code: 'undelivered', error: ERRORS.undelivered }
     }
     let queued: string | undefined
     if (!told.ok) {
       // The grant taken away while the send was trying: nothing waits to be typed.
-      if (!grantOf(service)) return { ok: true, told: false }
+      if (!granted()) {
+        lostAnswer(ids, true)
+        return { ok: true, told: false }
+      }
       try {
         const from = { ...DECISIONS_FROM }
         const entry = { key: session, name, text: line, at: now, next: now, from, asked: check.asked }
@@ -613,7 +622,7 @@ function voidRecords(done: ServiceAnswer, ids: readonly string[], reopen: boolea
 export function dropWaiting(service: string): void {
   // One answer's ids wait in one entry, taken at one time.
   const answers = new Map<string, DroppedAnswer[]>()
-  for (const d of dropAnswers(service)) {
+  for (const d of dropAnswers(service, sending)) {
     const key = d.queued ?? String(d.at)
     answers.set(key, [...(answers.get(key) ?? []), d])
   }

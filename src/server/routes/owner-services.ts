@@ -40,8 +40,9 @@ export function ownerServicesRoutes(
         const raw = await ctx.rawBody()
         if (!isRecord(raw)) return json(400, { ok: false, error: 'body' })
         if (raw.op === 'revoke' && typeof raw.key === 'string') {
-          if (!revokeOwnerService(raw.key)) return json(404, { ok: false, error: 'service' })
+          // While the service still has its name: what it did not deliver is noted under it.
           dropWaiting(raw.key)
+          if (!revokeOwnerService(raw.key)) return json(404, { ok: false, error: 'service' })
           changed()
           return json(200, { ok: true })
         }

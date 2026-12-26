@@ -1183,10 +1183,12 @@ export function startScheduler({
     const typed = codexTyped(text, remoteItem?.session)
     if (codex && !holdCodexDelivery(entry, now, typed)) return false
     const r = await via.send(entry.key, text, {
-      requestId: `${entry.id}-${entry.next}`,
+      // An owner service's answer (#1402) keeps one id over all its tries: a reply lost on the way, and
+      // the node answers the next one without typing it again.
+      requestId: entry.asked ? entry.id : `${entry.id}-${entry.next}`,
       idle: !!entry.idle,
       noWake: entry.noWake === true,
-      ...(entry.kind === 'telegram' && { draft: true }),
+      ...((entry.kind === 'telegram' || entry.asked) && { draft: true }),
       verifyDelivery: true,
       ...(entry.codexRun && { codexRun: entry.codexRun }),
       ...(entry.asked && { asked: entry.asked }),

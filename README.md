@@ -254,6 +254,9 @@ run `board done` with a result or closed the thread: the service is told so. The
 answers only that question and confirms nothing else. Taking the grant away or revoking the service
 takes back a line that still waits in the schedule.
 
+**Behind unsent text it waits**, as a scheduled message does. A line for a node's session always goes
+by the schedule (`told: false, queued: true`), so it arrives within a schedule tick.
+
 **Looked at again right before typing.** An answer that waits or is being typed is not typed once the
 grant is gone, and a default is not typed once a service has answered its question. A node types a
 service's answer only while its own card still shows that question: one answered in the node's
@@ -261,7 +264,8 @@ terminal, which this board had not heard of yet, gets `code: "undelivered"` (on 
 the next repeat), and the Team audit log says so. The same holds for a line taken back with the grant.
 Then the decision's record and a note in the thread say the service's answer was not delivered and is
 not in force; where the question was not closed, the thread is the owner's again. On a node's session
-a default already on its way when the service answers can still be typed. A grant taken away while a node is waking its session does not stop the line already sent to it.
+a default already on its way when the service answers can still be typed. A grant taken away while the schedule's send to a node is under way does not stop that line, and the
+records then say it was not delivered.
 
 **Only the asking session's own.** A question asked in another session's name (`--session`), here or on a
 node, is never marked.

@@ -1853,21 +1853,15 @@ export async function startServer({
         // A node's session (#781): through its node, as the scheduler's delivery goes; only with `nodes`.
         if (parseNodeKey(key)) {
           if (!nodeProxy) return { ok: false, error: t('err.gone') }
-          if (check && !check.allowed()) return { ok: false, error: t('svc.undelivered'), closed: true }
-          const r = await nodeProxy.send(key, text, {
-            requestId: randomUUID(),
-            idle: false,
-            noWake: false,
-            ...(check && { asked: check.asked }),
-          })
-          if (r.ok || r.unsent) return { ok: true }
-          return { ok: false, error: r.error, moving: r.moving === true, ...(r.closed && { closed: true }) }
+          const r = await nodeProxy.send(key, text, { requestId: randomUUID(), idle: false, noWake: false })
+          return r.ok || r.unsent ? { ok: true } : { ok: false, error: r.error, moving: r.moving === true }
         }
         const { collect } = await import('../services/board.ts')
         const { send } = await import('../services/actions.ts')
         const item = (await collect(deps)).find(i => i.key === key)
         if (!item) return { ok: false, error: t('err.gone') }
-        const r = await send(deps, item, text, check && { stillOpen: check.allowed })
+        // An answer waits behind unsent text, as a scheduled message does: Enter would send both as one.
+        const r = await send(deps, item, text, check && { draft: true, stillOpen: check.allowed })
         if (r.ok || r.unsent) return { ok: true }
         return { ok: false, error: String(r.error ?? ''), ...(r.closed && { closed: true }) }
       },
