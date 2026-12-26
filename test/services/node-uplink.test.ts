@@ -1,10 +1,12 @@
 // Both ends of the uplink (#508) in this process: the node's outbox and waits (services/node/uplink.ts)
 // and the master's runner (services/nodes/uplink.ts) against a stand-in link. The two boards
 // together are in test/server/node-uplink.test.ts.
+
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { configFile } from '../../src/adapters/config-file.ts'
 import { createOutbox } from '../../src/adapters/node-outbox.ts'
 import { createDeviceStore } from '../../src/adapters/node-store.ts'
 import { stateDir } from '../../src/adapters/paths.ts'
@@ -17,6 +19,7 @@ import type { CalCmdContext } from '../../src/entrypoints/cal-cli.ts'
 import { threadData } from '../../src/entrypoints/team-agents-cli.ts'
 import type { ThreadCmdContext } from '../../src/entrypoints/thread-cli.ts'
 import type { TimeCmdContext } from '../../src/entrypoints/time-cli.ts'
+import { heldThere, outdatedCloses } from '../../src/services/closed-veil.ts'
 import { createNodeUplink } from '../../src/services/node/uplink.ts'
 import type { Link } from '../../src/services/nodes/link.ts'
 import { createUplinkRunner } from '../../src/services/nodes/uplink.ts'
@@ -745,6 +748,51 @@ describe("the master's side", () => {
       expect(said).not.toContain('zq7mark')
       expect(said).toContain('the address still works')
     }
+  })
+
+  test('#1642 a card not here yet is guessed closed only for a node too old to say', async () => {
+    const dir = isolatedHome()
+    mkdirSync(dirname(configFile()), { recursive: true })
+    writeFileSync(configFile(), JSON.stringify({ profiles: [{ id: 'work', dir: join(dir, 'cw'), closed: true }] }))
+    const ask = async (closedRule: boolean) => {
+      const posted: UplinkResult[] = []
+      const link = standIn((path, init) => {
+        if (path === '/api/node/uplink')
+          return streamOf([{ id: 't-2', cmd: 'cal', argv: ['list'], session: 'fresh', lane: null }], init.signal)
+        posted.push(JSON.parse(String(init.body)))
+        return new Response('{}')
+      })
+      const view = () => ({ devices: [{ id: 'server-1', status: { ...(closedRule && { closedRule }) } }] })
+      const runner = createUplinkRunner({
+        links: { ...link.links, view } as never,
+        find: () => undefined,
+        items: () => [],
+        cfg: { nodes: { id: 'laptop' } } as never,
+        log: () => {},
+        store: createDeviceStore({ dir: join(dir, 'nodes') }),
+      })
+      link.changed('online')
+      await until(() => posted.length === 1, 5000)
+      await runner.close()
+      return [...(posted[0]?.out ?? []), ...(posted[0]?.err ?? [])].join()
+    }
+    expect(await ask(false)).toContain('not available to sessions of this profile')
+    expect(await ask(true)).not.toContain('not available to sessions of this profile')
+  })
+
+  test('#1642 a profile closed on the main board and open on an updated node is held here and said', () => {
+    const dir = isolatedHome()
+    mkdirSync(dirname(configFile()), { recursive: true })
+    writeFileSync(configFile(), JSON.stringify({ profiles: [{ id: 'work', dir: join(dir, 'cw'), closed: true }] }))
+    const open = { closedRule: true as const, profiles: [{ id: 'theirs' }, { id: 'default' }] }
+    const shut = { closedRule: true as const, profiles: [{ id: 'theirs', closed: true as const }] }
+    const map = { work: 'theirs' }
+    expect(heldThere(open, map, 'work')).toBe(false)
+    expect(heldThere(shut, map, 'work')).toBe(true)
+    expect(heldThere({}, map, 'work')).toBe(false)
+    expect(outdatedCloses(open, map)?.('theirs')).toBe(true)
+    expect(outdatedCloses(open, map)?.('default')).toBe(false)
+    expect(outdatedCloses(shut, map)).toBeNull()
   })
 
   test('#1126 board send --now from a node delivers urgently when possible and falls back to queue otherwise', async () => {

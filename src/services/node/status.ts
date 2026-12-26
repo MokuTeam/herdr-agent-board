@@ -169,9 +169,13 @@ export function createNodeStatus(src: StatusSources): { answer(): Promise<NodeSt
         ]).size,
         ...(src.calls && { calls: src.calls() }),
         workRootFreeMb: (src.freeMb ?? freeMbUnder)(expandHome(node.workRoot, src.home ?? homedir())),
-        profiles: src
-          .profiles()
-          .map(p => ({ id: p.id, loggedIn: loggedIn(p.dir, platform, exists), bundle: src.bundle?.(p.id) ?? null })),
+        profiles: src.profiles().map(p => ({
+          id: p.id,
+          loggedIn: loggedIn(p.dir, platform, exists),
+          bundle: src.bundle?.(p.id) ?? null,
+          // Closed in this computer's own config.json (#1642): the main board sees where its own is not.
+          ...(p.closed && { closed: true as const }),
+        })),
         agents: agentsOf(
           src.launch(),
           src.piFound ?? piOnPath,

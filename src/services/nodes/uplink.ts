@@ -125,7 +125,7 @@ export interface UplinkRunner {
 }
 
 export interface UplinkRunnerOptions {
-  links: Pick<NodeLinks, 'link' | 'onChange'>
+  links: Pick<NodeLinks, 'link' | 'onChange'> & Partial<Pick<NodeLinks, 'view'>>
   /** A node's card by its prefixed key, from the aggregate. */
   find(key: string): Item | undefined
   /** The board's cards, this computer's and the nodes', for `--to` and `--assignee`. */
@@ -554,7 +554,9 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
   function closedCaller(id: string, call: UplinkCall): { profile: string | null } | null {
     const who = sessionOf(id, call.session)
     if (!who) return null
-    const shut = call.closed || who.item?.closed || (!who.item && hasClosedProfile(readProfilesConfig()))
+    // A card not here yet is guessed closed only for a node too old to say so of its own call.
+    const says = o.links.view?.().devices.find(v => v.id === id)?.status?.closedRule
+    const shut = call.closed || who.item?.closed || (!who.item && !says && hasClosedProfile(readProfilesConfig()))
     return shut ? { profile: who.item?.profile ?? null } : null
   }
 

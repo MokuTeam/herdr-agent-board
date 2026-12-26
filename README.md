@@ -1117,8 +1117,11 @@ first: it goes there whole. `board move`, `handoff` and `switch` take `--into-cl
 - **Paired computers.** Set it on the computer whose profile it is. A closed session on a node works
   by the same rules through the main board: the threads of its lane, messages to its own profile,
   answers to an address. That needs a main board of this version; with an older one it can only
-  answer a message, and lines that name a sender are not typed into it. A node too old for the rule
-  is named in Settings as not yet holding it.
+  answer a message, and lines that name a sender are not typed into it. A node too old for the rule,
+  or whose own config.json leaves that profile open, is named in Settings as not yet holding it:
+  what the main board types into its sessions is held to the rule, the node's own `board` command
+  is not.
+- **Verified threads.** No verifier is started for a closed session's done: it waits on the owner.
 
 The board tells the caller's profile itself: from the session's card, from `CLAUDE_CONFIG_DIR`, and
 from the profile folder a parent process is registered in. Which session a closed caller is, the

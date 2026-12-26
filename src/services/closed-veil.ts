@@ -141,20 +141,34 @@ export function veiledContinuation(entry: ScheduleEntry, item: Recipient | null 
 }
 
 /**
- * A node of a version that does not know closed profiles (#1642), while this board has one: whether
- * a session of the profile it reports is to be answered as a closed one's (an unknown profile is).
- * `mapping`: this board's profile ids to the node's. Null: nothing to hold here.
+ * What of a closed profile a node does not hold itself, while this board has one: whether a session
+ * of the profile it reports is to be answered as a closed one's here. A node of a version that does
+ * not know closed profiles holds none (an unknown profile is closed too); a newer one holds those
+ * its own config.json closes. `mapping`: this board's profile ids to the node's. Null: nothing to
+ * hold here.
  */
 export function outdatedCloses(
-  status: { closedRule?: true } | null | undefined,
+  status: { closedRule?: true; profiles?: readonly { id: string; closed?: true }[] } | null | undefined,
   mapping: Readonly<Record<string, string>>,
 ): ((profile: string | null | undefined) => boolean) | null {
-  if (status?.closedRule) return null
   const raw = readProfilesConfig()
   if (!raw || !hasClosedProfile(raw)) return null
   const list = raw.profiles as { id?: string; closed?: boolean }[]
   const shut = new Set(list.filter(p => p.closed === true && p.id).map(p => mapping[p.id as string] ?? p.id))
-  return profile => !profile || shut.has(profile)
+  if (!status?.closedRule) return profile => !profile || shut.has(profile)
+  const open = new Set(status.profiles?.filter(p => !p.closed && shut.has(p.id)).map(p => p.id))
+  return open.size ? profile => !!profile && open.has(profile) : null
+}
+
+/** Whether a node holds this board's closed profile `id` itself: its board knows the rule and closes it too. */
+export function heldThere(
+  status: { closedRule?: true; profiles?: readonly { id: string; closed?: true }[] } | null | undefined,
+  mapping: Readonly<Record<string, string>>,
+  id: string,
+): boolean {
+  if (!status?.closedRule) return false
+  const theirs = status.profiles?.find(p => p.id === (mapping[id] ?? id))
+  return !theirs || theirs.closed === true
 }
 
 /** What a closed session reads of threads. */

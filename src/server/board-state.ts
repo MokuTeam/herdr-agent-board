@@ -1,5 +1,6 @@
 // The board as the web page sees it: the latest items, whether they are fresh, and the payload
 // GET /api/board answers with and the event stream pushes.
+
 import { existsSync, statSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { localAgyLimits } from '../adapters/agy-limits.ts'
@@ -83,6 +84,7 @@ import type { BoardObservation } from '../core/workdesk-topology.ts'
 import { threadTurn, threadTurnsEnabled } from '../entrypoints/thread-turn-hook.ts'
 import { type CollectOptions, collect } from '../services/board.ts'
 import type { BrowserViewService } from '../services/browser-view.ts'
+import { heldThere } from '../services/closed-veil.ts'
 import type { Deps } from '../services/deps.ts'
 import { canAgyFork, canCodexFork, canFork } from '../services/launch/fork.ts'
 import type { Launches } from '../services/launch/launches.ts'
@@ -582,13 +584,20 @@ export function createBoardState({
     // none), as before profiles.
     const profiles = boardProfiles(deps, items)
     if (profiles.some(p => p.closed)) {
-      // Computers that do not say they hold a closed profile's sessions to their own (#1642).
+      // Computers that do not hold the closed profile themselves (#1642): an older board, or one whose
+      // own config.json leaves it open.
       const master = masterFlags?.() ?? null
-      const notYet = [
-        ...(others?.devices ?? []).filter(d => d.id !== LOCAL && !d.revoked && !d.status?.closedRule).map(d => d.id),
-        ...(master && !master.closedRule ? [master.master] : []),
-      ]
-      if (notYet.length) for (const p of profiles) if (p.closed) p.notYet = notYet
+      const known = nodesConfig(cfg.nodes, hostname())?.devices
+      for (const p of profiles) {
+        if (!p.closed) continue
+        const notYet = [
+          ...(others?.devices ?? [])
+            .filter(d => d.id !== LOCAL && !d.revoked && !heldThere(d.status, known?.[d.id]?.profiles ?? {}, p.id))
+            .map(d => d.id),
+          ...(master && !master.closedRule ? [master.master] : []),
+        ]
+        if (notYet.length) p.notYet = notYet
+      }
     }
     const own = profiles.find(p => p.inherited) ?? profiles.find(p => p.id === DEFAULT_PROFILE)
     // Antigravity (Gemini) usage (#647): omitted when agy is not installed locally or on any active remote node.
