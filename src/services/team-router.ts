@@ -61,7 +61,15 @@ import {
   threadRef,
   unreachableText,
 } from '../core/team-agents.ts'
-import { assignHandles, directoryFor, type ReachWorld, reach, sharesHandleLane } from '../core/team-directory.ts'
+import {
+  assignHandles,
+  directoryFor,
+  mentionWord,
+  type ReachWorld,
+  reach,
+  sharesHandleLane,
+  withoutAddress,
+} from '../core/team-directory.ts'
 import { validEmoji } from '../core/team-reactions.ts'
 import type { Reads } from '../core/team-unread.ts'
 import type { DirectoryEntry } from '../core/team-wire.ts'
@@ -392,6 +400,23 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
       .every(p => !!s.peers[p.peer]?.on && fits(s.peers[p.peer]))
   }
 
+  /**
+   * `text` as the lane-name check reads it (#1653): without the session's own address when the last
+   * directory that went to each recipient of the message lists it, so they all have it already. A
+   * pair's message has one recipient, a team thread's every member (a channel's: its members).
+   */
+  function withoutOwnAddress(text: string, session: string, to: string, members: readonly string[] | undefined) {
+    const { handles, sent } = readDirectoryState()
+    const code = handles[session]
+    const view = team.view()
+    const name = mentionWord(view?.me.name ?? '')
+    if (!code || !name) return text
+    const peers =
+      to === TEAM ? (view?.roster ?? []).map(p => p.peer).filter(p => !members || members.includes(p)) : [to]
+    const published = peers.every(p => sent[p]?.state !== 'expired' && sent[p]?.list.some(e => e.code === code))
+    return peers.length && published ? withoutAddress(text, name, code) : text
+  }
+
   function nameOf(key: string): string | null {
     const k = resolveKey(key)
     const item = items().find(i => i.key === k)
@@ -496,7 +521,8 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
             work.body.head.summary,
           ]
         : []
-      const words = [text, thread?.title, thread?.link, name, ...fields].filter(w => typeof w === 'string').join('\n')
+      const rest = [thread?.title, thread?.link, name, ...fields].filter(w => typeof w === 'string')
+      const words = [text, ...rest].join('\n')
       let bytes: Uint8Array | undefined
       if (globalOff(s.off) || !peer?.on) reason = 'off'
       else if ((!listener || isOwnerServiceKey(session.key)) && !shares(peer, session.key)) reason = 'lane'
@@ -532,7 +558,9 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
               (!!asker && !!key && !everyoneShares(key, asker, sw => sharesLane(sw, c.id), s)),
           )
           .map(c => ({ id: c.id, title: categoryInfo(cfg, c.id).title }))
-        const lane = secret ? null : laneHit(words, others)
+        const members = thread?.members ?? (key ? readThreads()[key]?.members : undefined)
+        const own = withoutOwnAddress(text, session.key, to, members)
+        const lane = secret ? null : laneHit([own, ...rest].join('\n'), others)
         if (secret) [reason, detail] = ['secret', secret]
         else if (lane) [reason, detail] = ['lane_name', lane]
         else if (key) {

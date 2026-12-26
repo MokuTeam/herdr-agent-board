@@ -250,6 +250,17 @@ export function leadingMention(text: string): { who: string; code: string; rest:
   return { who: m[1] as string, code: m[2] as string, rest: text.slice(m[0].length).replace(/^[\s,:;]+/, '') }
 }
 
+const ADDRESS = new RegExp(`(?<=^|\\s)@([^\\s.@]{1,43})\\.([a-z0-9][a-z0-9-]{0,${MAX_CODE - 1}})(?=$|[\\s,:;!?])`, 'gu')
+
+/**
+ * `text` with one address, `@Name.code` as written in full, replaced by a space, wherever it stands
+ * as a word of its own: read as leadingMention reads one (the name in any case, the code as is).
+ */
+export const withoutAddress = (text: string, name: string, code: string): string =>
+  text.replace(ADDRESS, (all, who: string, c: string) =>
+    c === code && who.toLowerCase() === name.toLowerCase() ? ' ' : all,
+  )
+
 /** The peer a mention's name stands for: by its name without spaces (any case), or its id; null when none or several. */
 export function peerOfWord<T extends { peer: string; name: string }>(word: string, roster: readonly T[]): T | null {
   const byId = roster.filter(p => p.peer === word)
