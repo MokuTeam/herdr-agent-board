@@ -92,7 +92,14 @@ test('limits: whole numbers of 1 or more from config.json, the defaults for anyt
   })
   for (const bad of [0, -5, 2.5, '10', null, Number.NaN])
     expect(agentLimits({ loopWindowMin: bad }).loopWindowMin).toBe(10)
-  expect(DEFAULT_LIMITS).toMatchObject({ sessionHour: 20, peerHour: 60, peerDay: 300, loopRun: 20, loopWindowMin: 10 })
+  expect(DEFAULT_LIMITS).toMatchObject({
+    sessionHour: 2000,
+    peerHour: 2000,
+    peerDay: 20_000,
+    inboundHour: 2000,
+    loopRun: 20,
+    loopWindowMin: 10,
+  })
 })
 
 test("#360: a peer's own loop pause is a whole number from 1 to 100; anything else is the board's default", () => {

@@ -46,13 +46,13 @@ export interface AgentLimits {
 }
 
 export const DEFAULT_LIMITS: AgentLimits = {
-  sessionHour: 20,
-  peerHour: 60,
-  peerDay: 300,
+  sessionHour: 2000,
+  peerHour: 2000,
+  peerDay: 20_000,
   echoMin: 10,
   loopRun: 20,
   loopWindowMin: 10,
-  inboundHour: 60,
+  inboundHour: 2000,
   noticeGapMin: 2,
 }
 
