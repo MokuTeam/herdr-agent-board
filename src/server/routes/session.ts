@@ -308,6 +308,7 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
     ...(continued ? [budget ?? legacyDeadline] : []),
     ...(agy ? [AGY_AGENT] : []),
     ...(claude ? [CLAUDE_AGENT] : []),
+    ...(body.asked !== undefined ? [body.asked] : []),
   ]
   return app.gate(item.key, body.requestId ?? randomUUID(), payload, async () => {
     // Always collect a new snapshot before accepting a message, even if SSE is connected: a
@@ -323,6 +324,14 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
     ) {
       deps.log(`message ${item.name}: not typed, the session is not in that pane any more`)
       return changed(item)
+    }
+    // An answer from the question's block (#1633) is for that question only.
+    if (body.asked !== undefined) {
+      const asked = body.asked as { question?: unknown; last?: unknown } | null
+      if (asked?.question !== (fresh.question ?? '') || asked?.last !== (fresh.lastText ?? '')) {
+        deps.log(`message ${item.name}: not typed, the question it answers is not up any more`)
+        return { ok: false, code: 'asked', error: t('asked.changed') }
+      }
     }
     // As the scheduler holds a session of its own (#1397): the master asks again, and by `held` ends it as its own.
     const held = continued ? continuationHeld(deps, fresh) : null

@@ -2633,7 +2633,11 @@ that pane a supervisor (`src/entrypoints/wake-run.ts`) runs the wake process
 (`src/entrypoints/wake.ts`), which listens on `127.0.0.1:12421` only: the API the board, the hooks
 and herdr's actions use, and what keeps it to one per computer. The supervisor starts it again after
 a crash (after 2, 10, then 30 seconds), ends it when its API stops answering, and stops after 5
-crashes in 10 minutes, the last error on screen, in Settings and in `board doctor`. After a restart
+crashes in 10 minutes, the last error on screen, in Settings and in `board doctor`. When all five
+were the API not answering or the process killed from outside with no error (an overloaded
+computer), it also tries one start every 10 minutes, and
+Settings and the Status popover say when the next one is; a try that ends with an error stops the
+tries. A code change and "Start again" start it at once. After a restart
 of herdr, a wake pane brought back as a bare shell is closed and a new one opened. When wake is on
 and does not answer, the board starts it once more itself; "Start" in Settings does too. Wake
 reads the sessions of every Claude profile, every 15 seconds; its files are in the board's state

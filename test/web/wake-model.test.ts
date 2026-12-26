@@ -13,6 +13,7 @@ import {
   isWakeView,
   minutesEdited,
   noteShown,
+  noteText,
   settledPending,
   stateLine,
   telegramLine,
@@ -210,4 +211,27 @@ test('the guards: the payload’s state line and GET /api/wake’s answer', () =
   expect(isWakeReply({ view: view(), settings: SETTINGS })).toBe(true)
   expect(isWakeReply({ view: view(), settings: { ...SETTINGS, hooks: 'none' } })).toBe(false)
   expect(isWakeReply({ view: view() })).toBe(false)
+})
+
+test('a crashed wake with a next try says when, in the state line and the note (#1632)', () => {
+  const view = (more: Partial<WakeView>): WakeView => ({
+    on: true,
+    state: 'crashed',
+    since: null,
+    asleep: 0,
+    port: 12421,
+    crashes: 5,
+    error: 'no answer to 3 health checks in a row',
+    ...more,
+  })
+  const t = translator('en')
+  const now = Date.UTC(2026, 11, 26, 12, 0)
+  const retryAt = now + 600_000
+  const time = shortWhen(retryAt, t, now)
+  expect(isWakeView(view({ retryAt }))).toBe(true)
+  expect(stateLine(view({ retryAt }), t, now)).toBe(
+    `Crashed: stopped after 5 crashes in 10 minutes. no answer to 3 health checks in a row. Next try at ${time}`,
+  )
+  expect(noteText(view({ retryAt }), t, now)).toBe(`Wake stopped, next try at ${time}`)
+  expect(noteText(view({}), t, now)).toBe('Wake stopped')
 })
