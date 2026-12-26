@@ -30,6 +30,7 @@ const DOM_GLOBALS = [
   'MutationObserver',
   'getComputedStyle',
   'localStorage',
+  'location',
 ]
 const saved = new Map<string, PropertyDescriptor | undefined>()
 const realFetch = globalThis.fetch
