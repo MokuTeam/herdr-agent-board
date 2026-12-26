@@ -1225,7 +1225,8 @@ export function startScheduler({
       requestId: entry.asked ? entry.id : `${entry.id}-${entry.next}`,
       idle: !!entry.idle,
       noWake: entry.noWake === true,
-      ...((entry.kind === 'telegram' || entry.asked) && { draft: true }),
+      // A message from another session goes in while this one works (#1677): not together with the user's unsent text.
+      ...((entry.kind === 'telegram' || entry.asked || (entry.replyBy === 'board' && !entry.idle)) && { draft: true }),
       holdAtLimit: true,
       verifyDelivery: true,
       ...(entry.codexRun && { codexRun: entry.codexRun }),

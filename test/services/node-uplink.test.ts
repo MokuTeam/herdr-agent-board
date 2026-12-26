@@ -871,7 +871,7 @@ describe("the master's side", () => {
     expect(answer('u-2')).toEqual({
       code: 0,
       out: [
-        'ok · queued for Monitor [3e4f5a6b] on laptop (queued: dialog open): the board types it in once it is free, waking it first if it sleeps; the answer comes back as a board reminder',
+        'ok · queued for Monitor [3e4f5a6b] on laptop (queued: dialog open): the board types it in as soon as it can, waking it first if it sleeps; the answer comes back as a board reminder',
       ],
       err: [],
     })

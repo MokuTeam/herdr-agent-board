@@ -1304,7 +1304,7 @@ test('#1192 --notify delivers a plain note immediately with waking, records on e
   const shownJson = await json(master, ['show', 'atlas-1'])
   expect(shownJson.entries[1]?.notified).toEqual([anna])
 
-  // Non-Claude targets (agy, pi, codex, or unknown agent) get idle: true and still noWake: undefined.
+  // Targets that take no message in their turn (agy, pi, or unknown agent) get idle: true, Codex does not; all noWake: undefined.
   for (const agent of ['agy', 'pi', 'codex', null] as const) {
     const res = await run(mapper, ['post', 'atlas-1', '--notify', 'gemini', `ping ${agent ?? 'unknown'}`], {
       findSession: find,
@@ -1316,7 +1316,7 @@ test('#1192 --notify delivers a plain note immediately with waking, records on e
   const gemDirect = listEntries().filter(e => e.key === gemini.key && e.by === NOTIFY_BY)
   assert.equal(gemDirect.length, 4)
   assert.equal(
-    gemDirect.every(e => e.idle === true && e.noWake === undefined),
+    gemDirect.every(e => e.idle === (e.text.includes('ping codex') ? undefined : true) && e.noWake === undefined),
     true,
   )
 
