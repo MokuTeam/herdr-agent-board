@@ -715,6 +715,20 @@ async function closedCommand(view: ClosedView): Promise<boolean> {
   // The relay speaks to the server as whoever its env or flag names; a closed session has no use for it.
   if (cmd === 'mcp' && (flagWords.includes('--http') || target !== undefined)) throw refused()
   if (cmd === 'sleep' && (!self || words.length > 0 || target !== undefined)) throw refused()
+  // Another session of its own profile is shown as the list has it: a lane not its own is left out.
+  if (cmd === 'show' && target !== undefined) {
+    const item = await closedFind(view, target)
+    if (!item) throw new Error(`no session "${target}" on the board`)
+    if (item.key !== view.self) {
+      const lines = formatListLines([item], ownLanes(cfg, view.lane), {
+        soonest: new Map(),
+        now: Date.now(),
+        includeNote: true,
+      })
+      for (const l of lines) console.log(l)
+      return true
+    }
+  }
   if (cmd === 'presence' && words.length > 0) throw refused()
   // A watch's command is the board's to run, outside this session's permissions: not for it.
   if (cmd === 'wait' && flagWords.includes('--probe')) throw refused()

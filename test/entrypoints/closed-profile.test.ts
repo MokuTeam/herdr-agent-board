@@ -423,3 +423,44 @@ test('#1642 a closed session sets no watch: the board would run its command outs
   const r = await run(box, 'cli.ts', ['wait', 'CI', '--probe', 'true'], env)
   expect(r.text).toContain('not available')
 })
+
+test('#1642 a config.json that stops reading keeps a closed profile closed until it reads again', async () => {
+  const { box, work } = await world(true)
+  const env = { CLAUDE_CONFIG_DIR: work, CLAUDE_CODE_SESSION_ID: ME }
+  expect((await run(box, 'cli.ts', ['list'], env)).code).toBe(0)
+  const config = join(box.env.APPDATA as string, 'herdr/plugins/config/agent-board/config.json')
+  const good = readFileSync(config, 'utf8')
+  writeFileSync(config, `${good.slice(0, -1)},}`)
+  const broken = await run(box, 'cli.ts', ['list'], env)
+  expect(broken.code, broken.text).toBe(1)
+  expect(broken.text).not.toContain(MARK)
+  writeFileSync(config, good)
+  expect((await run(box, 'cli.ts', ['list'], env)).code).toBe(0)
+})
+
+test('#1642 show of another session of its profile leaves out a lane not its own', async () => {
+  const { box, work } = await world(true)
+  const env = { CLAUDE_CONFIG_DIR: work, CLAUDE_CODE_SESSION_ID: ME }
+  const r = await run(box, 'cli.ts', ['show', '--session', MATE], env)
+  expect(r.code, r.text).toBe(0)
+  expect(r.text).toContain('Mate')
+  expect(r.text).not.toContain(MARK)
+})
+
+test('#1642 start marks nobody took are removed when the board starts', async () => {
+  const { box } = await world(true)
+  const script = `const { mintStart } = await import('${root}/src/services/closed-profile.ts')
+    const { removeLeftoverMessages } = await import('${root}/src/services/launch/launcher.ts')
+    const { launchDir } = await import('${root}/src/adapters/paths.ts')
+    mintStart(); removeLeftoverMessages()
+    console.log((await import('node:fs')).readdirSync(launchDir()).length)`
+  const proc = Bun.spawn([process.execPath, '-e', script], { env: box.env, stdout: 'pipe' })
+  expect((await new Response(proc.stdout).text()).trim()).toBe('0')
+})
+
+test('#1642 the home of a Linux user is read from the passwd file', async () => {
+  const { passwdHome } = await import('../../src/services/held-folders.ts')
+  const text = '# comment\nroot:x:0:0:root:/root:/bin/sh\nann:x:1001:1001::/srv/ann:/bin/bash\n'
+  expect(passwdHome(text, 1001)).toBe('/srv/ann')
+  expect(passwdHome(text, 7)).toBe('')
+})

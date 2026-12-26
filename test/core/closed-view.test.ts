@@ -55,3 +55,10 @@ test('#1642 a closed session sees itself and its profile, with no other lane nam
   // With its profile not known it sees only itself.
   expect(visibleItems({ self: 'me', profile: null, lane: null }, items).map(i => i.key)).toEqual(['me'])
 })
+
+test('#1642 a renamed folder on the card gives way to the open profile the parent is registered in', () => {
+  const card = { profileDir: '/h/.claude-renamed' }
+  expect(caller({ env: claude, card, ancestorDirs: ['/h/.claude'] })).toBe(false)
+  expect(caller({ env: claude, card })).toEqual({ profile: null })
+  expect(caller({ env: claude, card, ancestorDirs: ['/h/.claude-work'] })).toEqual({ profile: 'work' })
+})
