@@ -1040,13 +1040,21 @@ and the sessions of its own profile (the brief, ListAgents, `board cats`, `list`
   Their titles, summaries and entries stay as their authors wrote them.
 - **Notices** the board composes about others are replaced by one line without names.
 
-Every other command is refused for it, `spawn-agent` included. Turn it on in Settings, Profiles;
-with it on, each card's tooltip and the page's search know the code a closed session is told.
+- **A master of its own.** It makes and changes the threads of its own lane (`new`, `set`,
+  `watch`), hands them to sessions of its profile, starts executors with `spawn-agent` (its own
+  profile and lane, on this computer; they are closed from their first turn) and puts its profile's
+  sessions to sleep.
 
-- **Paired computers.** Set it on the computer whose profile it is. A closed session on a node gets
-  nothing from the main board: it has no threads or lists from there, and can only answer a message.
-  A main board of this version signs what it sends such a session with a code; from an older one,
-  lines that name a sender are not typed into it.
+Every other command is refused for it, and so are another profile, lane or computer. Turn it on in
+Settings, Profiles; with it on, each card's tooltip and the page's search know the code a closed
+session is told. Moving a conversation into a closed profile (move, fork, handoff, switch) asks
+first: it goes there whole.
+
+- **Paired computers.** Set it on the computer whose profile it is. A closed session on a node works
+  by the same rules through the main board: the threads of its lane, messages to its own profile,
+  answers to an address. That needs a main board of this version; with an older one it can only
+  answer a message, and lines that name a sender are not typed into it. A node too old for the rule
+  is named in Settings as not yet holding it.
 
 The board tells the caller's profile itself: from the session's card, from `CLAUDE_CONFIG_DIR`, and
 from the profile folder a parent process is registered in (not on Windows). With a closed profile
