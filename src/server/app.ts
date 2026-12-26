@@ -379,6 +379,7 @@ import { linksRoutes } from './routes/links.ts'
 import { dictationCommand, dictationLoopback, localDictation } from './routes/local-dictation.ts'
 import { type FindCaller, mcpRoutes, readCaller } from './routes/mcp.ts'
 import { mokupilotRoutes } from './routes/mokupilot.ts'
+import { liveRoute } from './routes/mokupilot-live.ts'
 import { moveRoute } from './routes/move.ts'
 import { masterRelayRoute, nodeCallRoutes, nodeDoorRoutes } from './routes/node.ts'
 import { createNodeProxy, type NodeProxy } from './routes/node-proxy.ts'
@@ -2317,6 +2318,7 @@ export async function startServer({
   // Read only this Mac's raw config. Settings and node/relay configuration never receive the command.
   const dictation = dictationCommand(readConfigFile()?.localDictation)
   const streamCommand = dictationCommand(readConfigFile()?.localDictationStream)
+  const live = liveRoute(port)
   const dictationRoutes = [localDictation(dictation, port, streamCommand)]
   const dictationPage =
     (dictation || streamCommand) &&
@@ -2349,6 +2351,7 @@ export async function startServer({
       ) {
         return json(503, { error: 'handover-frozen', message: 'master handover in progress; writes are frozen' })
       }
+      if (path === live.path) return await dispatch([live], req, url, path, guards, () => peerOf(srv, req))
       if (path === DICTATION_PATH)
         return await dispatch(dictationRoutes, req, url, path, guards, () => peerOf(srv, req))
       if (
