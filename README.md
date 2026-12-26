@@ -1112,14 +1112,16 @@ from the profile folder a parent process is registered in. Which session a close
 parents say alone (that registry): a session id or `HERDR_PANE_ID` in the env counts only where it
 agrees, and a caller the parents do not name is refused (on Windows that was not checked). With a
 closed profile present, a Claude session whose profile it cannot tell counts as closed. Codex, agy
-and pi are unaffected.
+and pi are unaffected. While config.json does not parse, the sessions of the profiles it closed
+last are refused until it reads again.
 
 A closed session cannot move the board's folders: with a closed profile in the usual place
 (`~/.config`, `~/.local/state` of the home the system has for you), its `APPDATA`,
 `LOCALAPPDATA`, `HERDR_BOARD_CARDS_DIR` and `HOME` are not read (not on Windows).
 
 It filters what the board hands out, and no more. It holds an agent's ordinary work, any `board`
-command, and a borrowed id, flag or variable. A session with a shell that means to can still read the
+command, and a borrowed id, flag or variable, except on Windows: there a moved folder is not
+checked at all, and telling the caller by its parents was not tried. A session with a shell that means to can still read the
 board's config and state folders and other profiles' transcripts on disk, change config.json, call the
 board's loopback port by hand (the board cannot tell who calls), ask `herdr` itself (`herdr pane
 list` and `pane read` show every session and its screen), or run a command cut off from its parents.

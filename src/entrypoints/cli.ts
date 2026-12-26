@@ -184,14 +184,14 @@ import {
 } from '../adapters/call-receipts.ts'
 import { allCards, changeTodos, readCard, writeCard } from '../adapters/cards.ts'
 import { createClaudeHome, transcriptCwd } from '../adapters/claude-home.ts'
-import { claimReply, peekReply, releaseReply, spendReply } from '../adapters/closed-store.ts'
+import { claimReply, isReply, peekReply, releaseReply, spendReply } from '../adapters/closed-store.ts'
 import { codexStartArgs } from '../adapters/codex-flags.ts'
 import { codexHomeOf } from '../adapters/codex-home.ts'
 import {
   configFile,
   editCategories,
   loadConfig,
-  readConfigFile,
+  readProfilesConfig,
   setRemoteOn,
   setRemoteOwnerAdmin,
   setTunnelOn,
@@ -719,6 +719,20 @@ async function closedCommand(view: ClosedView): Promise<boolean> {
   // The relay speaks to the server as whoever its env or flag names; a closed session has no use for it.
   if (cmd === 'mcp' && (flagWords.includes('--http') || target !== undefined)) throw refused()
   if (cmd === 'sleep' && (!self || words.length > 0 || target !== undefined)) throw refused()
+  // Another session of its own profile is shown as the list has it: a lane not its own is left out.
+  if (cmd === 'show' && target !== undefined) {
+    const item = await closedFind(view, target)
+    if (!item) throw new Error(`no session "${target}" on the board`)
+    if (item.key !== view.self) {
+      const lines = formatListLines([item], ownLanes(cfg, view.lane), {
+        soonest: new Map(),
+        now: Date.now(),
+        includeNote: true,
+      })
+      for (const l of lines) console.log(l)
+      return true
+    }
+  }
   if (cmd === 'presence' && words.length > 0) throw refused()
   // A watch's command is the board's to run, outside this session's permissions: not for it.
   if (cmd === 'wait' && flagWords.includes('--probe')) throw refused()
@@ -1069,8 +1083,9 @@ async function boardProfiles(): Promise<ProfileSet> {
  */
 async function runSend(...args: Parameters<typeof sendOnce>): ReturnType<typeof sendOnce> {
   const word = args[0].trim()
-  const answering = closed && peekReply(word, closed.self) !== null
-  if (!answering) return sendOnce(...args)
+  // Looked up by the session the address was given to: a closed one by who it is, never by --session.
+  const self = !isReply(word) ? null : closed ? closed.self : (await resolveSession()).key
+  if (self === null || peekReply(word, self) === null) return sendOnce(...args)
   // One send at a time goes by an address.
   if (!claimReply(word))
     return { code: 1, out: [], err: ['board send: not sent: this address is being answered already'] }
@@ -1083,6 +1098,8 @@ async function runSend(...args: Parameters<typeof sendOnce>): ReturnType<typeof 
     return r
   }
   releaseReply(word)
+  // A session that is not closed may read who it is.
+  if (!closed) return r
   // What the board says of itself names nobody; anything else may, and is not repeated.
   const own = r.err.filter(l => l.startsWith('the board '))
   const err = 'board send: not sent: check the text and the files; the address still works'
@@ -1109,6 +1126,9 @@ async function sendOnce(
   let answers: string | null = null
   if (closed) {
     if (node) return { code: 1, out: [], err: ['board send: not available to sessions of this profile'] }
+    answers = peekReply(to.trim(), closed.self)
+  } else if (!node && isReply(to.trim())) {
+    // A session whose profile the board could not tell got an address too (closedRecipient): it works.
     answers = peekReply(to.trim(), s.key)
   }
   if (node) {
@@ -1177,7 +1197,7 @@ async function sendOnce(
   if (closed) {
     const seen = new Set((await closedItems(closed)).map(i => i.key))
     targets = targets.filter(t => (answers ? t.key === answers : seen.has(t.key)))
-  }
+  } else if (answers) targets = targets.filter(t => t.key === answers)
   const now = Date.now()
   const make = (msg: string) => A.planSend({ targets, to: answers ?? to, message: msg, from, own, now })
   let plan = make(message)
@@ -1247,7 +1267,7 @@ const toItem = (body: Record<string, unknown>, key: string): Item | undefined =>
  * as written, so it is the sender's to keep other names out of it.
  */
 function closedWarning(plan: { target: { key: string }; entry: { from?: unknown } }, from: string): string {
-  if (!hasClosedProfile(readConfigFile())) return ''
+  if (!hasClosedProfile(readProfilesConfig())) return ''
   const list = deps.profiles().list
   const profileOf = (key: string) => {
     const card = readCard(key)
@@ -1348,7 +1368,7 @@ async function runAgents({
     const views = A.agentViewsOf(targets, { selfKey, offline }).map(v => (shut.has(v.key) ? { ...v, closed: true } : v))
     return { code: 0, out: [JSON.stringify(views)], err }
   }
-  const shut = hasClosedProfile(readConfigFile()) ? closedKeys(items) : undefined
+  const shut = hasClosedProfile(readProfilesConfig()) ? closedKeys(items) : undefined
   const lines = A.formatAgentLines(targets, {
     selfKey,
     offline,
@@ -2094,7 +2114,7 @@ async function main(): Promise<void> {
         )
       if (e)
         return console.log(
-          `ok · removed ${e.id} (${e.cron ? `every "${e.cron}"` : stamp(e.next)}${e.name ? `, ${e.name}` : ''}${held ? ', parked in the archive' : ''}): ${clip(e.text)}`,
+          `ok · removed ${e.id} (${e.cron ? `every "${e.cron}"` : stamp(e.next)}${e.name ? `, ${e.name}` : ''}${held ? ', parked in the archive' : ''}): ${clip(closed ? veiledEntry(e, { key: closed.self, ...(closed.profile && { profile: closed.profile }) }).text : e.text)}`,
         )
     }
     if (at && at.device !== selfId) {

@@ -1,6 +1,9 @@
 import { expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { type CallerFacts, closedCaller, hasClosedProfile, visibleItems } from '../../src/core/closed-view.ts'
 import type { Item } from '../../src/core/types.ts'
+import { LINE_KINDS } from '../../src/services/closed-veil.ts'
 
 const profiles = [
   { id: 'default', title: 'Default', dir: '/h/.claude', color: 'indigo', hidden: false },
@@ -54,4 +57,24 @@ test('#1642 a closed session sees itself and its profile, with no other lane nam
   ])
   // With its profile not known it sees only itself.
   expect(visibleItems({ self: 'me', profile: null, lane: null }, items).map(i => i.key)).toEqual(['me'])
+})
+
+test('#1642 a renamed folder on the card gives way to the open profile the parent is registered in', () => {
+  const card = { profileDir: '/h/.claude-renamed' }
+  expect(caller({ env: claude, card, ancestorDirs: ['/h/.claude'] })).toBe(false)
+  expect(caller({ env: claude, card })).toEqual({ profile: null })
+  expect(caller({ env: claude, card, ancestorDirs: ['/h/.claude-work'] })).toEqual({ profile: 'work' })
+})
+
+test('#1642 every kind of line the board schedules says what a closed session gets of it', async () => {
+  const root = join(import.meta.dir, '../..')
+  // `by` in these files that is no line's kind: who did an edit, a sleep, a page's action.
+  const notLines = new Set(['cli', 'default', 'import', 'owner'])
+  const found = new Set<string>()
+  for (const path of new Bun.Glob('src/**/*.ts').scanSync(root)) {
+    const text = readFileSync(join(root, path), 'utf8')
+    if (!/\b(addEntry|holdEntry|schedule\.add)\b/.test(text) && !/_BY = '/.test(text)) continue
+    for (const m of text.matchAll(/(?:\bby: |_BY = )'([a-z-]+)'/g)) found.add(m[1] as string)
+  }
+  expect([...found].filter(by => !(by in LINE_KINDS) && !notLines.has(by)).sort()).toEqual([])
 })
