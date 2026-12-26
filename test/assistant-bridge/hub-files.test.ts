@@ -37,7 +37,7 @@ import { fileContext, openFile, sealFile, sha256 } from '../../src/core/team-fil
 import { type Client, fakeClock, type Harness, keys, msgOf, question, startHarness } from '../hub/harness.ts'
 import { FakeModule, INBOX_ID, TRAVEL_ID, until } from './harness.ts'
 
-const CAPS = ['threads', 'channels', 'replies', 'files']
+const CAPS = ['threads', 'channels', 'replies', 'reactions', 'files']
 const TOPIC = 'aaaaaaaa-1111-4111-8111-111111111111'
 const MB = 1024 * 1024
 

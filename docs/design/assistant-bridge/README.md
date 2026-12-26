@@ -396,13 +396,17 @@ an alias of a host topic goes to that topic alone, and `general` stays where it 
 board's CLI names them: the first 8 characters of a topic's id, `team` for the team chat's general,
 or `general:<peer name>` for a pair's general.
 
-- From any host topic, the host assistant may bind any thread it can see to any location.
+- From any host topic, the host assistant may bind any thread it can see to any location. It sees no
+  thread whose peer is not allowed (now, or not yet): the title is that peer's text.
+- A location is the inbox, a topic NanoClaw lists, or a published `group:` place as it stands in the
+  config. A name that is none of these is refused: a row sent to it would be lost, not shown.
 - From a group, the group assistant may only hand a thread of its own back to `host:inbox`.
 - The new location gets one `trigger: 0` row: "hub thread 1a2b3c4d 'Hotel options' with anna is
   now here; read it with hub_inbox thread=1a2b3c4d". With `now: true` the row wakes it.
 - Binding `general:anna` to a topic is allowed and moves everything anna's board sends outside
   topics. The assistant usually leaves general in the inbox.
 - `hub_bind {thread, to: "inbox"}` unbinds.
+- A message of the thread that still waits out `wake.gapSec` goes to the new location too.
 - A binding is never removed by a peer. The bridge sends no notice to the peer about a move; the
   peer sees only who answers (the `agent` alias).
 
@@ -458,6 +462,11 @@ and the title in brackets (4.4) stays as the way to use one.
 - The list goes out when it differs from the one that peer last took (the store keeps a mark of it),
   so a restart or a reconnect sends nothing. No cap says whether a peer reads directories: one that
   never acks is offered it again after a day, then ever more rarely, up to a week.
+- It goes only to a peer whose board says `reactions` in the roster, as between boards (#840): an older
+  one would drop it unread.
+- A published topic NanoClaw does not list (nobody wrote in it yet) stays in the list. What comes for
+  it goes to the inbox until a later hello lists it; the bridge's log names it. Before the first hello
+  after a start nothing is known, so such a message waits in the store.
 - The lists peers send are board-to-board frames: the bridge acks them and shows them to nobody.
 
 ### 4.6 Writing from a topic or a group
@@ -468,7 +477,9 @@ and the title in brackets (4.4) stays as the way to use one.
   caller is the host assistant).
 - Without `thread`, in a location that has bound threads: a reply in the one that brought the
   newest message here, as a mail client answers the message open on screen. With several open,
-  the result line says which thread it went to.
+  the result line says which thread it went to. Only what this location itself was handed or has read
+  counts, not what came along with a moved thread; and when the thread of the newest message has moved
+  away, the reply is refused and names it, so it never goes to someone else.
 - With `to` (a peer's name or `team`) and `title`: a new topic, bound to the calling location from
   the start. Without `title`, the pair's general.
 - The result is one line: `ok · sent to anna in thread 1a2b3c4d`, `not sent: <why>`.

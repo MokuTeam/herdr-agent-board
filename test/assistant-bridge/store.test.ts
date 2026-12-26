@@ -120,4 +120,40 @@ describe('moving a thread (phase 2, #387)', () => {
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  test('a store made before a message kept where it was handed over: what is there counts as handed there', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bridge-store-'))
+    const path = join(dir, 'bridge.db')
+    try {
+      const before = openStore(path)
+      before.addThread(thread)
+      before.addMessage(message('m1', { state: 'delivered' }))
+      before.addMessage(message('m2', { state: 'held', at: AT + 1 }))
+      before.addJob({
+        id: 'j1',
+        kind: 'deliver',
+        location: 'host:inbox',
+        trigger: 1,
+        text: 'x',
+        due: AT,
+        createdAt: AT,
+      })
+      before.close()
+      const raw = new Database(path)
+      raw.exec('DROP TABLE arrivals')
+      raw.exec('ALTER TABLE jobs DROP COLUMN message')
+      raw.close()
+      // Twice: the second opening finds the new schema and adds nothing.
+      openStore(path).close()
+      const store = openStore(path)
+      expect(store.newestIn('host:inbox')?.id).toBe('m1')
+      expect(store.openJobs().map(j => [j.id, j.message])).toEqual([['j1', null]])
+      store.bind('peer/t1', 'host:travel')
+      expect(store.newestIn('host:travel')).toBeNull()
+      expect(store.openJobs().map(j => j.location)).toEqual(['host:inbox'])
+      store.close()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })

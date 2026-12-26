@@ -125,6 +125,8 @@ export interface Job {
   confirmedAt: number | null
   /** The files `text` names by their path. */
   files?: HandedFile[]
+  /** The message a deliver job brings, so a thread that moves takes it along. */
+  message?: string | null
 }
 
 const SCHEMA = `
@@ -139,7 +141,7 @@ CREATE INDEX IF NOT EXISTS messages_thread ON messages (thread, at);
 CREATE INDEX IF NOT EXISTS messages_state ON messages (state, location);
 CREATE TABLE IF NOT EXISTS outbox (id TEXT PRIMARY KEY, to_peer TEXT NOT NULL, env TEXT NOT NULL, state TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, kind TEXT NOT NULL, location TEXT NOT NULL, trigger INTEGER NOT NULL,
-  text TEXT NOT NULL, due INTEGER NOT NULL, created_at INTEGER NOT NULL, confirmed_at INTEGER);
+  text TEXT NOT NULL, due INTEGER NOT NULL, created_at INTEGER NOT NULL, confirmed_at INTEGER, message TEXT);
 CREATE INDEX IF NOT EXISTS jobs_open ON jobs (confirmed_at, due);
 CREATE TABLE IF NOT EXISTS refusals (peer TEXT PRIMARY KEY, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS told (what TEXT PRIMARY KEY, at INTEGER NOT NULL);
@@ -147,11 +149,13 @@ CREATE TABLE IF NOT EXISTS directories (peer TEXT PRIMARY KEY, mark TEXT NOT NUL
   state TEXT NOT NULL, at INTEGER NOT NULL, misses INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS uploads (blob TEXT PRIMARY KEY, msg TEXT NOT NULL, to_peer TEXT NOT NULL, hash TEXT NOT NULL, path TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS boxes (peer TEXT PRIMARY KEY, key TEXT NOT NULL, status TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS arrivals (message TEXT NOT NULL, location TEXT NOT NULL, PRIMARY KEY (message, location));
 `
 /** Columns newer than their table: added to a store made before them. */
 const ADDED = [
   { table: 'messages', column: 'file' },
   { table: 'jobs', column: 'files' },
+  { table: 'jobs', column: 'message' },
 ]
 
 type Row = Record<string, string | number | null>
@@ -197,6 +201,7 @@ const toJob = (r: Row): Job => ({
   createdAt: Number(r.created_at),
   confirmedAt: r.confirmed_at === null ? null : Number(r.confirmed_at),
   ...(typeof r.files === 'string' ? { files: JSON.parse(r.files) as HandedFile[] } : {}),
+  message: r.message == null ? null : String(r.message),
 })
 
 const toDirectory = (r: Row): Directory => ({
@@ -215,16 +220,27 @@ export function openStore(path: string) {
   if (path !== ':memory:') db.exec('PRAGMA journal_mode = WAL')
   db.exec('PRAGMA synchronous = NORMAL')
   db.exec('PRAGMA secure_delete = ON')
-  db.exec(SCHEMA)
-  for (const { table, column } of ADDED) {
-    const has = db.query(`SELECT 1 AS x FROM pragma_table_info('${table}') WHERE name = '${column}'`).get()
-    if (!has) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`)
-  }
+  const columns = (table: string): string[] =>
+    (db.query(`PRAGMA table_info(${table})`).all() as Row[]).map(c => String(c.name))
+  db.transaction(() => {
+    // A store of before `arrivals`: what it handed over counts as having come where it is now.
+    const older = columns('messages').length > 0 && columns('arrivals').length === 0
+    db.exec(SCHEMA)
+    if (older)
+      db.exec(
+        `INSERT INTO arrivals (message, location) SELECT id, location FROM messages
+         WHERE dir = 'in' AND location IS NOT NULL AND state IN ('delivered', 'read', 'batched')`,
+      )
+    for (const { table, column } of ADDED)
+      if (!columns(table).includes(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`)
+  })()
 
   const all = (sql: string, ...args: (string | number | null)[]): Row[] => db.query(sql).all(...args) as Row[]
   const one = (sql: string, ...args: (string | number | null)[]): Row | null =>
     (db.query(sql).get(...args) as Row | null) ?? null
   const run = (sql: string, ...args: (string | number | null)[]): number => db.query(sql).run(...args).changes
+  const arrive = (message: string, location: Location): void =>
+    void run('INSERT OR IGNORE INTO arrivals (message, location) VALUES (?, ?)', message, location)
 
   return {
     close: () => db.close(),
@@ -279,15 +295,44 @@ export function openStore(path: string) {
       void run('UPDATE threads SET run = ?, pause_told = ? WHERE key = ?', n, pauseTold ? 1 : 0, key),
     touchThread: (key: string, at: number): void =>
       void run('UPDATE threads SET last_at = MAX(last_at, ?) WHERE key = ?', at, key),
-    /** Moves a thread and what is kept of it, so its unread messages are read at the new place. */
-    bind: (key: string, location: Location): void =>
+    /**
+     * Moves a thread and what is kept of it, so its unread messages are read at the new place. A
+     * delivery the module was not given yet (its id is not in `gone`) goes along, and so came there.
+     */
+    bind: (key: string, location: Location, gone: ReadonlySet<string> = new Set()): void =>
       db.transaction(() => {
+        const waiting = all(
+          `SELECT j.* FROM jobs j JOIN messages m ON m.id = j.message
+           WHERE j.kind = 'deliver' AND j.confirmed_at IS NULL AND m.thread = ?`,
+          key,
+        ).map(toJob)
+        for (const j of waiting) {
+          if (gone.has(j.id) || !j.message || j.location === location) continue
+          run('UPDATE jobs SET location = ? WHERE id = ?', location, j.id)
+          run('DELETE FROM arrivals WHERE message = ? AND location = ?', j.message, j.location)
+          arrive(j.message, location)
+        }
         run('UPDATE threads SET location = ? WHERE key = ?', location === INBOX ? null : location, key)
         run(
           `UPDATE messages SET location = ? WHERE thread = ? AND dir = 'in' AND state IN ('held', 'fetching', 'batched', 'delivered', 'read')`,
           location,
           key,
         )
+      })(),
+    /** Every place something is kept for. */
+    locations: (): Location[] =>
+      all(
+        `SELECT location FROM threads WHERE location IS NOT NULL
+         UNION SELECT location FROM messages WHERE location IS NOT NULL
+         UNION SELECT location FROM jobs WHERE confirmed_at IS NULL`,
+      ).map(r => String(r.location) as Location),
+    /** All that is kept for one place is for another now: the place got its real name. */
+    relocate: (from: Location, to: Location): void =>
+      db.transaction(() => {
+        run('UPDATE threads SET location = ? WHERE location = ?', to === INBOX ? null : to, from)
+        run('UPDATE messages SET location = ? WHERE location = ?', to, from)
+        run('UPDATE jobs SET location = ? WHERE location = ?', to, from)
+        run('UPDATE OR REPLACE arrivals SET location = ? WHERE location = ?', to, from)
       })(),
     /** How many messages of a thread wait for a read. */
     waiting: (key: string): number =>
@@ -341,10 +386,17 @@ export function openStore(path: string) {
       const rows = all('SELECT * FROM messages WHERE id LIKE ? LIMIT 2', `${ref.toLowerCase()}%`)
       return rows.length === 1 && rows[0] ? toMessage(rows[0]) : null
     },
-    /** The newest inbound message handed to a location (its thread is where a reply without one goes). */
+    /** A message was handed to a place (a wake, a batch or a read there). */
+    arrive,
+    /**
+     * The newest inbound message a place got itself (its thread is where a reply without one goes).
+     * One that came along with a moved thread was never shown there, so it does not count.
+     */
     newestIn: (location: Location): StoredMessage | null => {
       const r = one(
-        `SELECT * FROM messages WHERE dir = 'in' AND location = ? AND state IN ('delivered', 'read', 'batched') ORDER BY at DESC, rowid DESC LIMIT 1`,
+        `SELECT m.* FROM messages m JOIN arrivals a ON a.message = m.id
+         WHERE a.location = ? AND m.dir = 'in' AND m.state IN ('delivered', 'read', 'batched')
+         ORDER BY m.at DESC, m.rowid DESC LIMIT 1`,
         location,
       )
       return r ? toMessage(r) : null
@@ -447,7 +499,7 @@ export function openStore(path: string) {
     // ---- jobs for the module
     addJob: (j: Omit<Job, 'confirmedAt'>): boolean =>
       run(
-        `INSERT OR IGNORE INTO jobs (id, kind, location, trigger, text, due, created_at, files) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR IGNORE INTO jobs (id, kind, location, trigger, text, due, created_at, files, message) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         j.id,
         j.kind,
         j.location,
@@ -456,6 +508,7 @@ export function openStore(path: string) {
         j.due,
         j.createdAt,
         j.files?.length ? JSON.stringify(j.files) : null,
+        j.message ?? null,
       ) > 0,
     openJobs: (): Job[] => all('SELECT * FROM jobs WHERE confirmed_at IS NULL ORDER BY created_at, rowid').map(toJob),
     confirm: (id: string, at: number): boolean =>
@@ -537,6 +590,7 @@ export function openStore(path: string) {
              SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY thread ORDER BY at DESC) AS n FROM messages) WHERE n > ?)`,
           KEEP_PER_THREAD,
         )
+        run('DELETE FROM arrivals WHERE message NOT IN (SELECT id FROM messages)')
         run(`DELETE FROM outbox WHERE state IN ('acked', 'expired', 'refused') AND at < ?`, old)
         run('DELETE FROM jobs WHERE confirmed_at IS NOT NULL AND confirmed_at < ?', old)
         run('DELETE FROM told WHERE at < ?', now - 31 * DAY)
