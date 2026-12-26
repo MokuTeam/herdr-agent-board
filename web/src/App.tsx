@@ -44,6 +44,7 @@ import { useDialogHistory } from './hooks/useDialogHistory.ts'
 import { useFileChips } from './hooks/useFileChips.ts'
 import { useFileLinks } from './hooks/useFileLinks.ts'
 import { useFork } from './hooks/useFork.ts'
+import { type GrantTarget, useGrantLinks } from './hooks/useGrantLinks.ts'
 import { useHandoff } from './hooks/useHandoff.ts'
 import { useHelpers } from './hooks/useHelpers.ts'
 import { useJournal } from './hooks/useJournal.ts'
@@ -399,6 +400,14 @@ export function App() {
     settingsChild === child
       ? { label: t('set.title'), ariaLabel: t('set.back'), onBack: () => void backToSettings() }
       : undefined
+  // A question's link to a service's grant (#1668) opens Settings there.
+  const [grantTarget, setGrantTarget] = useState<GrantTarget | null>(null)
+  useGrantLinks(target => {
+    // A copy each time: the same link followed again shows it again.
+    setGrantTarget(typeof target === 'string' ? target : { ...target })
+    if (settingsChildRef.current) backToSettings()
+    setSettingsOpen(true)
+  })
   const toggleSettings = () => {
     if (settingsChildRef.current) backToSettings()
     else setSettingsOpen(was => !was)
@@ -698,7 +707,11 @@ export function App() {
         {...(spendMounted ? { spend: { open: spendOpen, onClose: () => setSpendOpen(false) } } : {})}
         settings={{
           open: settingsOpen,
-          onClose: () => setSettingsOpen(false),
+          onClose: () => {
+            setSettingsOpen(false)
+            setGrantTarget(null)
+          },
+          grantTarget,
           setup,
           onOpenProfiles: () => openFromSettings('profiles', () => setProfiles(true)),
           onOpenWake: () => openFromSettings('wake', () => setWake(true)),

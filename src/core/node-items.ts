@@ -20,6 +20,7 @@ import { type MokupilotStatus, mokupilotStatusOf } from './mokupilot.ts'
 import { MAX_DAY_FROM } from './mokupilot-day.ts'
 import { linkDecisionOf } from './node-uplink.ts'
 import { nodeKey, parseNodeKey } from './nodes.ts'
+import { askGrantOf } from './owner-grants.ts'
 import { type DeviceLane, type SwitchTargets, switchTargets } from './payload.ts'
 import { SESSION_ID } from './resume.ts'
 import { MAX_REPORT, type ScheduleEntry } from './schedule-rules.ts'
@@ -451,6 +452,7 @@ const ITEM: Record<string, Check> = {
   question: str(LEN.text),
   nodeAsk: str(LEN.text),
   askEntry: str(LEN.text),
+  grant: v => askGrantOf(v) ?? undefined,
   askSince: orNull(num),
   activity: num,
   pin: oneOf('', 'me', 'ext', 'done', 'idle'),

@@ -182,7 +182,7 @@ import {
   reportIdentity,
   reportReceiptJson,
 } from '../adapters/call-receipts.ts'
-import { allCards, changeTodos, readCard, writeCard } from '../adapters/cards.ts'
+import { allCards, changeTodos, noteCardGrant, readCard, writeCard } from '../adapters/cards.ts'
 import { createClaudeHome, transcriptCwd } from '../adapters/claude-home.ts'
 import { claimReply, isReply, peekReply, releaseReply, spendReply } from '../adapters/closed-store.ts'
 import { codexStartArgs } from '../adapters/codex-flags.ts'
@@ -267,6 +267,7 @@ import {
   type UpdateWait,
   updateWaitWords,
 } from '../core/nodes.ts'
+import { takeGrant } from '../core/owner-grants.ts'
 import { isOwnerServiceKey } from '../core/owner-services.ts'
 import { isPiSessionFile, piSessionId } from '../core/pi.ts'
 import { isPresenceState, type PresenceState, presenceConfig, presenceLine } from '../core/presence.ts'
@@ -357,7 +358,11 @@ const usageText = (): string => {
     : anyAnswerGrant()
       ? USAGE.replace(' | --service-confirm', '')
       : USAGE.replace(' [--service-ok | --service-confirm]', '')
-  const usage = watchesConfig(gate.watches) ? all.replace('| wait <text> |', `| wait <text> ${WATCH_FLAGS} |`) : all
+  // `--grant` (#1668) only where there is an owner service to name.
+  const named = ownerServices().length
+    ? all.replace(' | decisions [--done]', ' [--grant answers|confirms --grant-service <name>] | decisions [--done]')
+    : all
+  const usage = watchesConfig(gate.watches) ? named.replace('| wait <text> |', `| wait <text> ${WATCH_FLAGS} |`) : named
   return subLanesOn(gate) ? usage.replace('[cat <id> ["<Title>"]', '[cat <id>[/<sub>] ["<Title>"]') : usage
 }
 
@@ -426,7 +431,9 @@ const ci = ['move', 'handoff', 'switch'].includes(args[0] ?? '') ? args.indexOf(
 const intoClosed = ci >= 0
 if (intoClosed) args.splice(ci, 1)
 // `board -- x` is no command, as before: not the bare `board`.
-const [cmd = dashes < 0 ? 'show' : '--', ...flagWords] = args
+const [cmd = dashes < 0 ? 'show' : '--', ...given] = args
+// `ask --grant … --grant-service …` (#1668) are two fields beside the question, never its words.
+const { words: flagWords, grant, error: grantError } = cmd === 'ask' ? takeGrant(given) : { words: given, grant: null }
 /** The command's words, the `--` kept for the parsers that read it themselves (thread, time, cal). */
 const rest = dashes < 0 ? flagWords : [...flagWords, ...argv.slice(dashes)]
 /** The same without that `--`: what this file's commands take as their words and text. */
@@ -2430,6 +2437,8 @@ async function main(): Promise<void> {
       break
     }
     case 'ask':
+      if (grantError) throw new Error(grantError)
+      if (grant && s.device) throw new Error('--grant goes with a question asked where the session runs')
       // Nor does a closed profile's session (#1642) ask for one.
       if (closed && flagWords.includes(SERVICE_CONFIRM))
         throw new Error('a session of a closed profile cannot ask for a confirmation')
@@ -2595,6 +2604,7 @@ async function main(): Promise<void> {
   // A sub-lane no lane lists, as an agent made it (#1251): only while sub-lanes are on.
   const extraSub = cat && !hiddenLane(s.key, cat) && subLanesOn(gate) ? newSubLane(cat, subId(card?.subLane)) : ''
   // The watch's words first, then the case files' nudge (#488).
+  if (cmd === 'ask' && grant) noteCardGrant(s.key, grant)
   console.log(`ok · ${line(s.key, s.cwd)}${extra}${extraSub}${ended}${nudge}${tail}`)
 }
 
@@ -5780,7 +5790,7 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
       const item = (await sessions()).find(i => i.key === word || i.session === word)
       return item ? itemParty(item) : null
     },
-    setAsk: async (question, decision, entry) => {
+    setAsk: async (question, decision, entry, grant) => {
       if (!key) return undefined
       // Decisions (#487): the question's options and default with it, while config.json turns them on.
       if (!decision || !decisionsConfig(c.decisions)) {
@@ -5792,14 +5802,19 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
           decision: '',
           ...(entry && { askEntry: { id: entry, since } }),
         })
+        if (grant) noteCardGrant(key, grant)
         return undefined
       }
       const { askThreadDecision } = await import('./decisions-cli.ts')
-      return askThreadDecision({ key, name, lane }, question, decision, Date.now())
+      const line = askThreadDecision({ key, name, lane }, question, decision, Date.now())
+      if (grant) noteCardGrant(key, grant)
+      return line
     },
     // On a node (#781): the decision its master holds for this question, on this session's card.
-    setNodeAsk: (question, decision) => {
-      if (key) writeCard(key, { ask: question, askSince: Date.now(), by: 'agent', decision: masterHeld(decision) })
+    setNodeAsk: (question, decision, grant) => {
+      if (!key) return
+      writeCard(key, { ask: question, askSince: Date.now(), by: 'agent', decision: masterHeld(decision) })
+      if (grant) noteCardGrant(key, grant)
     },
     settleAsk: async info => {
       const clearPlain = (who: string | undefined): void => {

@@ -1,7 +1,7 @@
 // The same through the board (#1402): the grant behind the passkey, the tool a granted service sees,
 // the token on every call, the `service_ok` mark, and the owner's own routes as before.
 import { expect, test } from 'bun:test'
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { serveBoard } from '../support/board-server.ts'
 import { boardConfig, rpc, tool } from '../support/mcp-client.ts'
@@ -9,6 +9,7 @@ import { sandbox } from '../support/sandbox.ts'
 import { softAuthenticator } from '../support/soft-authenticator.ts'
 
 const path = '/api/owner-services'
+const SERVICE = 'owner-service-aaaaaaaa-0000-4000-8000-000000000001'
 const header = 'x-board-owner-service'
 const config = {
   language: 'en',
@@ -139,4 +140,59 @@ test('the grant takes a passkey both ways; only a granted token sees and calls o
   expect(log).toContain('"op":"confirm-grant"')
   expect(log).toContain('"confirm":true')
   expect(log).not.toContain(added.token)
+})
+
+test('a question names a grant (#1668): the card and the thread carry it beside the words, the page gets the services by name', async () => {
+  const box = await sandbox()
+  const { url } = await serveBoard(box, config, { BOARD_TEST_PACE: '0.02' })
+  boardConfig(box, url, config)
+  const session = { 'x-board-session': 'aaaaaaaa-0000-4000-8000-00000000000a' }
+  const board = async () => (await (await fetch(`${url}/api/board`)).json()) as Record<string, unknown>
+  const fields = async () => {
+    const listed = (await rpc(url, 'tools/list', {}, session)).result.tools as {
+      name: string
+      inputSchema: { properties: Record<string, unknown> }
+    }[]
+    return ['card', 'thread'].map(n => 'grant' in (listed.find(t => t.name === n)?.inputSchema.properties ?? {}))
+  }
+  await tool(url, 'card', { op: 'cat', lane: 'ops' }, session)
+  // With no owner service nothing changes: no field on the tools, none in the payload.
+  expect(await fields()).toEqual([false, false])
+  expect(await board()).not.toHaveProperty('ownerServices')
+
+  const storage = join(box.env.LOCALAPPDATA as string, 'herdr/plugins/agent-board')
+  writeFileSync(
+    join(storage, 'owner-services.json'),
+    JSON.stringify([{ key: SERVICE, name: 'Trip', hash: '0'.repeat(43), answersSince: 1 }]),
+  )
+  expect(await fields()).toEqual([true, true])
+
+  const open = await tool(url, 'thread', { op: 'new', title: 'Release' }, session)
+  const thread = /[a-z]+-\d+/.exec(open.text)?.[0] as string
+  const half = await tool(url, 'thread', { op: 'ask', key: thread, text: 'Ship it?', grant: 'answers' }, session)
+  expect(half.error).toBe(true)
+  const asked = await tool(
+    url,
+    'thread',
+    { op: 'ask', key: thread, text: 'Ship it?', grant: 'confirms', grant_service: 'trip' },
+    session,
+  )
+  expect(asked.error, asked.text).toBeFalsy()
+  const view = (await (await fetch(`${url}/api/threads/${thread}`)).json()) as { entries: Record<string, unknown>[] }
+  expect(view.entries.filter(e => e.type === 'ask')).toMatchObject([
+    { text: 'Ship it?', grant: { service: 'trip', kind: 'confirms' } },
+  ])
+  const data = await board()
+  expect(data.ownerServices).toEqual([{ key: SERVICE, name: 'Trip', answers: true, confirms: false }])
+  const cardFile = () => readFileSync(join(storage, 'cards', `${session['x-board-session']}.json`), 'utf8')
+  expect(JSON.parse(cardFile())).toMatchObject({ ask: 'Ship it?', askGrant: { service: 'trip', kind: 'confirms' } })
+
+  // The card's ask: the two fields, never words of the question; the next ask without them has no grant.
+  await tool(url, 'card', { op: 'ask', text: 'Turn it on?', grant: 'answers', grant_service: 'Trip' }, session)
+  const card = JSON.parse(cardFile()) as { ask: string; askSince: number; askGrant: { since: number } }
+  expect(card.ask).toBe('Turn it on?')
+  expect(card.askGrant).toMatchObject({ service: 'Trip', kind: 'answers', since: card.askSince })
+  await tool(url, 'card', { op: 'ask', text: 'And now?' }, session)
+  const next = JSON.parse(cardFile()) as { askSince: number; askGrant?: { since: number } }
+  expect(next.askGrant?.since).not.toBe(next.askSince)
 })

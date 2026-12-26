@@ -62,6 +62,7 @@ import { BrowserIcon } from './browser/BrowserView.tsx'
 import { classNames } from './class-names.ts'
 import { DecisionButtons } from './decisions/DecisionButtons.tsx'
 import { CardDeviceCorner } from './devices/DeviceChip.tsx'
+import { GrantButton } from './GrantButton.tsx'
 import { HelpersChip, Relations } from './helpers/CardHelpers.tsx'
 import {
   CheckGlyph,
@@ -624,6 +625,7 @@ function CardAsk({ item }: { item: Item }) {
       </div>
       {/* Decisions (#487): its options, the default and Hold; nothing for an ask without them. */}
       {item.decision && <CardDecision item={item} />}
+      {item.grant && <GrantButton grant={item.grant} />}
       {item.lostAccess && !inMokupilot(item) && !!item.cwd && (
         <button
           type="button"

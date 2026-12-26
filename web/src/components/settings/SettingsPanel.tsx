@@ -11,6 +11,7 @@ import { SPAWN_CHOICES, SPAWN_NUMBERS, type SpawnNumber } from '../../../../src/
 import { TODO_MODES, type TodoMode, todoModeOf } from '../../../../src/core/todos.ts'
 import { THREAD_MODES } from '../../../../src/core/work-threads.ts'
 import { api, type BoardPayload, errorText, isBoardPayload } from '../../api/client.ts'
+import type { GrantTarget } from '../../hooks/useGrantLinks.ts'
 import { usePanelPlace } from '../../hooks/usePanelLayout.ts'
 import {
   chooseCompact,
@@ -65,6 +66,8 @@ import { VerifySettings } from './VerifySettings.tsx'
 export type SettingsSection = 'display' | 'board' | 'features' | 'integrations' | 'system'
 
 export interface SettingsPanelProps {
+  /** A question's link to a service's grant (#1668): Settings shows the services, the grant marked. */
+  grantTarget?: GrantTarget | null
   open: boolean
   onClose(): void
   setup?: SetupNoteState
@@ -212,6 +215,7 @@ export function SettingsPanel({
   onOpenLocalPaths,
   onOpenTeam,
   onOpenDevices,
+  grantTarget,
 }: SettingsPanelProps) {
   const t = useT()
   const { picked, choose } = useLanguage()
@@ -263,6 +267,13 @@ export function SettingsPanel({
   const canAdmin = adminHere()
   const scopeOffered = offersBoardScope(data, isRemote)
   const scope: SettingsScope = scopeOffered ? scopePick : 'here'
+  // A link to a grant (#1668): the services, on a node's page its master's. It only shows them.
+  useEffect(() => {
+    if (!open || !grantTarget) return
+    setSection('integrations')
+    showOwnerServices(true)
+    if (scopeOffered) setScopePick('board')
+  }, [open, grantTarget, scopeOffered])
   const wholeBoard = scope === 'board'
   // The whole board (#887): the master's payload, read through the relay while Settings is open.
   const readMaster = useCallback(
@@ -980,11 +991,14 @@ export function SettingsPanel({
                     onClick={openChild(onOpenTeam)}
                   />
                 )}
+                {isRemote && grantTarget && <p className="set-row">{t('ownerServices.atComputer')}</p>}
                 {!isRemote && !onNode && (
                   <LinkRow label={t('ownerServices.title')} onClick={() => showOwnerServices(value => !value)} />
                 )}
                 {/* The master's in The whole board (#887): its passkey signs in a window on this page. */}
-                {open && !isRemote && !onNode && ownerServicesOpen && <OwnerServices key={scope} scope={scope} />}
+                {open && !isRemote && !onNode && ownerServicesOpen && (
+                  <OwnerServices key={scope} scope={scope} target={grantTarget} />
+                )}
                 {!wholeBoard && offersMokupilot(data) && (
                   <LinkRow label={t('set.mokupilot')} onClick={openChild(onOpenMokupilot)} />
                 )}

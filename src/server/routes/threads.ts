@@ -24,6 +24,7 @@ import type { BoardDb } from '../../adapters/db.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { uploadsCheck } from '../../adapters/own-files.ts'
 import { stateDir } from '../../adapters/paths.ts'
+import { askedGrants } from '../../adapters/service-answers.ts'
 import {
   childrenOf,
   entriesOf,
@@ -237,8 +238,14 @@ const changedSince = (db: BoardDb, rev: number): string[] =>
   )
 
 /** An entry as the page reads it: each file with where it is on this computer. */
-function entryView(e: ThreadEntry, state?: string): ThreadEntryView {
-  const { files, ...rest } = e
+function entryView(
+  e: ThreadEntry,
+  state: string | undefined,
+  grantOf: ReturnType<typeof askedGrants>,
+): ThreadEntryView {
+  const { files, ...bare } = e
+  const grant = e.type === 'ask' ? grantOf(e.id) : null
+  const rest = grant ? { ...bare, grant } : bare
   return files?.length
     ? {
         ...rest,
@@ -330,10 +337,11 @@ export function threadsRoutes(app: ThreadsApp, revs: RevStream): Route[] {
             ? all
             : all.slice(-Math.min(last ?? ENTRIES_DEFAULT, ENTRIES_DEFAULT))
       const [row] = rowsOf(db, [head]) as [ThreadRow]
+      const grantOf = askedGrants()
       const view: ThreadView = {
         head: row,
         children: rowsOf(db, childrenOf(db, head.id)),
-        entries: entries.map(e => entryView(e, app.state)),
+        entries: entries.map(e => entryView(e, app.state, grantOf)),
         earlier: all.length - entries.length,
         ask: openAsk(head, all)?.id ?? null,
         // Case files (#488): one rule with `show`, sessions only for a thread that is a case.

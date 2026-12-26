@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { grantService } from '../../../../src/core/owner-grants.ts'
 import type { LocalAttachmentScope, OwnerService } from '../../../../src/core/owner-services.ts'
 import { api, errorText, isReply } from '../../api/client.ts'
+import type { GrantTarget } from '../../hooks/useGrantLinks.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import { type SettingsScope, scopedPath } from '../../models/master-scope.ts'
 import { ownerPost } from '../../models/team-confirm.ts'
@@ -25,7 +27,13 @@ const isView = (value: unknown): value is View =>
   value.services.every(s => isReply(s) && typeof s.key === 'string' && typeof s.name === 'string')
 
 /** This board's owner services, or with `scope` 'board' its master's (#887, the passkey signed on this page). */
-export function OwnerServices({ scope = 'here' }: { scope?: SettingsScope } = {}) {
+export function OwnerServices({
+  scope = 'here',
+  target,
+}: {
+  scope?: SettingsScope
+  target?: GrantTarget | null | undefined
+} = {}) {
   const t = useT()
   const path = scopedPath('/api/owner-services', scope)
   const [view, setView] = useState<View | null>(null)
@@ -94,49 +102,68 @@ export function OwnerServices({ scope = 'here' }: { scope?: SettingsScope } = {}
       setBusy(false)
     }
   }
+  // The grant a question's link names (#1668): scrolled to, and marked while it is not given. Nothing
+  // is pressed or focused, so no passkey is asked for until the owner presses the button.
+  const wanted = target && target !== 'list' ? grantService(view?.services ?? [], target.service) : null
+  // Confirmations are given beside the answers: until those are, theirs is the button to press.
+  const marked =
+    target && target !== 'list' && wanted && wanted[`${target.kind}Since`] === undefined
+      ? wanted.answersSince === undefined
+        ? 'answers'
+        : target.kind
+      : null
+  const shown = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (view && target) shown.current?.scrollIntoView?.({ block: 'center' })
+  }, [view, target])
+
   const selected = choices.find(file => file.attachment === attachment)
   const key = view?.services.find(service => service.key === serviceKey)?.key ?? view?.services[0]?.key
 
   return (
     <div className="set-group">
       {view?.services.map(service => (
-        <div key={service.key} className="set-row">
-          <span>
-            {service.name}
-            {service.answersSince !== undefined && ` · ${t('ownerServices.answersOn')}`}
-            {service.confirmsSince !== undefined && ` · ${t('ownerServices.confirmsOn')}`}
-          </span>
-          {view.hasPasskey && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() =>
-                void submit({
-                  op: service.answersSince === undefined ? 'answer-grant' : 'answer-remove',
-                  key: service.key,
-                })
-              }
-            >
-              {t(service.answersSince === undefined ? 'ownerServices.answersAllow' : 'ownerServices.answersStop')}
+        <div key={service.key} className="set-service" ref={service.key === wanted?.key ? shown : undefined}>
+          <div className="set-row">
+            <span>{service.name}</span>
+            <button type="button" disabled={busy} onClick={() => void submit({ op: 'revoke', key: service.key })}>
+              {t('ownerServices.revoke')}
             </button>
-          )}
-          {view.hasPasskey && service.answersSince !== undefined && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() =>
-                void submit({
-                  op: service.confirmsSince === undefined ? 'confirm-grant' : 'confirm-remove',
-                  key: service.key,
-                })
-              }
-            >
-              {t(service.confirmsSince === undefined ? 'ownerServices.confirmsAllow' : 'ownerServices.confirmsStop')}
-            </button>
-          )}
-          <button type="button" disabled={busy} onClick={() => void submit({ op: 'revoke', key: service.key })}>
-            {t('ownerServices.revoke')}
-          </button>
+          </div>
+          {(['answers', 'confirms'] as const).map(kind => {
+            const given = service[`${kind}Since`] !== undefined
+            const waits = kind === 'confirms' && service.answersSince === undefined
+            const op = kind === 'answers' ? 'answer' : 'confirm'
+            return (
+              <div
+                key={kind}
+                className={service.key === wanted?.key && kind === marked ? 'set-row marked' : 'set-row'}
+                data-grant={kind}
+              >
+                <span>
+                  {t(`ownerServices.${kind}What`)}
+                  <small className="set-owned">
+                    {t(
+                      given
+                        ? 'ownerServices.allowed'
+                        : waits
+                          ? 'ownerServices.afterAnswers'
+                          : 'ownerServices.notAllowed',
+                    )}
+                  </small>
+                </span>
+                {view.hasPasskey && !waits && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void submit({ op: `${op}-${given ? 'remove' : 'grant'}`, key: service.key })}
+                  >
+                    {t(`ownerServices.${kind}${given ? 'Stop' : 'Allow'}`)}
+                  </button>
+                )}
+              </div>
+            )
+          })}
         </div>
       ))}
       {view?.services.flatMap(

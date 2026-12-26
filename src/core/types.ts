@@ -13,6 +13,7 @@ import type { HelperSummary } from './helpers.ts'
 import type { FailureKind } from './launch/launcher-command.ts'
 import type { ItemLinks } from './links.ts'
 import type { LostAccess } from './lost-access.ts'
+import type { AskGrant } from './owner-grants.ts'
 import type { LaunchPlace } from './placement.ts'
 import type { StartWait } from './start-gate.ts'
 import type { ItemSwitchEnd, ItemSwitching } from './switch-block.ts'
@@ -71,6 +72,8 @@ export interface Card {
   askSince?: number
   /** The thread ask entry that plain question is (#1402); it holds only while `since` is the card's askSince. */
   askEntry?: { id: string; since: number }
+  /** The grant its `ask` named (#1668), while `since` is the card's askSince. */
+  askGrant?: AskGrant & { since: number }
   /** Questions an owner service confirmed whose line is not typed yet (#1647): an owner's prompt ends that. */
   confirming?: string[]
   pin?: Pin | ''
@@ -523,6 +526,8 @@ export interface Item {
   nodeAsk?: string
   /** A node card's askEntry, while it holds (#1402). */
   askEntry?: string
+  /** The grant its open question named (#1668); the page builds the button from its own data. */
+  grant?: AskGrant
   askSince?: number | null
   activity?: number
   pin?: Pin | ''

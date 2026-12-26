@@ -69,11 +69,20 @@ export const AGENT_TOOLS = [
  * The tools without what only a service's grant brings (#1402, #1647): as they were before it. `options`
  * of `thread` is for confirmations; a card's ask had them already.
  */
-function withoutServiceMarks(tools: readonly unknown[], answers: boolean, confirms: boolean): unknown[] {
+function withoutServiceMarks(
+  tools: readonly unknown[],
+  answers: boolean,
+  confirms: boolean,
+  services: boolean,
+): unknown[] {
   return tools.map(tool => {
     const { inputSchema, ...rest } = tool as { name?: string; inputSchema?: { properties?: Record<string, unknown> } }
     if (!inputSchema?.properties) return tool
     const properties = { ...inputSchema.properties }
+    if (!services) {
+      delete properties.grant
+      delete properties.grant_service
+    }
     if (!answers) delete properties.service_ok
     if (!confirms) {
       delete properties.service_confirm
@@ -120,6 +129,8 @@ export const TOOLS = [
             'ask: an owner service may bring the answer; never mark money, logins and access, deletion, releases or messages to other people',
         },
         service_confirm: { type: 'boolean', description: 'ask with options: a service may confirm the named action' },
+        grant: { type: 'string', enum: ['answers', 'confirms'] },
+        grant_service: { type: 'string' },
         status: { type: 'string', enum: STATUSES },
         summary: { type: 'string', description: 'post: where it stands, one line' },
         to: { type: 'string', description: 'new, set: the session it goes to (none to clear, set)' },
@@ -248,6 +259,8 @@ export function writeArgv(a: Record<string, unknown>): string[] {
       }),
       ...(a.service_ok === true ? ['--service-ok'] : []),
       ...(a.service_confirm === true ? ['--service-confirm'] : []),
+      ...(a.grant === undefined ? [] : ['--grant', String(a.grant)]),
+      ...(a.grant_service === undefined ? [] : ['--grant-service', String(a.grant_service)]),
       '--',
       text,
     ]
@@ -320,7 +333,9 @@ export function jsonRpcServer(o: {
           case 'ping':
             return notification ? null : reply(id, {})
           case 'tools/list':
-            return reply(id, { tools: withoutServiceMarks(o.tools, anyAnswerGrant(), anyConfirmGrant()) })
+            return reply(id, {
+              tools: withoutServiceMarks(o.tools, anyAnswerGrant(), anyConfirmGrant(), ownerServices().length > 0),
+            })
           case 'tools/call': {
             const p = isObj(req.params) ? req.params : {}
             const args = isObj(p.arguments) ? p.arguments : {}
@@ -411,4 +426,4 @@ export async function serve(
   if (buf.trim()) await take(buf)
 }
 
-import { anyAnswerGrant, anyConfirmGrant } from '../adapters/owner-services.ts'
+import { anyAnswerGrant, anyConfirmGrant, ownerServices } from '../adapters/owner-services.ts'

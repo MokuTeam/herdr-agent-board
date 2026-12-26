@@ -13,6 +13,7 @@
 import { switched, switchedOff, withField } from './feature-switch.ts'
 import { readModel } from './launch/model.ts'
 import { DEVICE_ID, keyName, LOCAL, paneOfKey, parseNodeKey } from './node-key.ts'
+import type { AskGrant } from './owner-grants.ts'
 import { MAX_TEXT } from './schedule-rules.ts'
 import type { Item } from './types.ts'
 import type { CaseSessionView } from './work-cases.ts'
@@ -1284,6 +1285,8 @@ export interface ThreadFileView extends ThreadFile {
 
 export interface ThreadEntryView extends Omit<ThreadEntry, 'files'> {
   files?: ThreadFileView[]
+  /** An ask that named a service's grant (#1668). */
+  grant?: AskGrant
 }
 
 /** GET /api/threads/<key or id>: the head, its sub-threads and the entries asked for. */

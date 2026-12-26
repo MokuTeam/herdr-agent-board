@@ -171,3 +171,8 @@
 .now.switch.kept { padding: 2px 2px 2px 7px; border-radius: 6px; background: color-mix(in srgb, var(--orange) 12%, transparent); }
 .now.switch .switch-give-up { flex: none; margin-left: auto; padding: 1px 8px; font-size: 11.5px; }
 .now.switch .switch-give-up.armed { background: color-mix(in srgb, var(--red) 18%, var(--fill)); color: var(--red); }
+
+/* The button under a question that names a service's grant (#1668), on the card and in the thread. */
+.grant-link, .grant-note { display: block; margin: 6px 0 0; font-size: 12.5px; }
+.grant-link.given { color: var(--label-2); }
+.grant-note { color: var(--label-2); }
