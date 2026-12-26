@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { dirname, join } from 'node:path'
 import { messageEntry, targetsOf } from '../../src/core/agent-send.ts'
 import { dayName } from '../../src/core/mokupilot-day.ts'
+import { NOTIFY_BY } from '../../src/core/work-threads.ts'
 import { createNodeProxy } from '../../src/server/routes/node-proxy.ts'
 import { defaultDeps } from '../../src/services/deps.ts'
 import { startScheduler } from '../../src/services/scheduler.ts'
@@ -695,14 +696,23 @@ describe('offline node hold (#695)', () => {
     if (!target) throw new Error('no target')
     const said = messageEntry(target, 'into the turn', { key: 'pane-m', name: 'atlas' }, now - 1000)
     putEntry(box, { id: 'a16771', created: now - 1000, ...said })
-    putEntry(box, { id: 'a16772', created: now - 900, ...said, text: 'once free', idle: true })
+    putEntry(box, {
+      id: 'a16772',
+      created: now - 900,
+      ...said,
+      text: 'a thread line',
+      by: NOTIFY_BY,
+      replyBy: undefined,
+    })
+    putEntry(box, { id: 'a16773', created: now - 800, ...said, text: 'once free', idle: true })
     const sched = startScheduler({ deps: defaultDeps(cfg as never), remote: () => proxy })
     try {
-      await until(() => readRuns(box).length === 1, 10_000)
-      await until(() => readEntry(box, 'a16772')?.why === 'busy', 10_000)
-      expect(bodies).toHaveLength(1)
-      expect(bodies[0]).toMatchObject({ draft: true, holdAtLimit: true })
-      expect(String(bodies[0]?.text)).toEndWith('] into the turn')
+      await until(() => readRuns(box).length === 2, 10_000)
+      await until(() => readEntry(box, 'a16773')?.why === 'busy', 10_000)
+      expect(bodies.map(b => [String(b.text).replace(/^\[[^\]]*\] /, ''), b.draft])).toEqual([
+        ['into the turn', true],
+        ['a thread line', true],
+      ])
     } finally {
       sched.stop()
       for (const k of Object.keys(process.env)) if (!(k in savedEnv)) delete process.env[k]

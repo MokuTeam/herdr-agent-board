@@ -118,7 +118,7 @@ import { wakeOffByKey } from '../core/wake/mode.ts'
 import { watchesConfig } from '../core/watches.ts'
 import { nextRun, scheduleZone } from '../core/when.ts'
 import { span } from '../core/when-format.ts'
-import { threadsConfig } from '../core/work-threads.ts'
+import { NOTIFY_BY, threadsConfig } from '../core/work-threads.ts'
 import { workdeskConfig } from '../core/workdesk.ts'
 import { markPutToSleep } from '../entrypoints/thread-turn-hook.ts'
 import {
@@ -1225,8 +1225,10 @@ export function startScheduler({
       requestId: entry.asked ? entry.id : `${entry.id}-${entry.next}`,
       idle: !!entry.idle,
       noWake: entry.noWake === true,
-      // A message from another session goes in while this one works (#1677): not together with the user's unsent text.
-      ...((entry.kind === 'telegram' || entry.asked || (entry.replyBy === 'board' && !entry.idle)) && { draft: true }),
+      // Another session's words go in while this one works (#1677): not together with the user's unsent text.
+      ...((entry.kind === 'telegram' ||
+        entry.asked ||
+        (!entry.idle && (entry.replyBy === 'board' || entry.by === NOTIFY_BY))) && { draft: true }),
       holdAtLimit: true,
       verifyDelivery: true,
       ...(entry.codexRun && { codexRun: entry.codexRun }),

@@ -11,9 +11,9 @@
 //   device when it moved to another (#639: the one with the older activity).
 // - A name picks the cards named so, case aside; a ref in brackets after it ("Name [1a2b3c4d]", 8 or
 //   more hex) the one whose session id starts so. The whole key or session id picks its card.
-// - What goes into the schedule: an entry due now, typed into the running turn where the agent takes it
-//   there (takesMidTurn), else once the session is free (`idle`), signed by the sender, with the name and ref an answer goes to (`replyTo`) and, from another
-//   computer, which one (`fromDevice`). The receiver is told to answer with `board send`
+// - What goes into the schedule: an entry due now, typed into the running turn where the agent takes
+//   it there (takesMidTurn), else once the session is free (`idle`), signed by the sender, with the
+//   name and ref an answer goes to (`replyTo`) and, from another computer, which one (`fromDevice`). The receiver is told to answer with `board send`
 //   (core/schedule-rules.ts promptOf), which works on every computer of the board.
 import { type BgTaskSummary, bgTaskActive, isBgTaskStuck } from './bg-task.ts'
 import { CODEX_AGENT } from './codex.ts'

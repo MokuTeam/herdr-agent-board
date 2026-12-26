@@ -553,8 +553,8 @@ async function localOtherAgentsContext(payload: Record<string, unknown> | null):
   return (
     `Other agent sessions on this machine (not listed above: Claude Code knows only Claude sessions). ` +
     `SendMessage to one by name goes through the board: it types the message in, for Claude Code and Codex ` +
-    `even while they work and for others once they are free, waking it first if it sleeps, and the reply comes back as a board reminder. Two with one name: add the ref in ` +
-    `brackets, as listed. \`board send "<name>" "<text>"\` does the same from a shell.\n${rows.join('\n')}`
+    `even while they work and for others once they are free, waking it first if it sleeps, and the reply ` +
+    `comes back as a board reminder. Two with one name: add the ref in brackets, as listed. \`board send "<name>" "<text>"\` does the same from a shell.\n${rows.join('\n')}`
   )
 }
 
@@ -582,8 +582,8 @@ async function nodesContext(
   return (
     `Sessions on the board's nodes, other computers (not listed above: Claude Code knows only this computer's). ` +
     `SendMessage to one by name goes through the board: it types the message in, for Claude Code and Codex ` +
-    `even while they work and for others once they are free, waking it first if it sleeps, and the reply comes back as a board reminder. Two with one name: add the ref in ` +
-    `brackets, as listed. \`board send "<name>" "<text>"\` does the same from a shell.\n${rows.join('\n')}`
+    `even while they work and for others once they are free, waking it first if it sleeps, and the reply ` +
+    `comes back as a board reminder. Two with one name: add the ref in brackets, as listed. \`board send "<name>" "<text>"\` does the same from a shell.\n${rows.join('\n')}`
   )
 }
 

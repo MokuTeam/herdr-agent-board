@@ -1221,7 +1221,7 @@ export async function send(
       const actualKind = agent?.kind ?? item.agent ?? null
       if (actualKind !== requireAgent) {
         const label = actualKind || 'unknown agent'
-        return { ok: false, unsupported: true, error: `${label} does not support mid-turn delivery` }
+        return { ok: false, unsupported: true, error: `${label} does not support --now` }
       }
     }
     if (agent?.kind === 'claude' || item.agent === 'claude') {
@@ -1395,8 +1395,8 @@ export async function sendUrgent(deps: Deps, item: Item, message: string): Promi
   if (item.agent && !canSendNowAgent(item.agent)) {
     return {
       ok: false,
-      error: `${item.agent} does not support mid-turn delivery`,
-      why: `${item.agent} does not support mid-turn delivery`,
+      error: `${item.agent} does not support --now`,
+      why: `${item.agent} does not support --now`,
       unsupported: true,
     }
   }

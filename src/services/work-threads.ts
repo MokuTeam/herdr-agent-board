@@ -55,7 +55,7 @@ import {
   watchesFor,
   watchesOf,
 } from '../adapters/work-thread-store.ts'
-import { resolveTarget, targetsOf, waitsUntilFree } from '../core/agent-send.ts'
+import { canSendNowAgent, resolveTarget, targetsOf, waitsUntilFree } from '../core/agent-send.ts'
 import { AGY_AGENT, isAgySession } from '../core/agy.ts'
 import { CODEX_AGENT, isCodexSession } from '../core/codex.ts'
 import { CLAUDE_AGENT } from '../core/launch/agents.ts'
@@ -281,6 +281,8 @@ export interface NotifyTarget {
   cwd?: string
   /** The target's agent kind (`claude`, `agy`, `pi`, `codex`, ...): some take a line only once free (waitsUntilFree). */
   agent?: string | null
+  /** A MokuPilot day: its inbox takes the line, not a prompt. */
+  day?: boolean
   /** The terminal of one that goes by its pane (#1446). */
   terminal?: string
 }
@@ -300,6 +302,7 @@ export function findNotifyTarget(items: readonly unknown[], word: string, own = 
     key: hit.target.key,
     name: hit.target.name,
     agent: hit.target.agent,
+    ...(hit.target.day && { day: true }),
     ...(hit.target.device === null && hit.target.pane && { pane: hit.target.pane }),
     ...(hit.target.device === null && hit.target.cwd && { cwd: hit.target.cwd }),
   }
@@ -326,6 +329,7 @@ function resolveNotifyList(raw: readonly NotifyTarget[] | undefined, actor: Part
       ...(pane && { pane }),
       ...(cwd && { cwd }),
       ...(item.agent !== undefined && { agent: item.agent }),
+      ...(item.day && { day: true }),
       ...paneTerminal(key, item.terminal),
     })
   }
@@ -353,7 +357,7 @@ function notifySessions(
     const party: SessionParty = { kind: 'session', key: t.key, name: t.name }
     try {
       const targetKey = ctx.resolveKey ? ctx.resolveKey(t.key) : t.key
-      const idle = waitsUntilFree(t)
+      const idle = t.day ? !canSendNowAgent(t.agent) : waitsUntilFree(t)
       schedule.add({
         key: targetKey,
         ...(t.name && { name: t.name }),
