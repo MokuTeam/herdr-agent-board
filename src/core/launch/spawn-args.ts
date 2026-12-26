@@ -51,7 +51,8 @@ export const OWNER_START = 'BOARD_OWNER_START'
 
 /**
  * Set by the board's MCP on the command it runs for a caller it names (entrypoints/mcp-http.ts,
- * #815): that caller is a session even when only its pane is known, so its starts are gated.
+ * #815): that caller is a session even when only its pane is known, so its starts are gated. Its value
+ * is the session herdr says runs in that pane (#829), else `1`.
  */
 export const MCP_CALLER = 'BOARD_MCP_CALLER'
 

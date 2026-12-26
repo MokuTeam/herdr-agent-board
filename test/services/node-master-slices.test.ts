@@ -7,7 +7,7 @@ import { createNodeMasterSlices } from '../../src/services/node/master-slices.ts
 
 const flagsOn = (on: string[]): MasterFlags => ({ master: 'laptop', on: on as MasterFlags['on'], at: 1 })
 
-function harness(o: { online?: boolean; on?: string[] } = {}) {
+function harness(o: { online?: boolean; on?: string[]; pageOpen?: () => boolean } = {}) {
   let online = o.online ?? true
   let flags: MasterFlags | null = flagsOn(o.on ?? ['time', 'calendar'])
   let answer: Response | (() => Response) = new Response(
@@ -19,11 +19,12 @@ function harness(o: { online?: boolean; on?: string[] } = {}) {
     relay: {
       online: () => online,
       relay: async (_req, caller) => {
-        asked.push(caller.rawPath)
+        asked.push(`${caller.rawPath}${caller.search}`)
         return typeof answer === 'function' ? answer() : answer.clone()
       },
     },
     flags: () => flags,
+    ...(o.pageOpen && { pageOpen: o.pageOpen }),
     changed: () => changed++,
     log: () => {},
     everyMs: 60_000,
@@ -57,6 +58,36 @@ test('asked when poked while the stream is up; the parts and one refresh', async
   h.slices.poke()
   await settle()
   expect(h.changed()).toBe(1)
+  h.slices.close()
+})
+
+test('#1613: when the master last gave them: each time it does, the same ones too, not when it does not answer', async () => {
+  const h = harness()
+  expect(h.slices.heardAt()).toBeNull()
+  const heard = async (): Promise<number> => {
+    h.slices.poke()
+    await settle()
+    return h.slices.heardAt() ?? 0
+  }
+  const first = await heard()
+  expect(first).toBeGreaterThan(Date.now() - 5000)
+  const second = await heard()
+  expect(second).toBeGreaterThan(first)
+  expect(h.changed()).toBe(1)
+  h.setAnswer(() => new Response(JSON.stringify({ ok: false, error: 'master-relay-timeout' }), { status: 504 }))
+  expect(await heard()).toBe(second)
+  h.slices.close()
+})
+
+test('the master hears whether a page is open here (#1605)', async () => {
+  let open = false
+  const h = harness({ pageOpen: () => open })
+  h.slices.poke()
+  await settle()
+  open = true
+  h.slices.poke()
+  await settle()
+  expect(h.asked).toEqual(['/api/board-slices', '/api/board-slices?page=1'])
   h.slices.close()
 })
 
@@ -133,4 +164,34 @@ test('the master away or an older master: the last parts stay; no flags from the
   expect(h.slices.current()).toBeNull()
   expect(h.changed()).toBe(2)
   h.slices.close()
+})
+
+test('#1574: a change on a third machine: asked at once, and once more when the master has heard of it', async () => {
+  process.env.BOARD_TEST_PACE = '0.02'
+  const h = harness()
+  try {
+    let n = 0
+    h.setAnswer(() => {
+      n++
+      return new Response(JSON.stringify({ ok: true, slices: { time: { seq: n, date: '2026-11-25', today: {} } } }))
+    })
+    h.slices.follow()
+    await settle()
+    expect(h.slices.current()?.time?.seq).toBe(1)
+    // A second change meanwhile: one more look after the last of them, not one for each.
+    h.slices.follow()
+    await settle()
+    expect(h.asked).toHaveLength(2)
+    await Bun.sleep(150)
+    expect(h.asked).toHaveLength(3)
+    expect(h.slices.current()?.time?.seq).toBe(3)
+    // Closed: the look still due is not made.
+    h.slices.follow()
+    h.slices.close()
+    await Bun.sleep(150)
+    expect(h.asked).toHaveLength(4)
+  } finally {
+    delete process.env.BOARD_TEST_PACE
+    h.slices.close()
+  }
 })

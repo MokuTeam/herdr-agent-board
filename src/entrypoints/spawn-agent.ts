@@ -45,7 +45,8 @@
 //
 // With `nodes` in config.json (#505) a new session is the board's to place, when the board answers
 // (services/launch/spawn-board.ts): it may start here (the same line), on a node ("pane=@<device>:…
-// agent=@<device>:<session> device=<device> session=<id>"), or wait for room ("queued=<launch id>
+// agent=@<device>:<session> device=<device> session=<id>"; without agent= and session= for an
+// Antigravity or a Codex whose own id did not show in time, #1560), or wait for room ("queued=<launch id>
 // name=<Name> waiting=<device>:<kind>", exit 0). The spawn-agent the board's own launcher runs never
 // asks it back.
 //
@@ -77,7 +78,7 @@ import {
   withConvertedPaths,
 } from '../core/launch/spawn-args.ts'
 import { withMasterFlags } from '../core/master-flags.ts'
-import type { SpawnParty } from '../core/spawn-limits.ts'
+import type { SpawnParty, SpawnTrail } from '../core/spawn-limits.ts'
 import { subLanesOn } from '../core/sub-lanes.ts'
 import type { Config } from '../core/types.ts'
 import { wakeConfig } from '../core/wake/config.ts'
@@ -100,11 +101,14 @@ delete process.env[OWNER_START]
 
 /**
  * The profile's env file (#507) for the new tab, on a node or the master alike (#824): a board made
- * the master by a handover keeps its node's files. No file, no variables.
+ * the master by a handover keeps its node's files. No file, no variables. A Codex: readCodexNodeEnv.
  */
-async function nodeEnvOf(): Promise<Pick<Parameters<typeof spawnAgent>[1] & object, 'nodeEnv'>> {
-  const { readNodeEnv } = await import('../adapters/node-env.ts')
-  return { nodeEnv: profile => readNodeEnv(profile, msg => console.error(`spawn-agent: ${msg}`)) }
+async function nodeEnvOf(
+  agent: SpawnOptions['agent'],
+): Promise<Pick<Parameters<typeof spawnAgent>[1] & object, 'nodeEnv'>> {
+  const { readCodexNodeEnv, readNodeEnv } = await import('../adapters/node-env.ts')
+  const log = (msg: string): void => console.error(`spawn-agent: ${msg}`)
+  return { nodeEnv: profile => (agent === 'codex' ? readCodexNodeEnv(log) : readNodeEnv(profile, log)) }
 }
 
 /**
@@ -161,6 +165,10 @@ async function startNow(
   const node = nodeConfig(cfg.node)
   const policy = node?.folders === 'strict' ? projectFolders(node, { home }) : null
   if (o.newFolder && !policy) throw new Error('--new-folder requires node.folders = strict on this device')
+  // Of a caller whose own env has it from its profile's env file: no Codex home the board looks in (#1593).
+  const inherited = o.agent === 'codex' ? process.env.CODEX_HOME : undefined
+  if (inherited && (await import('../adapters/node-env.ts')).isNodeEnvCodexHome(inherited))
+    delete process.env.CODEX_HOME
   const r = await spawnAgent(o, {
     ...(policy && { folderPolicy: policy }),
     ...(o.agent === 'pi'
@@ -181,7 +189,7 @@ async function startNow(
     env: process.env,
     home,
     ticketNames: launch.linkedWorkspaces === true,
-    ...(await nodeEnvOf()),
+    ...(await nodeEnvOf(o.agent)),
     // herdr reported an agent in the new pane: a start that fails after this still runs (#815).
     onAgent: pane => {
       opened = pane
@@ -224,14 +232,18 @@ async function gateOf(o: SpawnOptions, cfg: Config): Promise<SpawnGate | null> {
   return gateSpawn(o, { env, cfg, log: line => console.error(`spawn-agent: ${line}`) })
 }
 
-/** Start it: here, placed by the board, or up to a node's master; the line to print. */
-async function start(o: SpawnOptions, cfg: Config): Promise<{ line: string; child?: SpawnParty }> {
+/** Start it: here, placed by the board, or up to a node's master, with its `trail` (#829); the line to print. */
+async function start(
+  o: SpawnOptions,
+  cfg: Config,
+  trail: SpawnTrail | undefined,
+): Promise<{ line: string; child?: SpawnParty }> {
   // Case files (#488): --thread starts here, never placed, from the case's brief.
   if (o.thread) return startCase(o, cfg)
   const hasNodes = cfg.nodes !== undefined && cfg.nodes !== null && cfg.nodes !== false
   const hasNode = cfg.node !== undefined && cfg.node !== null && cfg.node !== false
   // On a node (#760) the master places a new session; nothing of that is loaded elsewhere.
-  const node = hasNode && !hasNodes && !launcherChild ? await nodeStart(o, cfg) : undefined
+  const node = hasNode && !hasNodes && !launcherChild ? await nodeStart(o, cfg, trail) : undefined
   if (node !== undefined) return node !== null ? { line: node } : startHere(o, cfg)
   // With `nodes` the board places a new session (#505); without it, nothing of that is loaded.
   const placed =
@@ -240,6 +252,7 @@ async function start(o: SpawnOptions, cfg: Config): Promise<{ line: string; chil
           profiles: loadProfiles({ home: homedir() }),
           env: process.env,
           home: homedir(),
+          ...(trail && { trail }),
         })
       : null
   if (placed !== null) return { line: placed }
@@ -262,7 +275,7 @@ try {
     const gate = await gateOf(o, cfg)
     let started: { line: string; child?: SpawnParty }
     try {
-      started = await start(o, cfg)
+      started = await start(o, cfg, gate?.trail)
     } catch (err) {
       // Failed after herdr reported the agent (a dialog, a brief that did not reach): it runs, so it counts.
       gate?.settle(opened === null ? null : '', opened === null ? undefined : { pane: opened })
@@ -280,7 +293,11 @@ try {
  * On a node (#760): the start the master made (its line), null to start it here, or undefined when
  * the master is not asked at all: not a node board after all, or a start the placer does not take.
  */
-async function nodeStart(o: SpawnOptions, cfg: Config): Promise<string | null | undefined> {
+async function nodeStart(
+  o: SpawnOptions,
+  cfg: Config,
+  trail: SpawnTrail | undefined,
+): Promise<string | null | undefined> {
   const [{ askMaster, boardHere, pureNode }, { placeable }] = await Promise.all([
     import('../services/launch/spawn-node.ts'),
     import('../core/launch/spawn-board.ts'),
@@ -300,6 +317,7 @@ async function nodeStart(o: SpawnOptions, cfg: Config): Promise<string | null | 
     herdrName,
     log: line => console.error(`spawn-agent: ${line}`),
     ownLauncher: !!(cfg.launch?.command || cfg.launch?.agent),
+    ...(trail && { trail }),
   })
 }
 

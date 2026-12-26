@@ -6,16 +6,23 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readMokupilotApp } from '../../src/adapters/mokupilot-app.ts'
 import {
+  currentDay,
+  currentPiDay,
+  type DayLook,
   dayGate,
   dayPredecessors,
   reportToDay,
   runningCodexDay,
-  runningDay,
-  runningPiDay,
 } from '../../src/adapters/mokupilot-day.ts'
 import { dayName, earlierAgentDay, parseDayState, reportName, rotatedFrom } from '../../src/core/mokupilot-day.ts'
 
 const SID = '3dbb2396-0539-4168-a668-213f1041ed3f'
+
+/** The day running now: not one that is away (#1498). */
+const runningDay = (look: DayLook) => {
+  const day = currentDay(look)
+  return day?.away ? null : day
+}
 
 test('parseDayState: a running Claude or Codex day, its session, pane, cwd and name; anything else is none', () => {
   const day = { provider: 'claude', fork_session: SID, ended_at: null }
@@ -258,6 +265,53 @@ test('a day past midnight with alive_at: runs while that is not older than 2 min
   expect(runningDay({ root, now: later(41), app })?.session).toBe(SID)
 })
 
+test("#1498 today's day: old or 0 alive_at does not run and is away, not over; fresh, or none written, runs", () => {
+  const { root, put } = dayFolders()
+  const app = () => {
+    throw new Error('app.json is not needed')
+  }
+  const folder = join(root, '2026-11-20')
+  const day = (alive: Record<string, unknown>, more: Record<string, unknown> = {}) => {
+    put('2026-11-20', { ...running, ...more, ...alive })
+    const current = currentDay({ root, now, app })
+    return [runningDay({ root, now, app })?.folder ?? null, current && [current.session, current.away ?? false]]
+  }
+  const at = (sec: number) => ({ alive_at: later(sec).getTime() / 1000 })
+  expect(day({})).toEqual([folder, [SID, false]])
+  expect(day(at(-30))).toEqual([folder, [SID, false]])
+  expect(day(at(-120))).toEqual([folder, [SID, false]])
+  expect(day(at(-121))).toEqual([null, [SID, true]])
+  expect(day({ alive_at: 0 })).toEqual([null, [SID, true]])
+  // It goes on: the same day at once. Its end is an end, whatever the heartbeat says.
+  expect(day(at(0))).toEqual([folder, [SID, false]])
+  for (const alive of [at(0), { alive_at: 0 }]) expect(day(alive, { ended_at: 1 })).toEqual([null, null])
+})
+
+test('#1498 a day past midnight with an old alive_at: away while the app that had it runs, else over', () => {
+  const { root, put } = dayFolders()
+  put('2026-11-19', { ...running, alive_at: later(-3600).getTime() / 1000 })
+  expect(currentDay({ root, now, app: appFile(evening) })).toMatchObject({ session: SID, away: true })
+  // Looked at again on the next refresh, not half a minute later: the computer has just woken up.
+  put('2026-11-19', { ...running, alive_at: later(1).getTime() / 1000 })
+  expect(currentDay({ root, now: later(2), app: appFile(evening) })).not.toHaveProperty('away')
+  // Closed, and started again after midnight: that one begins a new day.
+  put('2026-11-19', { ...running, alive_at: 0 })
+  for (const app of [appFile(evening, []), appFile(new Date(2026, 10, 20, 8, 0))])
+    expect(currentDay({ root, now: later(4), app })).toBeNull()
+})
+
+test("#1498 an away day keeps what is its own: its session's commands, its earlier conversations, pi's task board", () => {
+  const { root, put } = dayFolders()
+  const look = { root, now }
+  put('2026-11-19', { ...ended, fork_session: 'before' })
+  put('2026-11-20', { ...running, provider: 'codex', rotated_from: ['first'], alive_at: 0 })
+  expect(runningDay(look)).toBeNull()
+  expect(runningCodexDay(SID, { ...look, disabled: false })?.session).toBe(SID)
+  expect(dayPredecessors(SID, look)).toEqual(['before', 'first'])
+  put('2026-11-20', { ...running, provider: 'pi', name: 'work-p0', alive_at: 0 })
+  expect(currentPiDay(look)).toEqual({ session: SID, cwd: '', name: 'work-p0' })
+})
+
 test('an abandoned day never comes back: two unfinished folders, a newer day that ended, one of today', () => {
   const app = appFile(new Date(2026, 10, 17, 9, 0)) // the same app ran all of them
   const { root, put } = dayFolders()
@@ -339,7 +393,7 @@ test('past midnight the Codex day, the pi day and the predecessors are of the fo
   const look = { root: codex.root, now, app }
   expect(runningCodexDay(SID.toUpperCase(), { ...look, disabled: false })?.folder).toBe(join(codex.root, '2026-11-19'))
   expect(runningCodexDay(SID, { ...look, disabled: true })).toBeNull()
-  expect(runningPiDay(look)).toBeNull()
+  expect(currentPiDay(look)).toBeNull()
   expect(dayPredecessors(SID, look)).toEqual(['a', 'b', 'c', 'd'])
   // The next day runs: the one that never got ended_at is among those it follows on from.
   codex.put('2026-11-20', { ...running, fork_session: 'next' })
@@ -347,6 +401,6 @@ test('past midnight the Codex day, the pi day and the predecessors are of the fo
 
   const pi = dayFolders()
   pi.put('2026-11-19', { ...running, provider: 'pi', cwd: '/work', name: 'work-p0' })
-  expect(runningPiDay({ root: pi.root, now, app })).toEqual({ session: SID, cwd: '/work', name: 'work-p0' })
+  expect(currentPiDay({ root: pi.root, now, app })).toEqual({ session: SID, cwd: '/work', name: 'work-p0' })
   expect(runningDay({ root: pi.root, now, app })).toBeNull()
 })

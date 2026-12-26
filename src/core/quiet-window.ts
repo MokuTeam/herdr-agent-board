@@ -1,14 +1,15 @@
 // The quiet window (config.json `quietWindow`): a daily stretch of local time in which nothing
 // wakes a session by itself. The scheduler holds its due runs (reminders, restarts, sleeps)
-// until the window ends; they go then, as runs that came due while the board was off do. Waking
-// by hand (the board, `board resume`, a Telegram message) is not held.
+// until the window ends; they go then, as runs that came due while the board was off do. No
+// verifier is started for a held done meanwhile (services/work-verify.ts, #1102). Waking by hand
+// (the board, `board resume`, a Telegram message) is not held.
 //
 //   "quietWindow": { "start": "23:00", "end": "08:00", "timeZone": "Europe/Berlin" }
 //
 // start and end are 24-hour HH:MM in timeZone (an IANA zone; default: this machine's); the window
 // may cross midnight; start equal to end is no window. Not set, false or null: no quiet window.
 
-import { localZone } from './time.ts'
+import { addDays, dateIn, instantIn, localZone } from './time.ts'
 
 export interface QuietWindow {
   start: string
@@ -59,6 +60,14 @@ export function inQuietWindow(w: QuietWindow, now: number): boolean {
   const n = localMinutes(w, now)
   if (s === e) return false
   return s < e ? n >= s && n < e : n >= s || n < e
+}
+
+/** The first end of the window after `at` (ms); null for a window that never holds. */
+export function quietWindowEndAfter(w: QuietWindow, at: number): number | null {
+  if (w.start === w.end) return null
+  const [h, m] = w.end.split(':').map(Number) as [number, number]
+  const today = instantIn(dateIn(at, w.timeZone), [h, m, 0], w.timeZone)
+  return today > at ? today : instantIn(addDays(dateIn(at, w.timeZone), 1), [h, m, 0], w.timeZone)
 }
 
 /**

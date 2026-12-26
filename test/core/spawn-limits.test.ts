@@ -6,6 +6,7 @@ import {
   relayTablePath,
 } from '../../src/core/master-relay.ts'
 import {
+  chainOf,
   childOfLine,
   depthOf,
   editedSpawnLimits,
@@ -20,6 +21,7 @@ import {
   type SpawnLimits,
   sameParty,
   spawnLimitsOf,
+  spawnTrailOf,
   spawnVerdict,
 } from '../../src/core/spawn-limits.ts'
 
@@ -143,6 +145,77 @@ test('depth counts the chain of starts over parents that still run', () => {
   if (!v.ok) expect([v.rule, v.count, v.limit]).toEqual(['depth', 3, 2])
   expect(spawnVerdict(at2, entries, ben, NOW, all)).toEqual({ ok: true, depth: 2 })
   expect(spawnVerdict(limits({ depth: 0 }), entries, cleo, NOW, all).ok).toBe(true)
+})
+
+test('a chain that came from another machine goes on with its levels and its root (#829)', () => {
+  // Started two levels deep on the laptop, whose session this computer cannot see: never asked about.
+  const came: SpawnEntry = { ...entry({ pane: '@laptop:atlas-sid' }, 5000, ben), depth: 2 }
+  const asked: unknown[] = []
+  const running = (p: unknown) => asked.push(p) > 0
+  expect(chainOf([came], ben, running)).toEqual({ depth: 2, root: { pane: '@laptop:atlas-sid' } })
+  expect(asked).toEqual([])
+  expect(spawnVerdict(limits({ depth: 3 }), [came], ben, NOW, none)).toEqual({ ok: true, depth: 3 })
+  expect(spawnVerdict(limits({ depth: 2 }), [came], ben, NOW, none)).toMatchObject({
+    ok: false,
+    rule: 'depth',
+    count: 3,
+  })
+  // On with a start made here; with Ben gone Cleo's chain ends at him, as any other.
+  const entries = [came, entry(ben, 4000, cleo)]
+  expect(chainOf(entries, cleo, all)).toEqual({ depth: 3, root: { pane: '@laptop:atlas-sid' } })
+  expect(chainOf(entries, cleo, none)).toEqual({ depth: 0, root: cleo })
+  expect(chainOf([entry(atlas, 5000, ben)], ben, all)).toEqual({ depth: 1, root: atlas })
+  // Back on the root's own computer it is neither a running session nor a start of the root's.
+  expect(liveChildren(entries, atlas, NOW, all)).toBe(0)
+  expect(spawnVerdict(limits({ perHour: 1 }), [came], atlas, NOW, all)).toEqual({ ok: true, depth: 1 })
+})
+
+test('a pane that a start from another machine had is not its session: only the session id is (#829)', () => {
+  const came = (child: SpawnEntry['child']): SpawnEntry => ({
+    ...entry({ pane: '@laptop:atlas-sid' }, 5000, child),
+    depth: 3,
+  })
+  const codex = { pane: 'w1:p5', session: 'codex-sid' }
+  // The owner runs a session of their own in that pane later, whether the first one's id is known or not.
+  const owners = { pane: 'w1:p5', session: 'owner-sid' }
+  for (const entries of [[came({ pane: 'w1:p5' })], [came(codex)]])
+    for (const caller of [owners, { pane: 'w1:p5' }]) {
+      expect(chainOf(entries, caller, all)).toEqual({ depth: 0, root: caller })
+      expect(spawnVerdict(limits({ depth: 3 }), entries, caller, NOW, all)).toEqual({ ok: true, depth: 1 })
+      // Nor is a session below it.
+      expect(depthOf([...entries, entry(caller, 1000, cleo)], cleo, all)).toBe(1)
+    }
+  expect(depthOf([came(codex)], { session: 'codex-sid' }, all)).toBe(3)
+  expect(depthOf([came(codex)], { session: 'codex-sid', pane: 'w1:p7' }, all)).toBe(3)
+  // A start made here goes by the pane as before: whether its parent runs is known.
+  expect(depthOf([entry(atlas, 5000, { pane: 'w1:p5' })], owners, all)).toBe(1)
+})
+
+test('a start given up that its board may still finish is not counted (#829)', () => {
+  const entries = Array.from({ length: 3 }, (): SpawnEntry => ({ ...entry(atlas, 1000), failed: true }))
+  expect(liveChildren(entries, atlas, NOW, all)).toBe(0)
+  expect(spawnVerdict(limits({ perHour: 1, children: 1 }), entries, atlas, NOW, all)).toEqual({ ok: true, depth: 1 })
+})
+
+test('what a start brings from another machine is read as sent; none or a wrong one is no trail', () => {
+  const trail = { id: '0f8fad5b-d9cb-469f-a165-70867728950e', depth: 2, root: '@laptop:atlas-sid' }
+  expect(spawnTrailOf({ ...trail, more: 1 })).toEqual(trail)
+  expect(spawnTrailOf({ ...trail, depth: 1e9 })?.depth).toBe(1000)
+  for (const wrong of [
+    undefined,
+    null,
+    'x',
+    [],
+    { ...trail, id: '' },
+    { ...trail, id: 7 },
+    { ...trail, depth: 0 },
+    { ...trail, depth: 1.5 },
+    { ...trail, depth: '2' },
+    { ...trail, root: 'atlas-sid' },
+    { ...trail, root: '@laptop:' },
+    { ...trail, root: `@laptop:${'x'.repeat(600)}` },
+  ])
+    expect(spawnTrailOf(wrong)).toBeUndefined()
 })
 
 test('depth: a loop in the ledger ends', () => {

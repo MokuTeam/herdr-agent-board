@@ -11,19 +11,20 @@ import { CardConditions, LocalConditions, PeerConditions } from '../../web/src/c
 import { SeasonLayer } from '../../web/src/components/SeasonLayer.tsx'
 import { SkyCanvas } from '../../web/src/components/SkyCanvas.tsx'
 import { SKY_HEIGHT } from '../../web/src/components/SkyPainter.ts'
-import { setSnowFull } from '../../web/src/components/SnowCanvas.tsx'
-import { slowFrames } from '../../web/src/components/season-engine.ts'
 import { seasonTier } from '../../web/src/components/season-tier.ts'
 import { SeasonSettings } from '../../web/src/components/settings/SeasonSettings.tsx'
 import { TeamPlaceEditor } from '../../web/src/components/team/TeamPlaceEditor.tsx'
 import { I18nProvider } from '../../web/src/i18n/I18nProvider.tsx'
+import { IDLE_TIMEOUT_MS } from '../../web/src/models/season-pace.ts'
 import { defaults, SEASONS_KEY, seasonSettings } from '../../web/src/models/seasons.ts'
-import { IDLE_TIMEOUT_MS, PHONE_QUERY } from '../../web/src/models/snow.ts'
+import { PHONE_QUERY } from '../../web/src/models/winter-choice.ts'
 import { BoardContext } from '../../web/src/state/BoardProvider.tsx'
 import { changeSeasons, SeasonProvider } from '../../web/src/state/SeasonProvider.tsx'
+import { setSnowFull, slowFrames } from '../../web/src/state/snow.ts'
 import { changeWinter, resetWinter } from '../../web/src/state/winter.ts'
 import { board, item, payload } from './support/board.tsx'
 import { answers, restoreFetch, sent } from './support/fetch-answers.ts'
+import { scenesHere } from './support/parts.ts'
 
 const dom = new JSDOM('<!doctype html><body></body>', {
   url: 'http://localhost/',
@@ -42,7 +43,8 @@ const holidays = [
 ]
 let root: Root | undefined
 
-beforeAll(() => {
+beforeAll(async () => {
+  await scenesHere()
   for (const key of [
     'window',
     'document',

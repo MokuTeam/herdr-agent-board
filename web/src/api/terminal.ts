@@ -2,7 +2,8 @@
 // Server-Sent Events (EventSource sends no headers: the board's per-run token rides in the query),
 // and the POSTs that open, close, focus and type, with the X-Board header.
 import type { Translator } from '../../../src/core/types.ts'
-import { isReply, postJson, replyOf } from './client.ts'
+import { INPUT_TIMEOUT } from '../models/terminal.ts'
+import { isReply, postJson, type Reply, refusalText, replyOf } from './client.ts'
 
 /** How a POST went: the server's answer with `ok`, or why not (`timeout`: the page gave up waiting). */
 export interface TermReply {
@@ -10,6 +11,8 @@ export interface TermReply {
   error?: string
   timeout?: boolean
   aborted?: boolean
+  /** The link went before the answer: it may have been done. */
+  unknown?: boolean
   ordered?: boolean
   [extra: string]: unknown
 }
@@ -28,6 +31,8 @@ export const STREAM_CLOSED = 2
 export interface TerminalApi {
   /** The screen of session `key`'s agent pane or shell. */
   stream(key: string, target: string, token: string): TermStream
+  /** Why the server refused that stream, in words ('' when it takes it now): an EventSource does not say. */
+  why(key: string, target: string, token: string): Promise<string>
   /** POST /api/term/<key>/<target>/<op>; `timeout` (ms) gives up on it. */
   post(
     key: string,
@@ -42,10 +47,33 @@ export interface TerminalApi {
 export const termPath = (key: string, target: string, op: string): string =>
   `/api/term/${encodeURIComponent(key)}/${target}/${op}`
 
+const streamPath = (key: string, target: string, token: string): string =>
+  `${termPath(key, target, 'stream')}?t=${encodeURIComponent(token)}`
+
+/** The refusals on the way to another computer's terminal (#830): the relay's (core/master-relay.ts), the node proxy's. */
+const REFUSED: Readonly<Record<string, string>> = {
+  'master-relay-path': 'term.err.masterOld',
+  'master-relay-timeout': 'term.err.noAnswer',
+  'master-relay-unknown': 'term.err.noAnswer',
+  'master-relay-owner': 'term.err.masterOff',
+  'master-relay-remote': 'term.err.hereOnly',
+  'node-api': 'term.err.nodeApi',
+}
+
+/** A refusal's words: an unreachable computer named, an older board said so, else the answer's own. */
+function refusedText(reply: Reply, status: number, t: Translator): string {
+  const code = typeof reply.error === 'string' ? reply.error : ''
+  // An old master answers 404; 400 is the path itself, which no update changes.
+  const known = Object.hasOwn(REFUSED, code) && !(code === 'master-relay-path' && status !== 404) ? REFUSED[code] : ''
+  if (known) return t(known)
+  if (code.startsWith('master-relay-') && typeof reply.message === 'string' && reply.message) return reply.message
+  return refusalText(reply, t('err.status', { code: status }), t)
+}
+
 export function terminalApi(t: () => Translator): TerminalApi {
   return {
     stream(key, target, token) {
-      const es = new EventSource(`${termPath(key, target, 'stream')}?t=${encodeURIComponent(token)}`)
+      const es = new EventSource(streamPath(key, target, token))
       const stream: TermStream = {
         onmessage: null,
         onerror: null,
@@ -57,6 +85,19 @@ export function terminalApi(t: () => Translator): TerminalApi {
       es.onmessage = e => stream.onmessage?.({ data: String(e.data) })
       es.onerror = () => stream.onerror?.()
       return stream
+    },
+    async why(key, target, token) {
+      try {
+        const res = await fetch(streamPath(key, target, token), { signal: AbortSignal.timeout(INPUT_TIMEOUT) })
+        if (res.ok) {
+          void res.body?.cancel()
+          return ''
+        }
+        const value = await replyOf(res)
+        return refusedText(isReply(value) ? value : {}, res.status, t())
+      } catch {
+        return t()('term.err.noAnswer')
+      }
     },
     async post(key, target, op, body, timeout = 0, opts) {
       if (opts?.signal?.aborted) return { ok: false, aborted: true }
@@ -89,7 +130,8 @@ export function terminalApi(t: () => Translator): TerminalApi {
           : {
               ...r,
               ok: false,
-              error: (typeof r.error === 'string' && r.error) || t()('err.status', { code: res.status }),
+              error: refusedText(r, res.status, t()),
+              ...(r.error === 'master-relay-unknown' && { unknown: true }),
             }
       } catch (err) {
         if (callerAborted) return { ok: false, aborted: true }

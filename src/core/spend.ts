@@ -20,12 +20,27 @@ export interface SpendUsage extends ModelDay {
   profile: string | null
 }
 
+/**
+ * The same shape for every agent (#688), so counts of different agents, lanes and nodes add up: each
+ * parser maps its agent's own usage into it, and no token is in two of the first four fields.
+ *
+ *           input                       output         cacheRead                cacheWrite
+ *   claude  input_tokens                output_tokens  cache_read_input_tokens  cache_creation_input_tokens
+ *   codex   input_tokens - both caches  output_tokens  cached_input_tokens      cache_write_input_tokens
+ *   pi      input                       output         cacheRead                cacheWrite
+ *   agy     usage field 2               field 3        field 5                  field 4
+ */
 export interface SpendCounts {
+  /** Fresh input: neither read from the cache nor written to it. */
   input: number
+  /** With thinking (reasoning): every agent counts it inside its output, none beside it. */
   output: number
   cacheRead: number
+  /** All writes. The one-hour ones are a part of it, told apart only for their price. */
   cacheWrite: number
+  /** The four above, added up. */
   total: number
+  /** Requests to the model. */
   responses: number
 }
 
@@ -377,21 +392,32 @@ export function createClaudeSpendParser(opts: SpendParseOptions = {}): SpendPars
 interface CodexTotal {
   input: number
   cached: number
+  written: number
   output: number
 }
 
-function fromCodexUsage(u: Rec): { input: number; output: number; cacheRead: number; cacheWrite: number } {
-  const inTotal = nonNegInt(u.input_tokens)
-  const cached = nonNegInt(u.cached_input_tokens)
-  const output = nonNegInt(u.output_tokens)
-  // OpenAI reports cached_input_tokens as a subset of input_tokens: subtract to avoid double counting.
-  return { input: Math.max(0, inTotal - cached), output, cacheRead: cached, cacheWrite: 0 }
+const codexTotal = (u: Rec): CodexTotal => ({
+  input: nonNegInt(u.input_tokens),
+  cached: nonNegInt(u.cached_input_tokens),
+  // Codex older than July 2026 has no such field: its writes stay in the input.
+  written: nonNegInt(u.cache_write_input_tokens),
+  output: nonNegInt(u.output_tokens),
+})
+
+/**
+ * OpenAI's input_tokens has the cache's reads and writes in it: subtract both, or they count twice.
+ * The writes only split what is there, so they never make a request or a token of their own.
+ */
+function fromCodexTotal(u: CodexTotal): { input: number; output: number; cacheRead: number; cacheWrite: number } {
+  const uncached = Math.max(0, u.input - u.cached)
+  const cacheWrite = Math.min(u.written, uncached)
+  return { input: uncached - cacheWrite, output: u.output, cacheRead: u.cached, cacheWrite }
 }
 
 /**
  * Streaming parser for Codex rollout JSONL files.
  * Reads `event_msg` `token_count` records, computes deltas from cumulative `total_token_usage`
- * without double-counting duplicate `token_count` events or `cached_input_tokens`.
+ * without double-counting duplicate `token_count` events or the cache's part of `input_tokens`.
  */
 export function createCodexSpendParser(opts: SpendParseOptions = {}): SpendParser {
   const zone = opts.zone || localZone()
@@ -426,32 +452,21 @@ export function createCodexSpendParser(opts: SpendParseOptions = {}): SpendParse
 
       let delta: { input: number; output: number; cacheRead: number; cacheWrite: number }
       if (tot) {
-        const cur: CodexTotal = {
-          input: nonNegInt(tot.input_tokens),
-          cached: nonNegInt(tot.cached_input_tokens),
-          output: nonNegInt(tot.output_tokens),
+        const cur = codexTotal(tot)
+        const grown: CodexTotal = {
+          input: cur.input - (prevTotal?.input ?? 0),
+          cached: cur.cached - (prevTotal?.cached ?? 0),
+          // An older Codex that resumes the session writes the same totals without the writes: no reset.
+          written: Math.max(0, cur.written - (prevTotal?.written ?? 0)),
+          output: cur.output - (prevTotal?.output ?? 0),
         }
-        if (prevTotal) {
-          if (cur.input === prevTotal.input && cur.cached === prevTotal.cached && cur.output === prevTotal.output) {
-            return
-          }
-          if (cur.input >= prevTotal.input && cur.cached >= prevTotal.cached && cur.output >= prevTotal.output) {
-            const dInTotal = cur.input - prevTotal.input
-            const dCached = cur.cached - prevTotal.cached
-            const dOut = cur.output - prevTotal.output
-            prevTotal = cur
-            delta = { input: Math.max(0, dInTotal - dCached), output: dOut, cacheRead: dCached, cacheWrite: 0 }
-          } else {
-            // Counter reset within the rollout: take last_token_usage if available, else current total.
-            prevTotal = cur
-            delta = fromCodexUsage(last ?? tot)
-          }
-        } else {
-          prevTotal = cur
-          delta = fromCodexUsage(tot)
-        }
+        prevTotal = cur
+        // Counter reset within the rollout: take last_token_usage if available, else current total.
+        const reset = Object.values(grown).some(n => n < 0)
+        // An event that repeats the totals grows by nothing and is left out below.
+        delta = fromCodexTotal(reset ? codexTotal(last ?? tot) : grown)
       } else if (last) {
-        delta = fromCodexUsage(last)
+        delta = fromCodexTotal(codexTotal(last))
       } else {
         return
       }
@@ -506,6 +521,7 @@ export function createPiSpendParser(opts: SpendParseOptions = {}): SpendParser {
       const output = nonNegInt(u.output)
       const cacheRead = nonNegInt(u.cacheRead)
       const cacheWrite = nonNegInt(u.cacheWrite)
+      const hourWrite = nonNegInt(u.cacheWrite1h)
       const msgAt = typeof message.timestamp === 'number' && Number.isFinite(message.timestamp) ? message.timestamp : 0
       const at = msgAt > 0 ? msgAt : Date.parse(str(o.timestamp))
       if (minAt > 0 && Number.isFinite(at) && at < minAt) return
@@ -518,8 +534,9 @@ export function createPiSpendParser(opts: SpendParseOptions = {}): SpendParser {
         prev.output = Math.max(prev.output, output)
         prev.cacheRead = Math.max(prev.cacheRead, cacheRead)
         prev.cacheWrite = Math.max(prev.cacheWrite, cacheWrite)
+        prev.hourWrite = Math.max(prev.hourWrite ?? 0, hourWrite)
       } else {
-        byResponse.set(key, { day, model: str(message.model), input, output, cacheRead, cacheWrite })
+        byResponse.set(key, { day, model: str(message.model), input, output, cacheRead, cacheWrite, hourWrite })
       }
     },
     result() {

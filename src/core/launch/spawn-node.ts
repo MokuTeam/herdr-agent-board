@@ -6,6 +6,7 @@
 import { LANE_ID } from '../categories.ts'
 import { type GitIdentity, identityOf } from '../git-access.ts'
 import { DEVICE_ID, LOCAL } from '../node-key.ts'
+import { type SpawnTrail, spawnTrailOf } from '../spawn-limits.ts'
 import { SUB_ID } from '../sub-lanes.ts'
 import { hasUnprintable } from '../team.ts'
 
@@ -55,6 +56,8 @@ export interface SpawnCall {
   /** --trust (#798): the board that runs it answers Claude's folder-trust dialog for its folder. */
   trust?: true
   newFolder?: true
+  /** What the caller's limits on the node say of the start (#829); none from an older node. */
+  spawned?: SpawnTrail
   timeoutSec: number
   /** The herdr workspace label it opens in: the caller's, as the node shows it. */
   workspace: string
@@ -139,6 +142,7 @@ export function spawnCallOf(argv: readonly string[]): SpawnCall | null {
   if (!text(workspace, 200)) return null
   const facts = factsOf(raw.facts)
   if (facts === undefined) return null
+  const spawned = spawnTrailOf(raw.spawned)
   return {
     name,
     cwd,
@@ -155,17 +159,19 @@ export function spawnCallOf(argv: readonly string[]): SpawnCall | null {
     ...(subLane !== undefined && { subLane: subLane as string }),
     ...(newFolder === true && { newFolder: true as const }),
     ...(trust === true && { trust: true as const }),
+    ...(spawned && { spawned }),
   }
 }
 
 /**
  * The master's line as the node prints it. A session the master placed on this very node is one of
  * its own herdr's: its pane and herdr's name for it, as spawn-agent prints a start here, with the
- * device and the session after them. Any other line stays as the master wrote it.
+ * device and the session after them (none for one whose own id did not show in time, #1560).
+ * Any other line stays as the master wrote it.
  */
 export function nodeSideLine(line: string, self: string, herdrName: (pane: string) => string): string {
-  const m = /^pane=@([a-z0-9][a-z0-9-]*):(\S+) name=(.*) agent=\S+ device=(\S+) session=(\S+)$/.exec(line)
+  const m = /^pane=@([a-z0-9][a-z0-9-]*):(\S+) name=(.*?)(?: agent=\S+)? device=(\S+)(?: session=(\S+))?$/.exec(line)
   if (!m || m[1] !== self || m[4] !== self) return line
-  const [, , pane = '', name = '', device = '', session = ''] = m
-  return `pane=${pane} name=${name} agent=${herdrName(pane)} device=${device} session=${session}`
+  const [, , pane = '', name = '', device = '', session] = m
+  return `pane=${pane} name=${name} agent=${herdrName(pane)} device=${device}${session ? ` session=${session}` : ''}`
 }

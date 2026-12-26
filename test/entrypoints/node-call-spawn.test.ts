@@ -26,7 +26,7 @@ function dropping(): number {
   return l.port
 }
 
-const call = (cmd: 'spawn' | 'agents') => ({ cmd, argv: ['{}'], session: 's-1', lane: null, files: [] })
+const call = (cmd: 'spawn' | 'agents' | 'list') => ({ cmd, argv: ['{}'], session: 's-1', lane: null, files: [] })
 
 test('nothing on the port: not sent, for a start too', async () => {
   const port = await unusedPort()
@@ -43,4 +43,16 @@ test('a board that dropped the line: a start may have gone on, so it is an answe
     err: ['the board on this computer dropped the start: see the board before starting it again'],
   })
   expect(await callBoard(port)(call('agents'))).toBeNull()
+})
+
+test('a board that never answers: the list of sessions has no answer (#1613), another command may have gone on', async () => {
+  const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Promise<Response>(() => {}) })
+  listeners.push(server)
+  expect(await callBoard(server.port, 100)(call('agents'))).toEqual({ state: 'unreachable' })
+  expect(await callBoard(server.port, 100)(call('list'))).toEqual({
+    state: 'answered',
+    code: 1,
+    out: [],
+    err: ['the board on this computer did not answer in time'],
+  })
 })

@@ -309,69 +309,94 @@ describe('Antigravity transcript background task parsing (#676)', () => {
     ])
   })
 
-  test('pairs IsDaemon by call_id or command description when results arrive out of order, and keeps SYSTEM_MESSAGE tool order', () => {
-    // Out-of-order parallel tool calls with explicit call_id:
-    const outOfOrderById = parseAgyTail([
+  test('pairs a result with its call by the step number, as agy writes both: no call ids, any order (#717)', () => {
+    // The lines have the keys and the encoding of agy's own background runs: a call is its name and arguments,
+    // each argument JSON in a string; a result is its step number and text. The text is made up. The two
+    // commands are the same, so the description cannot tell which of them is the daemon.
+    const run = (more: Record<string, string>) => ({
+      name: 'run_command',
+      args: { CommandLine: '"node server.js"', WaitMsBeforeAsync: '500', ...more },
+    })
+    const started = (idx: number) =>
       step({
-        step_index: 1,
-        type: 'PLANNER_RESPONSE',
-        created_at: '2026-11-24T09:00:01Z',
-        tool_calls: [
-          { call_id: 'c-daemon', name: 'run_command', args: { CommandLine: '"bun dev"', IsDaemon: true } },
-          { call_id: 'c-work', name: 'run_command', args: { CommandLine: '"bun test"', toolSummary: '"Run tests"' } },
-        ],
-      }),
-      // Result for c-work arrives first!
-      step({
-        step_index: 2,
-        call_id: 'c-work',
+        step_index: idx,
+        source: 'MODEL',
         type: 'GENERIC',
         status: 'RUNNING',
-        created_at: '2026-11-24T09:00:02Z',
-        content: `Tool is running as a background task with task id: ${SID}/task-2\nTask Description: bun test`,
-      }),
-      step({
-        step_index: 3,
-        call_id: 'c-daemon',
-        type: 'GENERIC',
-        status: 'RUNNING',
-        created_at: '2026-11-24T09:00:03Z',
-        content: `Tool is running as a background task with task id: ${SID}/task-3\nTask Description: bun dev`,
-      }),
-    ])
-    expect(outOfOrderById.bgTasks?.map(t => t.id)).toEqual([`${SID}/task-2`])
-    expect(outOfOrderById.daemonBgTasks?.map(t => t.id)).toEqual([`${SID}/task-3`])
+        created_at: `2026-11-24T09:00:0${idx}Z`,
+        content: [
+          `Created At: 2026-11-24T09:00:0${idx}Z`,
+          `Tool is running as a background task with task id: ${SID}/task-${idx}`,
+          'Task Description: node server.js',
+          `Task logs are available at: file:///home/anna/.gemini/antigravity-cli/brain/${SID}/.system_generated/tasks/task-${idx}.log`,
+        ].join('\n'),
+      })
+    const response = step({
+      step_index: 1,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      tool_calls: [
+        run({ IsDaemon: 'true', toolSummary: '"Dev server"' }),
+        run({ toolSummary: '"Load test"' }),
+        { name: 'view_file', args: { AbsolutePath: '"/work/a.ts"' } },
+      ],
+    })
+    const notice = step({
+      step_index: 5,
+      source: 'SYSTEM',
+      type: 'SYSTEM_MESSAGE',
+      status: 'DONE',
+      content: '<SYSTEM_MESSAGE>\nReminder\n</SYSTEM_MESSAGE>',
+    })
+    const viewed = step({ step_index: 4, source: 'MODEL', type: 'GENERIC', status: 'DONE', content: 'one line' })
+    const orders = [
+      [started(2), started(3), viewed],
+      [viewed, started(3), started(2)],
+      [notice, started(3), viewed, started(2)],
+    ]
+    for (const results of orders) {
+      const { bgTasks, daemonBgTasks, tool } = parseAgyTail([response, ...results])
+      expect(daemonBgTasks?.map(t => [t.stepIndex, t.detail])).toEqual([[2, 'Dev server']])
+      expect(bgTasks?.map(t => [t.stepIndex, t.detail])).toEqual([[3, 'Load test']])
+      expect(tool?.pending).toBe(false)
+    }
+    // A message of the system is nobody's result: the calls stay open.
+    expect(parseAgyTail([response, notice]).tool?.pending).toBe(true)
+    // Results whose numbers fit no call (a conversation the board wrote) still close them, one each.
+    const other = [7, 8, 9].map(n => step({ step_index: n, source: 'MODEL', type: 'GENERIC', status: 'DONE' }))
+    expect(parseAgyTail([response, ...other.slice(0, 2)]).tool?.pending).toBe(true)
+    expect(parseAgyTail([response, ...other]).tool?.pending).toBe(false)
 
-    // Out-of-order parallel tool calls without call_id fall back to Task Description matching CommandLine:
-    const outOfOrderByDesc = parseAgyTail([
-      step({
-        step_index: 1,
-        type: 'PLANNER_RESPONSE',
-        created_at: '2026-11-24T09:00:01Z',
-        tool_calls: [
-          { name: 'run_command', args: { CommandLine: '"bun dev"', IsDaemon: true } },
-          { name: 'run_command', args: { CommandLine: '"bun test"', toolSummary: '"Run tests"' } },
-        ],
-      }),
-      step({
-        step_index: 2,
-        type: 'GENERIC',
-        status: 'RUNNING',
-        created_at: '2026-11-24T09:00:02Z',
-        content: `Tool is running as a background task with task id: ${SID}/task-2\nTask Description: bun test`,
-      }),
-      step({
-        step_index: 3,
-        type: 'GENERIC',
-        status: 'RUNNING',
-        created_at: '2026-11-24T09:00:03Z',
-        content: `Tool is running as a background task with task id: ${SID}/task-3\nTask Description: bun dev`,
-      }),
-    ])
-    expect(outOfOrderByDesc.bgTasks?.map(t => t.id)).toEqual([`${SID}/task-2`])
-    expect(outOfOrderByDesc.daemonBgTasks?.map(t => t.id)).toEqual([`${SID}/task-3`])
+    // Lines without step numbers answer the calls in order.
+    const bare = (line: string) => JSON.stringify({ ...JSON.parse(line), step_index: undefined })
+    const inOrder = parseAgyTail([response, started(2), started(3), viewed].map(bare))
+    expect(inOrder.daemonBgTasks?.map(t => t.detail)).toEqual(['Dev server'])
+    expect(inOrder.bgTasks?.map(t => t.detail)).toEqual(['Load test'])
+  })
 
-    // SYSTEM_MESSAGE preserves pending-tool resolution order (matches origin/main).
+  test('the tasks of an earlier read stay known when the lines read begin after them (#717)', () => {
+    const task = (n: number) => ({ id: `${SID}/task-${n}`, stepIndex: n, startedAt: 1000 * n, detail: `Task ${n}` })
+    const known = { bgTasks: [task(2), task(4)], daemonBgTasks: [task(3)] }
+    const ended = step({
+      step_index: 90,
+      source: 'SYSTEM',
+      type: 'SYSTEM_MESSAGE',
+      content: `<SYSTEM_MESSAGE>\nTask id "${SID}/task-2" finished with result:\nok\n</SYSTEM_MESSAGE>`,
+    })
+    expect(parseAgyTail([], known)).toMatchObject(known)
+    expect(parseAgyTail([ended], known).bgTasks).toEqual([task(4)])
+    // The start of the daemon is among the lines, its call is not: it stays the daemon it was.
+    const start = step({
+      step_index: 3,
+      type: 'GENERIC',
+      status: 'RUNNING',
+      content: `Tool is running as a background task with task id: ${SID}/task-3\nTask Description: bun dev`,
+    })
+    expect(parseAgyTail([start], known).daemonBgTasks).toEqual([task(3)])
+  })
+
+  test('a SYSTEM_MESSAGE with the step of a call answers it, as before', () => {
     const withSysMsg = parseAgyTail([
       step({
         step_index: 1,
@@ -467,6 +492,57 @@ describe('agyFooterTasks screen footer parser (#676)', () => {
     await Bun.sleep(10)
     expect(changes).toBe(1)
     expect(tracker.peek('a1', 'term1', t0 + 1600, onChange)).toBe(1)
+  })
+})
+
+describe('how often a footer is read (#717)', () => {
+  const screenOf = (footer: string) => ['Done', RULE, '> ', RULE, footer].join('\n')
+  /** A tracker with a poll of 1000 ms, the screens it reads and what one refresh at `now` gives. */
+  function footers(screen: () => string | null) {
+    const read: string[] = []
+    const tracker = createAgyFooterTracker(async pane => {
+      read.push(pane)
+      return screen()
+    }, 1000)
+    const refresh = async (now: number, changedAt?: number | null, pane = 'a1') => {
+      const count = tracker.peek(pane, 'term1', now, undefined, changedAt)
+      await Bun.sleep(0)
+      return count
+    }
+    return { read, refresh }
+  }
+  const T0 = 1_700_000_000_000
+
+  test('a pane whose transcript does not change is read until one read is past the change, then no more', async () => {
+    const { read, refresh } = footers(() => screenOf('? for shortcuts'))
+    for (let s = 0; s < 60; s++) await refresh(T0 + s * 1000, T0 - 500)
+    // At T0 the screen can still be behind the transcript: once more a poll later.
+    expect(read).toHaveLength(2)
+    for (let s = 60; s < 120; s++) await refresh(T0 + s * 1000, T0 + 60_000)
+    expect(read).toHaveLength(4)
+  })
+
+  test('a pane with a task on it, without a footer to read or without a transcript is read at every poll', async () => {
+    const task = footers(() => screenOf('1 task(s) · esc to cancel'))
+    const noFooter = footers(() => 'a dialog')
+    const failed = footers(() => null)
+    const noTranscript = footers(() => screenOf('? for shortcuts'))
+    for (let s = 0; s < 10; s++) {
+      for (const f of [task, noFooter, failed]) await f.refresh(T0 + s * 1000, T0 - 60_000)
+      await noTranscript.refresh(T0 + s * 1000)
+    }
+    expect([task, noFooter, failed, noTranscript].map(f => f.read.length)).toEqual([10, 10, 10, 10])
+    expect(await task.refresh(T0 + 10_000, T0 - 60_000)).toBe(1)
+  })
+
+  test('the footer of a pane the board no longer has is forgotten', async () => {
+    const { read, refresh } = footers(() => screenOf('? for shortcuts'))
+    await refresh(T0, T0 - 60_000, 'gone')
+    await refresh(T0 + 5000, T0 - 60_000, 'gone')
+    expect(read).toEqual(['gone'])
+    await refresh(T0 + 60_000, T0 - 60_000, 'other')
+    await refresh(T0 + 60_001, T0 - 60_000, 'gone')
+    expect(read).toEqual(['gone', 'other', 'gone'])
   })
 })
 

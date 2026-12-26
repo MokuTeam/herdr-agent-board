@@ -3,11 +3,12 @@
 // Codex home with the board's hooks. The threads skill on a node goes by its master's flags. Only
 // ever in a sandbox's home; the agents' programs are empty files or a stand-in that prints a version.
 import { expect, test } from 'bun:test'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { delimiter, dirname, join } from 'node:path'
-import { runInstaller } from '../../src/adapters/self-update.ts'
+import { pathToFileURL } from 'node:url'
+import type { StepResult } from '../../src/services/self-update.ts'
 import { unusedPort } from '../support/board-server.ts'
-import { enterSandbox, root, type Sandbox, sandbox } from '../support/sandbox.ts'
+import { root, type Sandbox, sandbox } from '../support/sandbox.ts'
 
 const SKILLS = ['herdr-agents', 'agent-board-team', 'agent-board-threads'] as const
 const OLD = '---\nname: x\n---\n<!-- agent-board: installed by the install action -->\nan older copy\n'
@@ -55,6 +56,19 @@ async function install(box: Sandbox, args: string[], extra: Record<string, strin
   })
   const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()])
   return { code: await proc.exited, out: `${out}${err}` }
+}
+
+/** runInstaller in a process of its own: in this one homedir() stays the real one, whatever HOME says. */
+async function runInstaller(box: Sandbox, extra: Record<string, string>): Promise<StepResult> {
+  const from = JSON.stringify(pathToFileURL(join(root, 'src/adapters/self-update.ts')).href)
+  const code = `console.log(JSON.stringify(await (await import(${from})).runInstaller(${JSON.stringify(root)})))`
+  const proc = Bun.spawn([process.execPath, '-e', code], {
+    cwd: root,
+    env: { ...box.env, ...extra },
+    stdout: 'pipe',
+    stderr: 'inherit',
+  })
+  return JSON.parse(await new Response(proc.stdout).text())
 }
 
 test('an update adds no agy hooks, skills or MCP where agy is only on the computer; a plain install still does', async () => {
@@ -148,8 +162,7 @@ test('runInstaller refreshes every Codex home with the board in it, keeps a mast
   const older = hooks.replaceAll(join(root, 'src').replaceAll('\\', '/'), '/old/agent-board/src')
   writeFileSync(join(own, 'hooks.json'), older)
 
-  enterSandbox(box, env)
-  const first = await runInstaller(root)
+  const first = await runInstaller(box, env)
   expect(first.ok, first.detail).toBe(true)
   expect(read(skillIn(own, 'agent-board-threads'))).toBe(shipped('agent-board-threads'))
   expect(read(own, 'hooks.json')).not.toContain('/old/agent-board')
@@ -162,12 +175,30 @@ test('runInstaller refreshes every Codex home with the board in it, keeps a mast
   expect((await install(box, ['--codex'], env)).code).toBe(0)
   const unnamed = read(plain, 'hooks.json')
   writeFileSync(join(own, 'hooks.json'), `${hooks}broken`)
-  const second = await runInstaller(root)
+  const second = await runInstaller(box, env)
   expect(second.ok, second.detail).toBe(true)
   expect(second.detail).toContain(`Codex hooks in ${own}: not changed: `)
   expect(read(plain, 'hooks.json')).toBe(unnamed)
   expect(second.detail).toContain(`in ${join(plain, 'hooks.json')}`)
 }, 90_000)
+
+test('a dedicated Codex home that is ~/.codex in another spelling: the update says so and changes no hook there (#1538)', async () => {
+  const box = await sandbox()
+  const own = join(box.dir, 'codex own')
+  const global = join(box.env.HOME as string, '.codex')
+  boardConfig(box)
+  expect((await install(box, ['--codex', '--codex-home', own])).code).toBe(0)
+  // As a version before left it: the hooks of a dedicated home, with their names, in ~/.codex itself.
+  renameSync(own, global)
+  const hooks = read(global, 'hooks.json').replaceAll(join(root, 'src').replaceAll('\\', '/'), '/old/agent-board/src')
+  writeFileSync(join(global, 'hooks.json'), hooks)
+  boardConfig(box, { codexHome: `${global}/` })
+  const update = await runInstaller(box, {})
+  expect(update.ok, update.detail).toBe(true)
+  expect(update.detail).toContain(`Codex hooks in ${global}/: not changed: `)
+  expect(update.detail).toContain('the dedicated Codex home is the global one')
+  expect(read(global, 'hooks.json')).toBe(hooks)
+}, 60_000)
 
 test('board doctor has a line per installed agent: which board skills it has, and the install that puts them right', async () => {
   const box = await sandbox()

@@ -13,7 +13,7 @@ import {
 } from 'node:fs'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { useLanguage } from '../../src/core/lang.ts'
 import { sameDir } from '../../src/core/launch/names.ts'
@@ -21,8 +21,10 @@ import { defaultProfileDir, mergeProfiles, profileSet } from '../../src/core/pro
 import type { Item } from '../../src/core/types.ts'
 import { checkRequest } from '../../src/services/launch/request.ts'
 import { spareWorktreeRootTab, worktreeSubdir } from '../../src/services/launch/run.ts'
+import { codexHome, hooksQuestion, LOCKED_CONFIG, trustIn } from '../support/codex-hooks.ts'
 import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
 import { agyTrustScreen, codexTrustScreen, trustScreen } from '../support/trust-screen.ts'
+import { stateFolder } from '../support/tunnel-board.ts'
 
 // biome-ignore lint/correctness/useHookAtTopLevel: a language setter, not a React hook
 useLanguage('en')
@@ -570,6 +572,12 @@ test('a new session through herdr (launch.agent): a tab in the chosen workspace,
   ])
   // The card existed before Claude did, so its first brief already names the lane.
   assert.equal(cardOf(box.cards, sid).category, 'acme')
+  // Its id is known from the start: no card waits on its pane, and herdr is not asked about it (#1506).
+  assert.equal(existsSync(join(box.cards, 'pane-wA_p9.json')), false)
+  assert.equal(
+    calls.some(a => a[0] === 'pane' && a[1] === 'get'),
+    false,
+  )
   assert.equal((await board()).launches.length, 1)
   noEnv(box)
 }, 30_000)
@@ -1399,6 +1407,36 @@ test('#831: after the folder Codex asks about its hooks: the card says it waits 
   assert.equal((await launched(id)).state, 'done')
   assert.deepEqual([keysSent(box), promptsSent(box)], [['wA:p9 enter'], ['wA:p9 Run checks.']])
 }, 30_000)
+
+test("#1565: a Codex start has the board's own hooks trusted before it; at a question about them all the same the card waits and no key goes", async () => {
+  let home = ''
+  const { box, board, launched, started } = await boardServer({}, b => {
+    const env = codexOnPath(b)
+    home = codexHome(env.CODEX_HOME, { foreign: ['Stop'], config: '' })
+    return env
+  })
+  const dir = join(box.dir, 'our hooks')
+  mkdirSync(dir)
+  box.state(codexReady(dir))
+  assert.equal((await launched(await started(codexStart(dir)))).state, 'done')
+  const trusted = Object.keys(trustIn(home))
+  assert.equal(trusted.length, 3)
+  assert.equal(
+    trusted.some(key => key.endsWith(':stop:0:0')),
+    false,
+  )
+  // A config.toml the board cannot edit: ours alone are asked about, and the owner answers.
+  codexHome(home, { config: LOCKED_CONFIG })
+  const question = { text: hooksQuestion(3) }
+  const before = promptsSent(box)
+  for (const status of ['blocked', 'idle'] as const) {
+    box.state({ ...codexHeld(dir, status), 'pane read': question, 'agent read': question })
+    const id = await started(codexStart(dir))
+    await launchState(board, id, l => l?.state === 'waiting', `${status}: never asked the owner`)
+    await sleep(200)
+    assert.deepEqual([keysSent(box), promptsSent(box)], [[], before], status)
+  }
+}, 40_000)
 
 test('#831: a Codex herdr calls idle before its question is drawn, or whose screen cannot be read, gets no first message yet', async () => {
   for (const [what, read] of [
@@ -2613,6 +2651,264 @@ test('Codex from the window with codexHome in config.json: the tab gets CODEX_HO
       .filter(a => a[0] === 'tab' && a[1] === 'create')
       .at(-1) ?? []
   assert.equal(claudeTab.join(' ').includes('CODEX_HOME'), false)
+}, 60_000)
+
+test('#1571: a new Codex in a worktree or a linked workspace herdr has just opened gets codexHome in a tab of its own; without it, and for Claude, the first pane is taken as before', async () => {
+  const S = '01a1e9a1-0037-7510-b480-5ee1c3f01e5d'
+  const own = (agent: string, dedicated: boolean) => agent === 'codex' && dedicated
+  for (const [what, place, agent, dedicated] of [
+    ['worktree', 'worktree', 'codex', true],
+    ['linked workspace', 'open', 'codex', true],
+    ['no codexHome', 'worktree', 'codex', false],
+    ['no codexHome, linked workspace', 'open', 'codex', false],
+    ['Claude', 'worktree', 'claude', true],
+  ] as const) {
+    const homeIn = (box: Sandbox) => join(box.dir, 'herdr codex 100%')
+    // With launch.agent the board offers no Codex.
+    const launch = agent === 'claude' ? LINKED.launch : { linkedWorkspaces: true }
+    const cfg = (box: Sandbox) => ({ launch, ...(dedicated && { codexHome: homeIn(box) }) })
+    let usual = ''
+    const { box, started, launched } = await boardServer(cfg, b => {
+      const env = codexOnPath(b)
+      usual = codexHome(env.CODEX_HOME)
+      return { ...env, PATH: `${env.PATH}${delimiter}${process.env.PATH ?? ''}` }
+    })
+    writeConfig(box, cfg(box))
+    codexHome(homeIn(box))
+    const repo = join(box.dir, 'Repo проект')
+    mkdirSync(repo)
+    const git = (...args: string[]) =>
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], {
+        cwd: repo,
+        stdio: 'pipe',
+      })
+    git('init', '-q', '-b', 'main')
+    git('commit', '-q', '--allow-empty', '-m', 'init')
+    const opened = {
+      result: {
+        already_open: false,
+        workspace: { workspace_id: 'wN', label: 'EA-1' },
+        tab: { tab_id: 'wN:t1' },
+        root_pane: { pane_id: 'wN:p1', terminal_id: 'term-1' },
+      },
+    }
+    box.state({
+      ...HERDR,
+      'worktree create': opened,
+      'worktree open': opened,
+      'pane list': { result: { panes: [{ pane_id: 'wN:p1', agent: null, tab_id: 'wN:t1', terminal_id: 'term-1' }] } },
+      ...(agent === 'codex' && {
+        'agent get': { result: { agent: { agent, agent_session: { value: S }, agent_status: 'idle' } } },
+        'agent read': { text: '› ' },
+      }),
+    })
+    const l = await launched(
+      await started({
+        name: 'EA-1',
+        cwd: repo,
+        category: 'acme',
+        ...(agent === 'codex' && { agent }),
+        ...(place === 'worktree'
+          ? { workspace: { id: 'wA' }, worktree: { branch: 'EA-1' } }
+          : { workspace: { create: 'EA-1' } }),
+      }),
+    )
+    assert.equal(l.state, 'done', `${what}: ${l.error}`)
+    assert.equal(l.workspaceId, 'wN', what)
+    const start = callOf(box, 'agent', 'start')
+    const pane = start[start.indexOf('--pane') + 1]
+    const tabs = box.calls().filter(a => a[0] === 'tab' && a[1] === 'create')
+    const closed = box.calls().some(a => a.join(' ') === 'tab close wN:t1')
+    const renamed = box.calls().filter(a => a[0] === 'tab' && a[1] === 'rename')
+    // Only the tab the session runs in has its name (#1588): one opened for it is made with it.
+    assert.deepEqual(renamed, own(agent, dedicated) ? [] : [['tab', 'rename', 'wN:t1', 'EA-1']], what)
+    const trusted = (dir: string) => existsSync(join(dir, 'config.toml')) && Object.keys(trustIn(dir)).length === 3
+    if (own(agent, dedicated)) {
+      assert.equal(pane, 'wA:p9', what)
+      assert.equal(tabs.length, 1, what)
+      assert.equal(tabs[0]?.[tabs[0].indexOf('--workspace') + 1], 'wN', what)
+      assert.deepEqual(tabs[0]?.slice(-3), ['--env', `CODEX_HOME=${homeIn(box)}`, '--no-focus'], what)
+      // The tab it came with goes as after a profile's start: a linked workspace's only on Windows (#888).
+      assert.equal(closed, place === 'worktree' || process.platform === 'win32', what)
+    } else assert.deepEqual([pane, tabs, closed], ['wN:p1', [], false], what)
+    // Our hooks are trusted in the home the session runs in, and in no other.
+    assert.deepEqual(
+      [trusted(homeIn(box)), trusted(usual)],
+      [own(agent, dedicated), agent === 'codex' && !dedicated],
+      what,
+    )
+  }
+}, 120_000)
+
+test('#1588: a Claude start in a tab of its own leaves the name of the tab its workspace came with; one that takes that tab names it', async () => {
+  for (const [place, profile] of [
+    ['linked workspace', 'work'],
+    ['worktree that exists', 'work'],
+    ['linked workspace', 'default'],
+    ['worktree that exists', 'default'],
+  ] as const) {
+    const what = `${place}, ${profile}`
+    const { box, started, launched } = await boardServer(b => ({ ...LINKED, ...PROFILES(b) }), {
+      PATH: process.env.PATH ?? '',
+    })
+    const repo = join(box.dir, 'Repo')
+    mkdirSync(repo)
+    const git = (...args: string[]) =>
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], {
+        cwd: repo,
+        stdio: 'pipe',
+      })
+    git('init', '-q', '-b', 'main')
+    git('commit', '-q', '--allow-empty', '-m', 'init')
+    if (place !== 'linked workspace') git('worktree', 'add', '-q', '-b', 'EA-1', join(box.dir, 'Repo-wt', 'EA-1'))
+    box.state({
+      ...HERDR,
+      'worktree open': {
+        result: {
+          already_open: false,
+          workspace: { workspace_id: 'wN', label: 'EA-1' },
+          tab: { tab_id: 'wN:t1' },
+          root_pane: { pane_id: 'wN:p1', terminal_id: 'term-1' },
+        },
+      },
+      'pane list': { result: { panes: [{ pane_id: 'wN:p1', agent: null, tab_id: 'wN:t1', terminal_id: 'term-1' }] } },
+    })
+    const l = await launched(
+      await started({
+        name: 'EA-1',
+        cwd: repo,
+        category: 'acme',
+        profile,
+        ...(place === 'linked workspace'
+          ? { workspace: { create: 'EA-1' } }
+          : { workspace: { id: 'wA' }, worktree: { branch: 'EA-1' } }),
+      }),
+    )
+    assert.equal(l.state, 'done', `${what}: ${l.error}`)
+    const tabs = (verb: string) => box.calls().filter(a => a[0] === 'tab' && a[1] === verb)
+    const labels = tabs('create').map(a => a[a.indexOf('--label') + 1])
+    const own = profile === 'work'
+    assert.deepEqual([labels, tabs('rename')], own ? [['EA-1'], []] : [[], [['tab', 'rename', 'wN:t1', 'EA-1']]], what)
+    // Which one goes is as it was: a linked workspace's bare tab only on Windows (#888).
+    const goes = own && place === 'linked workspace' && process.platform === 'win32'
+    assert.deepEqual(tabs('close'), goes ? [['tab', 'close', 'wN:t1']] : [], what)
+  }
+}, 120_000)
+
+test('#1594: launch.command gets no tab from the board in a workspace herdr opens for it; the empty first one goes, one that was open stays', async () => {
+  for (const [place, profile, envFile] of [
+    ['linked workspace', 'work', false],
+    ['linked workspace', 'default', true],
+    ['linked workspace', 'default', false],
+    ['linked workspace already open', 'work', false],
+    ['worktree that exists', 'work', false],
+    ['new worktree', 'work', false],
+  ] as const) {
+    const what = `${place}, ${profile}${envFile ? ', env file' : ''}`
+    const box0 = await sandbox()
+    const record = join(box0.dir, 'launcher.json')
+    const command = [process.execPath, launcher, record, '-Name', '{name}', '-Workspace', '{workspace}']
+    const { box, started, launched } = await boardServer(
+      b => ({ launch: { command, linkedWorkspaces: true }, ...PROFILES(b) }),
+      { PATH: process.env.PATH ?? '' },
+    )
+    if (envFile) {
+      const env = join(stateFolder(box), 'node', 'env')
+      mkdirSync(env, { recursive: true })
+      writeFileSync(join(env, 'default.env'), 'DOCS=1\n')
+    }
+    const repo = join(box.dir, 'Repo')
+    mkdirSync(repo)
+    const git = (...args: string[]) =>
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], {
+        cwd: repo,
+        stdio: 'pipe',
+      })
+    git('init', '-q', '-b', 'main')
+    git('commit', '-q', '--allow-empty', '-m', 'init')
+    if (place === 'worktree that exists') git('worktree', 'add', '-q', '-b', 'EA-1', join(box.dir, 'Repo-wt', 'EA-1'))
+    const wasOpen = place === 'linked workspace already open'
+    const opened = {
+      result: {
+        already_open: wasOpen,
+        workspace: { workspace_id: 'wN', label: 'EA-1' },
+        tab: { tab_id: 'wN:t1' },
+        root_pane: { pane_id: 'wN:p1', terminal_id: 'term-1' },
+      },
+    }
+    box.state({
+      ...HERDR,
+      'worktree create': opened,
+      'worktree open': opened,
+      'pane list': { result: { panes: [{ pane_id: 'wN:p1', agent: null, tab_id: 'wN:t1', terminal_id: 'term-1' }] } },
+    })
+    const l = await launched(
+      await started({
+        name: 'EA-1',
+        cwd: repo,
+        category: 'acme',
+        profile,
+        ...(place.startsWith('linked')
+          ? { workspace: { create: 'EA-1' } }
+          : { workspace: { id: 'wA' }, worktree: { branch: 'EA-1' } }),
+      }),
+    )
+    assert.equal(l.state, 'done', `${what}: ${l.error}`)
+    assert.equal(l.pane, 'wT:p7', what)
+    // The launcher is told the workspace and the profile, as before.
+    const ran = JSON.parse(readFileSync(record, 'utf8'))
+    assert.deepEqual([ran.workspace, ran.configDir], ['wN', profile === 'work' ? workDirOf(box) : null], what)
+    const tabs = (verb: string) => box.calls().filter(a => a[0] === 'tab' && a[1] === verb)
+    assert.deepEqual([tabs('create'), tabs('rename')], [[], []], what)
+    assert.deepEqual(tabs('close'), wasOpen ? [] : [['tab', 'close', 'wN:t1']], what)
+  }
+}, 120_000)
+
+test('#1588: a Codex gets the variables of the node’s env file beside CODEX_HOME of its own home, none of a Claude profile’s, and no value reaches an error or a log', async () => {
+  const CANARY = 'Bearer c4n4ry x'
+  const S = '01a1e9a1-0037-7510-b480-5ee1c3f01e5f'
+  for (const dedicated of [true, false]) {
+    const homeIn = (box: Sandbox) => join(box.dir, 'herdr codex 100%')
+    const cfg = (box: Sandbox) => ({ ...PROFILES(box), ...(dedicated && { codexHome: homeIn(box) }) })
+    const { box, proc, board, started, launched } = await boardServer(cfg, codexOnPath)
+    writeConfig(box, cfg(box))
+    const env = join(stateFolder(box), 'node', 'env')
+    const theirs = join(box.dir, 'home in the file')
+    mkdirSync(env, { recursive: true })
+    writeFileSync(
+      join(env, 'default.env'),
+      `CODEX_HOME='${theirs}'\nMCP_DOCS_AUTHORIZATION='${CANARY}'\nCLAUDE_CONFIG_DIR=/elsewhere\n`,
+    )
+    writeFileSync(join(env, 'work.env'), 'WORK_ONLY=1\n')
+    const herdr = {
+      ...HERDR,
+      'agent get': { result: { agent: { agent: 'codex', agent_session: { value: S }, agent_status: 'idle' } } },
+      'agent read': { text: '› ' },
+    }
+    box.state(herdr)
+    const dir = join(box.dir, 'Codex')
+    mkdirSync(dir)
+    const job = { cwd: dir, category: 'acme', workspace: { id: 'wA' }, agent: 'codex', profile: 'work' }
+    const l = await launched(await started({ ...job, name: 'Codex env' }))
+    assert.equal(l.state, 'done', l.error)
+    const tab = callOf(box, 'tab', 'create')
+    const given = tab.flatMap((a, i) => (tab[i - 1] === '--env' ? [a] : [])).sort()
+    // The home is config.json's codexHome or Codex's own, never the file's: the board looks in no other (#1593).
+    const home = dedicated ? [`CODEX_HOME=${homeIn(box)}`] : []
+    assert.deepEqual(given, [...home, `MCP_DOCS_AUTHORIZATION=${CANARY}`])
+    // herdr's words that quote what it was given.
+    box.state({ ...herdr, 'tab create': { error: `bad argument MCP_DOCS_AUTHORIZATION=${CANARY}` } })
+    const failed = await launched(await started({ ...job, name: 'Codex fails' }))
+    assert.equal(failed.state, 'failed')
+    assert.match(failed.error, /bad argument MCP_DOCS_AUTHORIZATION=/)
+    const page = JSON.stringify(await board())
+    proc.kill()
+    const { stdout, stderr } = await proc.exited
+    const said = [page, stdout, stderr, JSON.stringify(proc.messages)].join('\n')
+    assert.match(said, /launch Codex fails .*bad argument/)
+    assert.match(said, /CODEX_HOME in default\.env is left out for a Codex/)
+    assert.equal(said.includes('c4n4ry') || said.includes('home in the file'), false)
+  }
 }, 60_000)
 
 test('the new-session window is told the board’s default: launch.default when the board offers that agent, else Claude Code', async () => {

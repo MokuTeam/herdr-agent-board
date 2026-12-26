@@ -28,9 +28,10 @@ import {
   worktreeCreate,
   worktreeOpen,
 } from '../../adapters/herdr.ts'
-import { readNodeEnv } from '../../adapters/node-env.ts'
+import { readCodexNodeEnv, readNodeEnv } from '../../adapters/node-env.ts'
 import { knobMs, pause } from '../../adapters/pacing.ts'
 import { run } from '../../adapters/process.ts'
+import { forgetProfilePane } from '../../adapters/profile-panes.ts'
 import { START_CANCELLED, type StartGate } from '../../adapters/start-gate.ts'
 import { cliWakeHerdr } from '../../adapters/wake-herdr.ts'
 import { AGY_AGENT } from '../../core/agy.ts'
@@ -60,15 +61,24 @@ import { forkCard } from '../../core/links.ts'
 import { nodeConfig, nodesConfig } from '../../core/nodes.ts'
 import { PI_AGENT } from '../../core/pi.ts'
 import type { LaunchPlace } from '../../core/placement.ts'
-import { SESSION_ID, sessionReportArgs } from '../../core/resume.ts'
+import { reportSeq, SESSION_ID, sessionReportArgs } from '../../core/resume.ts'
+import type { SpawnTrail } from '../../core/spawn-limits.ts'
 import { START_WAIT_MAX_SEC, type StartWait } from '../../core/start-gate.ts'
 import { subLanePatch } from '../../core/sub-lanes.ts'
-import type { Item, LaunchFailure, LaunchState, LaunchStep, TrustTarget } from '../../core/types.ts'
+import type { LaunchFailure, LaunchState, LaunchStep, TrustTarget } from '../../core/types.ts'
 import { wakeConfig } from '../../core/wake/config.ts'
 import type { Deps } from '../deps.ts'
 import { folderName } from '../node/checkout.ts'
 import { largeResume } from '../wake/resume-large.ts'
-import { LaunchError, type LaunchEvents, launcherFor, notePane, openInProfile } from './launcher.ts'
+import {
+  codexEnv,
+  LaunchError,
+  type LaunchEvents,
+  type Launcher,
+  launcherFor,
+  notePane,
+  openInProfile,
+} from './launcher.ts'
 import { projectFolders } from './project-folders.ts'
 import { agyRename, claudeRename, inputEmpty, piName, screenNow, takenNames, typeLine } from './prompt.ts'
 import type { LaunchRequest } from './request.ts'
@@ -89,8 +99,6 @@ export interface Launch extends LaunchRequest {
   step: LaunchStep
   startedAt: number
   doneAt: number | null
-  /** The panes on the board when it started: one matched to it while its launcher runs is new. */
-  knownPanes: Set<string | null>
   pane: string | null
   /**
    * The terminal `pane` held when the board opened it, null when unknown (an older herdr, a pane a
@@ -105,10 +113,14 @@ export interface Launch extends LaunchRequest {
   sessionGiven: string | null
   /** A verifier's start (#492): under `sessionGiven` or not at all (launcher.ts refuses otherwise). */
   exactSession?: boolean
+  /** A node's start from its master (#1574): the id the master has it by; none from an older one. */
+  asked?: string
   /** A master's start (#504, services/nodes/placer.ts): where it goes, as its card shows it; absent without `nodes`. */
   place?: LaunchPlace
   /** spawn-agent on a node (#760): what the node read of its folder (`remote`), for the placer's rule. */
   originFacts?: NodeFolderFacts
+  /** A session's start (#829): what its caller's limits say of it; absent for the owner's. */
+  spawned?: SpawnTrail
   /** The key whose card has its lane. */
   carded: string | null
   /** Why it waits for its turn to start (#1207, core/start-gate.ts), while it does. */
@@ -117,6 +129,8 @@ export interface Launch extends LaunchRequest {
   /** The terminal of `rootPane` when herdr said, else null. */
   rootTerminal: string | null
   rootTab: string | null
+  /** `rootPane` is in a tab the board opened for it beside `rootTab` (launcher.ts LaunchContext). */
+  ownTab?: boolean
   /** A tab the worktree came with, left over once the profile's own tab was opened. */
   spareTab: string | null
   /** The pane `spareTab` came with and its terminal, as herdr said when it opened the tab. */
@@ -134,15 +148,10 @@ export interface Launch extends LaunchRequest {
 }
 
 /**
- * A new launch for a checked request; `items`: the board as it is now; `resume`: the session it
- * resumes; `fork`: the session whose conversation it starts with.
+ * A new launch for a checked request; `resume`: the session it resumes; `fork`: the session whose
+ * conversation it starts with.
  */
-export function newLaunch(
-  request: LaunchRequest,
-  items: Item[],
-  resume: string | null = null,
-  fork: string | null = null,
-): Launch {
+export function newLaunch(request: LaunchRequest, resume: string | null = null, fork: string | null = null): Launch {
   return {
     ...request,
     id: randomUUID().slice(0, 8),
@@ -152,7 +161,6 @@ export function newLaunch(
     step: 'prepare',
     startedAt: Date.now(),
     doneAt: null,
-    knownPanes: new Set(items.map(i => i.pane)),
     pane: null,
     terminal: null,
     key: null,
@@ -188,7 +196,7 @@ const messageOf = (err: unknown): string => (err instanceof Error ? err.message 
 /** How long the trust dialog has to go after its Enter, before the card asks again (#805). */
 const TRUST_TAKES_MS = 10_000
 /** How long a launch waits for a dialog to be answered in its terminal, as for any dialog on the way up. */
-const DIALOG_WAIT_MS = 15 * 60_000
+export const DIALOG_WAIT_MS = 15 * 60_000
 /** How long continuous idle without an input box (or resume question) is waited out before counting as ready (#1295). */
 const RESUME_IDLE_WAIT_MS = 60_000
 const ready = (agent: HerdrAgent | null): boolean => agent?.status === 'idle' || agent?.status === 'done'
@@ -313,6 +321,17 @@ export function launchRunner({
     }
   }
 
+  // With `nodes` the board's own spawn-agent is marked as its child, so it never asks the board back (#505).
+  const launcherOf = (l: Launch): Launcher =>
+    launcherFor(deps.cfg.launch, {
+      resume: !!l.resume,
+      fork: !!l.fork,
+      ...(nodesConfig(deps.cfg.nodes) !== null && { mark: true }),
+      ...(l.codexFork && { codexFork: l.codexFork }),
+      ...(l.agyFork && { agyFork: l.agyFork }),
+      codex: l.agent === CODEX_AGENT,
+    })
+
   async function runLaunchNow(l: Launch): Promise<void> {
     if (aborted(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
     const node = nodeConfig(deps.cfg.node)
@@ -325,7 +344,8 @@ export function launchRunner({
     // The profile's env file (#507): each tab, workspace and launcher opened for it gets those
     // variables. Read on every board, node or master: a node made the master by a handover keeps the
     // file and its sessions still need it (#824). No file, nothing changes.
-    l.nodeEnv = readNodeEnv(l.profile, deps.log)
+    // A Codex has no Claude profile: it gets the default one's file, as from spawn-agent (#1588).
+    l.nodeEnv = l.agent === CODEX_AGENT ? readCodexNodeEnv(deps.log) : readNodeEnv(l.profile, deps.log)
     const compactCard = l.resume ? readCard(l.resume) : l.sessionGiven ? readCard(l.sessionGiven) : null
     l.compactWindow = l.agent === CLAUDE_AGENT ? compactWindowTokens(compactCard, deps.cfg.compact) : null
     // A resumed one has its id and its card already; the card is told the profile it is meant to
@@ -365,15 +385,7 @@ export function launchRunner({
         if (ws.pane) notePane(l, ws.pane, ws.terminal)
       }
     }
-    // With `nodes` the board's own spawn-agent is marked as its child, so it never asks the board back (#505).
-    const launcher = launcherFor(deps.cfg.launch, {
-      resume: !!l.resume,
-      fork: !!l.fork,
-      ...(nodesConfig(deps.cfg.nodes) !== null && { mark: true }),
-      ...(l.codexFork && { codexFork: l.codexFork }),
-      ...(l.agyFork && { agyFork: l.agyFork }),
-      codex: l.agent === CODEX_AGENT,
-    })
+    const launcher = launcherOf(l)
     if (aborted(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
     const r = await launcher.start(l, events(l))
     if (aborted(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
@@ -424,22 +436,27 @@ export function launchRunner({
   /**
    * The launch's own tab in a workspace herdr opened: the first one when it leaves the env alone,
    * else a tab of its own with the profile's env (worktree open/create take no --env), a node's env
-   * file's variables too (#507). A workspace that was already open keeps its first tab: its pane may
-   * hold a session already.
+   * file's variables too (#507), or a Codex home of its own (#1571). A workspace that was already open
+   * keeps its first tab: its pane may hold a session already. `launch.command` opens its own tab and
+   * is told of none, so none is opened for it (#1594); the first one goes once it has said its pane.
    */
   async function openLaunchTab(l: Launch, ws: HerdrWorktree, spareRootTab: boolean): Promise<void> {
     l.rootTab = ws.alreadyOpen ? null : ws.tab
     const vars = !!l.nodeEnv && Object.keys(l.nodeEnv).length > 0
     const hasCompact = l.agent === CLAUDE_AGENT && l.compactWindow != null
-    if (l.configDir === null && !vars && !hasCompact && !ws.alreadyOpen && !(l.agent === CODEX_AGENT && l.resume)) {
+    const command = launcherOf(l).kind === 'command'
+    if (!ws.alreadyOpen && (command || (l.configDir === null && !vars && !hasCompact && !codexEnv(l)))) {
       l.rootPane = ws.pane
       l.rootTerminal = ws.terminal
-      if (ws.pane) notePane(l, ws.pane, ws.terminal)
+      // Opened with no env, whatever the launch's profile.
+      if (ws.pane) forgetProfilePane(ws.pane)
       return
     }
+    if (command) return
     const opened = await openInProfile(l, env => tabCreateRoot(ws.id, l.cwd, l.label, env))
     l.rootPane = opened.pane
     l.rootTerminal = opened.terminal
+    l.ownTab = true
     if (spareRootTab && ws.tab && !ws.alreadyOpen) {
       l.spareTab = ws.tab
       l.spareRoot = { pane: ws.pane, terminal: ws.terminal }
@@ -681,7 +698,7 @@ export function launchRunner({
     if (kind !== CLAUDE_AGENT || !l.pane || !l.sessionId || !SESSION_ID.test(l.sessionId)) return
     const current = agent !== undefined ? agent : await agentNow(l).catch(() => null)
     if (current?.session) return
-    await herdrText(sessionReportArgs(l.pane, l.sessionId, Date.now()), 5000).catch(() => {})
+    await herdrText(sessionReportArgs(l.pane, l.sessionId, reportSeq()), 5000).catch(() => {})
   }
 
   /** Wait until the launch's agent waits for input; what herdr then says of it. */

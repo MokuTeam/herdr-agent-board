@@ -1,5 +1,5 @@
-// The setup note, the logic without a page: when the toolbar shows it, the list's order, the
-// command that fixes several things shown once on top, and where the list hangs from the note.
+// The setup note, the logic without a page: when the Status popover shows it, the list's order, the
+// command that fixes several things shown once on top, and where the list hangs from the Status button.
 // The server checks (src/core/setup.ts) and sends `setup: { todo, sig }` with the board.
 import type { SetupCheck, SetupLevel, SetupSummary } from '../../../src/core/setup.ts'
 

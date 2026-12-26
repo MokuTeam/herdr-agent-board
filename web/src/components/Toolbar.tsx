@@ -17,7 +17,6 @@ import type { SegmentPicks } from '../hooks/useSegmentPicks.ts'
 import type { SettingsMenu } from '../hooks/useSettingsMenu.ts'
 import type { SetupNoteState } from '../hooks/useSetupNote.ts'
 import { useToolbarCollapse } from '../hooks/useToolbarCollapse.ts'
-import type { ToolbarMenu } from '../hooks/useToolbarMore.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
 import { narrowIdle } from '../models/board-view.ts'
 import { deviceOptions, pickedDevice } from '../models/devices.ts'
@@ -41,6 +40,7 @@ import { NextAttention } from './NextAttention.tsx'
 import { ProfileSwitch } from './ProfileSwitch.tsx'
 import { StatusControl } from './StatusControl.tsx'
 import { Summary } from './Summary.tsx'
+import { UpdateWaits } from './UpdateWaits.tsx'
 
 export interface ToolbarProps {
   /** The status/usage button, which the popover is placed under and gives focus back to. */
@@ -54,7 +54,6 @@ export interface ToolbarProps {
   onWake?: () => void
   settings?: SettingsMenu
   picks?: SegmentPicks
-  more?: ToolbarMenu
   onTodos?: () => void
   onTime?: () => void
   onTeam?: () => void
@@ -334,6 +333,7 @@ export function Toolbar({
         {t(canEdit ? 'mobile.readOnly' : 'live.off')}
       </p>
       <NodeMasterBanner />
+      <UpdateWaits />
       {data?.workdesk && (
         <p className="workdesk-status" role="status">
           {t('workdesk.status', {

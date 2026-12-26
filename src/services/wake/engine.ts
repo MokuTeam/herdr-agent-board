@@ -98,7 +98,16 @@ import {
   type WakeSessions,
 } from '../../core/wake/sessions.ts'
 import type { TelegramStatus } from '../../core/wake/status.ts'
-import { type AgyOps, type AgyWakeOutcome, type CodexOps, defaultAgyOps, putAgyToSleep, wakeAgy } from './agy.ts'
+import { awayRefusal } from '../switch-held.ts'
+import {
+  type AgyOps,
+  type AgyWakeOutcome,
+  type CodexOps,
+  defaultAgyOps,
+  putAgyToSleep,
+  retryCodexLock,
+  wakeAgy,
+} from './agy.ts'
 import { defaultCodexOps } from './codex.ts'
 import { type Follow, followFiles } from './follow.ts'
 import {
@@ -269,7 +278,7 @@ export interface WakeEngine {
   held(pane: string): boolean
   /** Puts the idle sessions due to sleep, at most maxPerRound, while wake and its reaper are on. */
   reapRound(): Promise<void>
-  /** The reaper's verdict for every Claude and agy pane (--reap-dry). */
+  /** The reaper's verdict for every Claude, agy and Codex pane (--reap-dry). */
   plan(): Promise<ReapEntry[]>
   /** Wakes, sleeps and deliveries under way. */
   busy(): number
@@ -1652,12 +1661,15 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
   }
 
   async function codexUpAnswer(up: HerdrSnapshot['panes'][number]): Promise<TargetAnswer> {
-    const locked = codexOpenElsewhere(await deps.herdr.screen(up.pane_id).catch(() => ''))
     const name = up.terminal_title_stripped ?? ''
-    if (locked) {
-      const error = 'this conversation is open in another app'
-      const label = codexName(up.agent_session?.value ?? '', up)
-      deps.log(`existing pane ${up.pane_id} for ${label} (codex) is locked: ${error}`)
+    const id = up.agent_session?.value ?? ''
+    const timeoutMs = deps.settings().wakeTimeoutSec * 1000
+    const locked = codexOpenElsewhere(await deps.herdr.screen(up.pane_id).catch(() => ''))
+    const again = locked ? await retryCodexLock(codexIO(), up.pane_id, id, { ...timing, timeoutMs }) : null
+    if (again && !again.ok) {
+      const { error } = again
+      const label = codexName(id, up)
+      if (again.why === 'locked') deps.log(`existing pane ${up.pane_id} for ${label} (codex) is locked: ${error}`)
       deps.log(`${label} (codex) did not wake: ${error}`)
       return { ok: false, error }
     }
@@ -1782,10 +1794,30 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     return plan
   }
 
+  /**
+   * What keeps a Codex pane idle for `idleMs` up, null when it is due: the one rule a round
+   * (dueCodex) and --reap-dry (codexPlanOf) go by.
+   */
+  function codexKept(
+    snap: HerdrSnapshot,
+    pane: HerdrSnapshot['panes'][number],
+    id: string,
+    idleMs: number | undefined,
+  ): { reason: string; waiting?: true } | null {
+    const reaper = deps.settings().reaper
+    if (pane.agent_status !== 'idle' && pane.agent_status !== 'done')
+      return { reason: `herdr says ${pane.agent_status ?? 'unknown'}` }
+    if (idleMs === undefined) return { reason: 'idle time unknown' }
+    if (idleMs < reaper.idleMinutes * 60_000)
+      return { reason: `idle ${Math.floor(idleMs / 60_000)} min`, waiting: true }
+    if (tabFocused(snap, pane.pane_id)) return { reason: 'focused' }
+    const names = [codexName(id, pane), workspaceLabel(snap, pane.workspace_id), pane.terminal_title_stripped]
+    return matchesAny(reaper.exclude, names) ? { reason: 'excluded' } : null
+  }
+
   function dueCodex(snap: HerdrSnapshot): HerdrSnapshot['panes'] {
     const observed = new Set<string>()
     const due: HerdrSnapshot['panes'] = []
-    const reaper = deps.settings().reaper
     const at = now()
     for (const pane of snap.panes) {
       const id = pane.agent === CODEX_AGENT ? pane.agent_session?.value : undefined
@@ -1794,19 +1826,59 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
       const previous = codexIdle.get(pane.pane_id)
       const since = previous?.session === id && previous.terminal === pane.terminal_id ? previous.since : at
       codexIdle.set(pane.pane_id, { session: id, since, ...(pane.terminal_id && { terminal: pane.terminal_id }) })
-      if (at - since < reaper.idleMinutes * 60_000 || tabFocused(snap, pane.pane_id)) continue
-      if (
-        matchesAny(reaper.exclude, [
-          codexName(id, pane),
-          workspaceLabel(snap, pane.workspace_id),
-          pane.terminal_title_stripped,
-        ])
-      )
-        continue
-      due.push(pane)
+      if (!codexKept(snap, pane, id, at - since)) due.push(pane)
     }
     for (const pane of codexIdle.keys()) if (!observed.has(pane)) codexIdle.delete(pane)
     return due.sort((a, b) => (codexIdle.get(a.pane_id)?.since ?? at) - (codexIdle.get(b.pane_id)?.since ?? at))
+  }
+
+  /**
+   * The reaper's verdict for every Codex pane (--reap-dry): codexKept, and what stops a round after it
+   * (a move's hold, an archived session, one that could not be woken again). A process that has not
+   * watched the pane itself counts its idleness from the conversation's last write.
+   */
+  function codexPlanOf(snap: HerdrSnapshot): ReapEntry[] {
+    const at = now()
+    const plan: ReapEntry[] = []
+    for (const pane of snap.panes) {
+      if (pane.agent !== CODEX_AGENT) continue
+      const id = pane.agent_session?.value ?? ''
+      const base = {
+        pane: pane.pane_id,
+        name: codexName(id, pane),
+        workspace: workspaceLabel(snap, pane.workspace_id) ?? '',
+        ...(pane.agent_status !== undefined && { status: pane.agent_status }),
+      }
+      if (!isCodexSession(id)) {
+        plan.push({ ...base, sleep: false, reason: 'no conversation id' })
+        continue
+      }
+      const seen = codexIdle.get(pane.pane_id)
+      const since =
+        seen?.session === id && seen.terminal === pane.terminal_id
+          ? seen.since
+          : (codexIO().lastActivity?.(id) ?? undefined)
+      const idle = since === undefined ? {} : { since, idleMin: Math.floor((at - since) / 60_000) }
+      const kept = ((): { reason: string; waiting?: true } | null => {
+        if (holdOf(pane.pane_id)) return { reason: 'held for move' }
+        const up = codexKept(snap, pane, id, since === undefined ? undefined : at - since)
+        if (up) return up
+        if (archived([id]).has(id)) return { reason: 'archived' }
+        if (!deps.boardOnPath()) return { reason: `cannot wake: ${CANNOT_WAKE.board}` }
+        return codexIO().hasConversation(id) ? null : { reason: `cannot wake: ${CANNOT_WAKE.transcript}` }
+      })()
+      if (kept) plan.push({ ...base, ...idle, sleep: false, ...kept })
+      else
+        plan.push({
+          ...base,
+          ...idle,
+          sleep: true,
+          session: id,
+          ...(pane.cwd !== undefined && { cwd: pane.cwd }),
+          reason: `idle ${idle.idleMin} min`,
+        })
+    }
+    return plan
   }
 
   /** Wake's entries whose session is a Claude session id (never a `pane-<id>` key). */
@@ -1944,12 +2016,20 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     await deps.herdr.rename(pane, null).catch(() => {})
   }
 
+  /** Not woken: a move to another device holds it, which may run it by now (#1529, switch-held.ts). */
+  function awayOutcome(entry: WakeEntry): WakeOutcome | null {
+    const error = awayRefusal({ key: entry.session, name: entry.name || entry.title || entry.session })
+    return error === null ? null : { ok: false, why: 'away', error }
+  }
+
   /**
    * Wakes the entry's session in its pane (pane-ops wakeInPane), in its folder's profile. An entry
    * without a folder is the old plugin's, which read only the default folder: woken in that one's
    * profile, so it comes back there even without a card, whatever the pane's shell's profile.
    */
   async function wakeIn(pane: string, entry: WakeEntry, set: ProfileSet, fresh = false): Promise<WakeOutcome> {
+    const away = awayOutcome(entry)
+    if (away) return away
     const dir = entry.profileDir ?? defaultProfileDir(homedir(), platform)
     const target = { pane, session: entry.session, profile: lineProfile(set, dir), exited: entry.exited }
     const timeoutMs = deps.settings().wakeTimeoutSec * 1000
@@ -2000,6 +2080,8 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
   async function openAndWake(key: string, set: ProfileSet): Promise<WakeOutcome> {
     const entry = sessions[key]
     if (!isFreed(entry)) return { ok: false, why: 'line', error: `no session asleep under ${key}` }
+    const away = awayOutcome(entry)
+    if (away) return away
     const name = entry.name || entry.title || ''
     // Its old pane's terminal and shell are not the new pane's (#243): those are noted when seen.
     const { freed: was, terminal: _terminal, shellPid: _pid, ...asleep } = entry
@@ -2394,7 +2476,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
 
     async plan() {
       const seen = await view()
-      return [...(await planOf(seen)), ...agyPlanOf(seen.snap)]
+      return [...(await planOf(seen)), ...agyPlanOf(seen.snap), ...codexPlanOf(seen.snap)]
     },
 
     busy: () => underWay,

@@ -22,6 +22,8 @@ export interface PageHost {
   tree(): Tree
   change(op: TreeOp): void
   watch(listener: () => void): () => void
+  /** Asks the board what other devices did meanwhile; `watch` tells when it has answered. */
+  refresh(): void
   /** The frog, a new one each time. */
   frog(): SVGSVGElement | null
   /** A task is on, or no longer: the window's head says so and has the way back. */
@@ -32,10 +34,16 @@ export interface PageHost {
   close(): void
   /** Reduced motion. */
   still(): boolean
+  /** What the owner wrote last winter to be read in this one; '': nothing. */
+  letter(): string
+  /** What it is like outside, where the board knows: °C, and whether something falls from the sky. */
+  weather(): { t: number; wet: boolean } | null
 }
 
 export interface TreeHost extends PageHost {
   t: Say
+  /** Something nobody had announced was found: the frog writes it into her log (log.ts), once. */
+  found(name: string): void
 }
 
 export interface TaskHost extends TreeHost {
@@ -52,6 +60,18 @@ export interface Task {
   /** A key before the window sees it; true when it was for the task. */
   key?(e: KeyboardEvent): boolean
   destroy(): void
+}
+
+/** Where the tree is on the stage, px: the picture of the first tree, which is the top of every bigger one. */
+export interface TreePlace {
+  left: number
+  top: number
+  w: number
+  h: number
+  /** Where its stand ends. */
+  foot: number
+  /** Its size (models/tree-size.ts), between two of them while it grows. */
+  size: number
 }
 
 /** Timers that end with what they are for. */

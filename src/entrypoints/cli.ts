@@ -29,7 +29,8 @@
 //                            hooks and skills load anew, the conversation stays), then types
 //                            "[board reminder; restarted as you asked] <text>" into it
 //   board schedule [--all]   this session's entries (every session's); those parked with an
-//                            archived session too, marked (--session finds one by its name or pane)
+//                            archived session too, marked (--session finds one by its name or pane;
+//                            on a node, from a terminal outside a session, another machine's too)
 //   board schedule --move <id>   moves an entry parked with an archived session to this session
 //                            (or --session's), into the schedule as Return would put it back
 //   board unschedule <id|all>    removes an entry, a parked one too (all: every entry of this session)
@@ -90,8 +91,9 @@
 //   board update [--force]   the board's update of itself from git (#617) now, through the running
 //                            web board, whether or not Settings → Updates… turns it on: says what it
 //                            did or why it skipped, and after an update waits for the board to come
-//                            back on the new commit; a MokuPilot call the restart would cut holds it
-//                            until it ends, --force does not wait (#1024)
+//                            back on the new commit; a MokuPilot call or a session's move to another
+//                            device the restart would cut holds it until it ends, --force does not
+//                            wait (#1024, #1467)
 //   board presence [here|away|call]   whether the user is at the computer, away or on a call
 //                            (core/presence.ts), the line every session's context has; with a
 //                            state, the user's switch
@@ -125,7 +127,9 @@
 //                            default one (core/resume.ts); Claude takes this process's place
 //                            (Linux, macOS; on Windows it runs in the foreground as a child), the
 //                            exit code its own; in the session's project folder, found from its
-//                            transcript, when this folder is not it; with --model, on that model
+//                            transcript, when this folder is not it; with --model, on that model.
+//                            Without a terminal, or in a pane where another session still runs, it
+//                            starts nothing and names spawn-agent --resume (#1496)
 //   board resume --pi <pi session id>   resumes a pi session wake put to sleep (#178) here: pi
 //                            on its session file with the command line it had, without what would
 //                            start another conversation, and the Claude account folder it had
@@ -162,6 +166,7 @@ import { randomUUID } from 'node:crypto'
 import { readFileSync, statSync } from 'node:fs'
 import { homedir, hostname, userInfo } from 'node:os'
 import { join, resolve } from 'node:path'
+import tty from 'node:tty'
 import { readArchiveLog } from '../adapters/archive-store.ts'
 import {
   callEndIdentity,
@@ -170,9 +175,11 @@ import {
   findCallStartByCallId,
   getReceipt,
   type Receipt,
+  type ReportReceiptJson,
   readReport,
   reportHash,
   reportIdentity,
+  reportReceiptJson,
 } from '../adapters/call-receipts.ts'
 import { allCards, changeTodos, readCard, writeCard } from '../adapters/cards.ts'
 import { createClaudeHome, transcriptCwd } from '../adapters/claude-home.ts'
@@ -187,7 +194,7 @@ import {
   setTunnelOn,
 } from '../adapters/config-file.ts'
 import { cygpath, takeGitBashArgs } from '../adapters/git-bash.ts'
-import { asSnapshot, type HerdrPane, herdr, snapshot } from '../adapters/herdr.ts'
+import { agentGet, asSnapshot, type HerdrPane, herdr, paneProcesses, snapshot } from '../adapters/herdr.ts'
 import { isRecord, readJson } from '../adapters/json-store.ts'
 import { readMasterFlags } from '../adapters/master-flags-store.ts'
 import { runningCodexDay } from '../adapters/mokupilot-day.ts'
@@ -236,7 +243,7 @@ import { translator } from '../core/i18n/translator.ts'
 import { t, useLanguage } from '../core/lang.ts'
 import { agyCommand, CLAUDE_AGENT, codexCommand } from '../core/launch/agents.ts'
 import { withMasterFlags } from '../core/master-flags.ts'
-import { RELAY_ERRORS } from '../core/master-relay.ts'
+import { BOARD_SLICES_PATH, RELAY_ERRORS } from '../core/master-relay.ts'
 import { parseMoveAny } from '../core/move-device.ts'
 import { keyName } from '../core/node-key.ts'
 import { isKeptCall, UPLINK_REFUSED } from '../core/node-uplink.ts'
@@ -286,7 +293,7 @@ import { agyFallbackArgv, agyResumeArgv, parseAgyResumeArgs } from '../core/wake
 import { wakeConfig } from '../core/wake/config.ts'
 import { parsePiResume, piResumeArgv, piResumeEnv } from '../core/wake/pi.ts'
 import { keyFor, type TopicSnapshot } from '../core/wake/topics.ts'
-import { type WatchEntry, watchesConfig } from '../core/watches.ts'
+import { isWatch, type WatchEntry, watchesConfig } from '../core/watches.ts'
 import { scheduleZone } from '../core/when.ts'
 import type { Party } from '../core/work-threads.ts'
 import { checkWake, wakeAnswers, wakeSleepsAgy } from '../services/actions.ts'
@@ -416,8 +423,8 @@ const deps = defaultDeps(cfg)
  * sessions. Without `node` it is `cfg` itself and nothing more is read. Never written back.
  */
 const gate = withMasterFlags(cfg, nodeConfig(cfg.node) ? readMasterFlags() : null)
-/** The owner's zone for the schedule's times (#806, core/when.ts scheduleZone); undefined: this computer's. */
-const zone = scheduleZone(cfg.time)
+/** The owner's zone for the schedule's times (#806, core/when.ts scheduleZone), on a node its master's (#1570); undefined: this computer's. */
+const zone = scheduleZone(gate.time)
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -566,6 +573,8 @@ async function postRemoteSession(
   body: Record<string, unknown>,
   device: string,
   name: string,
+  /** What to say when the node has no such session (404), in place of its own words. */
+  gone?: string,
 ): Promise<Record<string, unknown>> {
   const { boardCall, relayLine } = await import('./node-remote-cli.ts')
   const r = await boardCall(cfg.port, `/api/session/${encodeURIComponent(key)}/${action}`, {
@@ -575,6 +584,7 @@ async function postRemoteSession(
   if (!r) throw new Error(NO_BOARD)
   const plain = relayLine(r)
   if (plain) throw new Error(`${name}: ${plain}`)
+  if (r.status === 404 && gone) throw new Error(`${name}: ${gone}`)
   if (r.body.ok !== true) {
     const rawErr = typeof r.body.error === 'string' && r.body.error ? r.body.error : `HTTP ${r.status}`
     throw new Error(`${name}: ${nodeErrorLine(rawErr, device)}`)
@@ -1157,7 +1167,8 @@ async function runAgents({
     const s = target ? await resolveSession() : await ownSession()
     selfKey = s?.key ?? ''
   } catch {}
-  let fallbackErr: string[] = []
+  // On a node whose master gave no list: what was said instead, '' when it did not answer.
+  let refused: string | null = null
   if (nodeConfig(config.node)) {
     const { callBoard, callBoardAsOwner } = await import('./node-call.ts')
     const argv = json ? ['--json'] : []
@@ -1165,9 +1176,7 @@ async function runAgents({
       ? await callBoard(config.port)({ cmd: 'agents', argv, session: selfKey, lane: null, files: [] })
       : await callBoardAsOwner(config.port)({ cmd: 'agents', argv })
     if (answer?.state === 'answered' && answer.code === 0) return { code: 0, out: answer.out, err: answer.err }
-    const reason =
-      answer?.state === 'answered' && answer.err.length ? answer.err.join('; ') : "the board's computer did not answer"
-    fallbackErr = [`note: ${reason}: showing this computer's sessions only`]
+    refused = answer?.state === 'answered' ? answer.err.join('; ') : ''
   }
   const body = config.web === false ? null : fresh ? await fetchBoard(config.port) : await boardAnswer()
   const items = body ? body.items : await collect(fresh ? defaultDeps(config) : deps)
@@ -1175,9 +1184,22 @@ async function runAgents({
   const own = body ? A.ownDeviceOf(body) : ''
   const targets = A.targetsOf(items, own)
   const offline = body ? A.offlineDevices(body) : new Set<string>()
-  if (json) return { code: 0, out: [JSON.stringify(A.agentViewsOf(targets, { selfKey, offline }))], err: fallbackErr }
-  const lines = A.formatAgentLines(targets, { selfKey, offline, own, now: Date.now() })
-  return { code: 0, out: lines.length ? lines : ['no sessions on the board'], err: fallbackErr }
+  const away = refused === ''
+  const err: string[] = []
+  if (refused !== null) {
+    // This board's own list (#1578): the other machines' sessions in it are the ones its master last gave.
+    const { name, heardAt, ownNodes } = A.mainComputerOf(body)
+    const why = refused || `${name || "the board's computer"} did not answer`
+    const what = heardAt
+      ? `the other machines' sessions are as of ${stamp(heardAt, zone)}${away ? ', messages to them have to wait' : ''}`
+      : ownNodes
+        ? 'this list has this computer and its own nodes only'
+        : "the other machines' sessions are not in this list"
+    err.push(`note: ${why}: ${what}`)
+  }
+  if (json) return { code: 0, out: [JSON.stringify(A.agentViewsOf(targets, { selfKey, offline }))], err }
+  const lines = A.formatAgentLines(targets, { selfKey, offline, own, now: Date.now(), unkept: away })
+  return { code: 0, out: lines.length ? lines : ['no sessions on the board'], err }
 }
 
 /** `board agents [--json]` (#628): every reachable session on the board, with its ref and agent kind. */
@@ -2028,36 +2050,14 @@ async function main(): Promise<void> {
 
   if (cmd === 'unschedule' && words[0]?.toLowerCase() === 'all' && target !== undefined) {
     const node = nodeConfig(cfg.node)
-    if (node) {
-      const trimmed = target.trim()
-      const at = parseNodeKey(trimmed)
-      if (at && at.device !== node.id) {
-        if (UUID.test(at.key) || at.key.startsWith('pane-')) {
-          return cancelAllRemoteSchedule(trimmed, at.device)
-        }
-        const look = await foreignBoardLookup(node.id)
-        const m = look.match(trimmed)
-        if (m && 'error' in m) throw new Error(m.error)
-        if (m) return cancelAllRemoteSchedule(m.key, parseNodeKey(m.key)?.device ?? at.device)
-        throw new Error(`no session "${target}" on the board`)
-      }
-      const [{ parseTo }, localItems] = await Promise.all([import('../core/agent-send.ts'), collect(deps)])
-      const localMatches = matchLocalItems(localItems, trimmed, node.id, parseTo)
-      const archivedMatch = localMatches.length
-        ? undefined
-        : listArchive().find(x =>
-            [x.name, x.autoName, x.pane, x.session, x.key].some(
-              v => v && v.toLowerCase() === (at ? at.key : trimmed).toLowerCase(),
-            ),
-          )
-      if (!localMatches.length && !archivedMatch) {
-        const look = await foreignBoardLookup(node.id)
-        const m = look.match(trimmed)
-        if (m && 'error' in m) throw new Error(m.error)
-        if (m) return cancelAllRemoteSchedule(m.key, parseNodeKey(m.key)?.device ?? '')
-        throw new Error(`no session "${target}" on the board or in its archive`)
-      }
-    }
+    const other = node ? await otherMachineSession(target, node.id) : null
+    if (other) return cancelAllRemoteSchedule(other.key, other.device)
+  }
+  // On a node (#1574): another machine's session, whose entries this computer's files do not have.
+  if (cmd === 'schedule' && target !== undefined && !flagWords.includes('--move')) {
+    const node = nodeConfig(cfg.node)
+    const other = node ? await scheduledElsewhere(target, node.id) : null
+    if (other) return foreignSchedule(target, other.key)
   }
 
   // schedule --move <id>: a parked entry to this session (or --session's, which must be on the board).
@@ -2635,6 +2635,52 @@ async function handoff(): Promise<void> {
   )
 }
 
+/**
+ * Refuses a `board resume` that could only end at once, before anything starts (#1496). Run by an
+ * agent from its own shell tool there is no terminal, and the agent it starts ends right away; but
+ * its start hooks have run by then with the caller's HERDR_PANE_ID, and herdr gives it that pane. So
+ * does one in a pane where another session still runs. `instead`: what does work.
+ */
+async function resumableHere(session: string, instead: string): Promise<void> {
+  if (!tty.isatty(0) || !tty.isatty(1))
+    throw new Error(`board resume needs a terminal to run the session in, nothing was started. Use ${instead}`)
+  const other = await otherInPane(session)
+  if (other)
+    throw new Error(
+      `${other} still runs in this pane (${process.env.HERDR_PANE_ID}), nothing was started. Use ${instead}`,
+    )
+}
+
+const spawnInstead = (session: string, agent = ''): string =>
+  `spawn-agent ${agent}--resume ${session} --name "<name>" --cwd "<folder>"`
+/** pi and Codex: spawn-agent starts new sessions only. */
+const WAKE_INSTEAD = 'Wake on its card, or board send, which wakes it'
+
+/**
+ * The name of another session that still runs in this pane, null for none, outside herdr, or when
+ * herdr does not answer: a restored pane, or one whose agent has ended, resumes as before.
+ */
+async function otherInPane(session: string): Promise<string | null> {
+  const pane = process.env.HERDR_PANE_ID
+  if (!pane) return null
+  try {
+    const there = await agentGet(pane, 2000)
+    if (!there?.session || there.session.toLowerCase() === session.toLowerCase()) return null
+    // Claude's own registry says whether it runs: herdr can name one that has just ended.
+    if (there.kind === 'claude') {
+      const live = liveSessions().get(there.session)?.session
+      return live ? live.name || there.session.slice(0, 8) : null
+    }
+    // The others keep none: one runs while the pane has something else in front than this command.
+    const run = await paneProcesses(pane, 2000)
+    const mine = [process.pid, process.ppid]
+    const front = run?.foreground.filter(p => p.pid !== run.shell) ?? []
+    return front.length && !front.some(p => mine.includes(p.pid)) ? `a session of ${there.kind}` : null
+  } catch {
+    return null
+  }
+}
+
 async function runResume(
   file: string,
   argv: string[],
@@ -2655,11 +2701,13 @@ async function runResume(
  * takes this process's place on Linux and macOS (adapters/process.ts execHere, #1207), so no bun
  * stays resident under the session; on Windows it runs in the foreground as this process's child.
  * Either way the exit code is Claude's.
- * herdr types it into a restored pane, so it asks herdr nothing. Claude runs in the session's
- * project folder (resumeFolder), so a wake into a pane in another folder types no `cd`.
+ * herdr types it into a restored pane; the one thing it asks herdr is who runs in this pane now
+ * (resumableHere). Claude runs in the session's project folder (resumeFolder), so a wake into a pane
+ * in another folder types no `cd`.
  */
 async function resume(): Promise<void> {
   const o = parseResume(rest)
+  await resumableHere(o.session, spawnInstead(o.session))
   const input = {
     ...o,
     // The first start of a session board switch wrote (#1178): its card comes once it runs.
@@ -2702,10 +2750,11 @@ async function resume(): Promise<void> {
  * keeps it (its pi file, read only): pi with the command line it had, without what would start
  * another conversation (core/wake/pi.ts piResumeArgv), on its session file, with the Claude account
  * folder it slept with, in its folder. One wake does not know is found by its id among pi's
- * session files and resumed with `pi --session <file>`. Asks herdr nothing; exits with pi's code.
+ * session files and resumed with `pi --session <file>`. Exits with pi's code.
  */
 async function resumePi(): Promise<void> {
   const id = parsePiResume(rest).toLowerCase()
+  await resumableHere(id, WAKE_INSTEAD)
   const sleeper = Object.values(peekPiSleepers()).find(s => piSessionId(s.session).toLowerCase() === id)
   const file = sleeper?.session ?? findPiSession(id)
   if (!file) throw new Error(`no pi session ${id}: wake does not know it, and no pi session folder has its file`)
@@ -2725,10 +2774,11 @@ async function resumePi(): Promise<void> {
  * default `agy`), on the model named if one is (#1117), with `--conversation <id>` in the session's
  * folder: the sleeper's, else conversation_summaries.db's, else the one the conversation itself names
  * (a conversation `board switch` has just written has no summaries row until agy opens it, #1117).
- * Asks herdr nothing; exits with `agy`'s code.
+ * Exits with `agy`'s code.
  */
 async function resumeAgy(): Promise<void> {
   const { session: id, model } = parseAgyResumeArgs(rest)
+  await resumableHere(id, spawnInstead(id, '--agent agy '))
   const lower = id.toLowerCase()
   const sleeper = Object.values(peekAgySleepers()).find(s => s.session.toLowerCase() === lower)
   const session = sleeper?.session ?? id
@@ -2764,6 +2814,7 @@ async function resumeCodex(): Promise<void> {
   const args = rest.filter(word => word !== '--codex')
   const id = args[0]
   if (args.length !== 1 || !id || !isCodexSession(id)) throw new Error('usage: board resume --codex <conversation id>')
+  await resumableHere(id, WAKE_INSTEAD)
   const transcript = deps.codex.transcriptPath(id)
   if (!transcript) throw new Error(`no Codex conversation ${id}`)
   const sleeper = Object.values(peekAgySleepers(wakeCodexFile())).find(
@@ -2774,7 +2825,15 @@ async function resumeCodex(): Promise<void> {
   const command = codexCommand(cfg.launch?.codex)
   const [program = CODEX_AGENT, ...options] = command
   const argv = [...options, ...(await codexStartArgs(command)), 'resume', id.toLowerCase()]
-  const ran = await runResume(program, argv, { ...process.env, CODEX_HOME: codexHomeOf(transcript) }, cwd)
+  const home = codexHomeOf(transcript)
+  ;(await import('../adapters/codex-hooks.ts')).trustOwnCodexHooks(home, console.error)
+  // The node's env file, as at its start (#1593), the session's own home after it.
+  const { readCodexNodeEnv } = await import('../adapters/node-env.ts')
+  const env = withNodeEnv(
+    process.env,
+    readCodexNodeEnv(msg => console.error(`board resume: ${msg}`)),
+  )
+  const ran = await runResume(program, argv, { ...env, CODEX_HOME: home }, cwd)
   if (ran.error) throw new Error(`${program} did not start: ${messageOf(ran.error)}`)
   process.exit(ran.code)
 }
@@ -2899,6 +2958,79 @@ async function cancelRemoteSchedule(id: string, device: string, displayId: strin
   const meta = [when, name, parked].filter(Boolean).join(', ')
   const textVal = typeof r.body.text === 'string' ? clip(r.body.text) : ''
   console.log(`ok · removed ${displayId}${meta ? ` (${meta})` : ''}${textVal ? `: ${textVal}` : ''}`)
+}
+
+/**
+ * On a node (#997, #1574): the session of another machine `word` names (its key, id, pane or name, as
+ * the master lists the sessions), null when it is one of this computer's, in its archive too. Throws when
+ * no machine has it or the master cannot be asked.
+ */
+async function otherMachineSession(word: string, self: string): Promise<{ key: string; device: string } | null> {
+  const trimmed = word.trim()
+  const at = parseNodeKey(trimmed)
+  if (at && at.device !== self) {
+    if (UUID.test(at.key) || at.key.startsWith('pane-')) return { key: trimmed, device: at.device }
+    const m = (await foreignBoardLookup(self)).match(trimmed)
+    if (m && 'error' in m) throw new Error(m.error)
+    if (m) return { key: m.key, device: parseNodeKey(m.key)?.device ?? at.device }
+    throw new Error(`no session "${word}" on the board`)
+  }
+  const [{ parseTo }, localItems] = await Promise.all([import('../core/agent-send.ts'), collect(deps)])
+  if (matchLocalItems(localItems, trimmed, self, parseTo).length) return null
+  const want = (at ? at.key : trimmed).toLowerCase()
+  if (listArchive().some(x => [x.name, x.autoName, x.pane, x.session, x.key].some(v => v && v.toLowerCase() === want)))
+    return null
+  const m = (await foreignBoardLookup(self)).match(trimmed)
+  if (m && 'error' in m) throw new Error(m.error)
+  if (m) return { key: m.key, device: parseNodeKey(m.key)?.device ?? '' }
+  throw new Error(`no session "${word}" on the board or in its archive`)
+}
+
+/**
+ * otherMachineSession for `board schedule` (#1574): a session id this computer's files have entries of,
+ * or that nothing can be said about now, stays this computer's, as before, with a note why.
+ */
+async function scheduledElsewhere(word: string, self: string): Promise<{ key: string } | null> {
+  const id = word.trim()
+  if (!UUID.test(id)) return otherMachineSession(word, self)
+  if (listEntries().some(e => e.key === id) || listWatches().some(w => w.key === id)) return null
+  return otherMachineSession(word, self).catch(err => {
+    console.error(`note: ${err instanceof Error ? err.message : String(err)}`)
+    return null
+  })
+}
+
+/**
+ * `board schedule --session` on a node for a session of another machine (#1574): its entries as the
+ * master gives them to this computer's page, by the ids `board unschedule` takes here. The owner's, as the
+ * page is: a session of this node reads its own entries only, as before (services/nodes/uplink.ts scheduleFrom).
+ */
+async function foreignSchedule(word: string, key: string): Promise<void> {
+  if (await ownSession().catch(() => null))
+    throw new Error(
+      `"${word}" is a session of another machine: its entries are the owner's to read, on the board's page or in a terminal outside a session`,
+    )
+  const { boardCall, relayLine } = await import('./node-remote-cli.ts')
+  const r = await boardCall(cfg.port, BOARD_SLICES_PATH, { ms: 10_000 })
+  if (!r) throw new Error(NO_BOARD)
+  const all = r.status === 200 && isRecord(r.body.slices) ? r.body.slices.schedules : null
+  if (!Array.isArray(all)) {
+    // A master before #1574 answers without them.
+    const why =
+      r.status === 200
+        ? 'it runs an older version'
+        : r.body.error === RELAY_ERRORS.offline
+          ? 'it is not reachable from here now'
+          : (relayLine(r) ?? `HTTP ${r.status}`)
+    throw new Error(`the board's computer has not given its schedule: ${why}`)
+  }
+  const list = (all as ScheduleEntry[]).filter(
+    e => isRecord(e) && e.key === key && typeof e.id === 'string' && typeof e.next === 'number',
+  )
+  if (!list.length) return console.log('nothing scheduled for this session')
+  const now = Date.now()
+  const { watchLine } = await import('./watch-cli.ts')
+  for (const e of list) console.log(isWatch(e) ? watchLine(e, now, false, !e.off) : entryLine(e, now, false))
 }
 
 async function cancelAllRemoteSchedule(key: string, device: string): Promise<void> {
@@ -3317,7 +3449,7 @@ async function sleep(): Promise<void> {
         : []
       const localByResolved = new Map(localOutcomes.map(o => [o.target, o]))
       const selfOutcomes =
-        self && from ? await sleepMany(deps, localItems, [from.key], { whenFree: true, by: 'agent' }) : []
+        self && from ? await sleepMany(deps, localItems, [from.key], { whenFree: true, by: 'agent', self: true }) : []
       const results: SleepOutcome[] = [
         ...uniqueAsked.flatMap((t): SleepOutcome[] => {
           const hit = hits.get(t)
@@ -3414,7 +3546,8 @@ async function sleep(): Promise<void> {
           )
         : []
       const localByResolved = new Map(localOutcomes.map(o => [o.target, o]))
-      const selfOutcomes = self && from ? await sleepMany(deps, items, [from.key], { whenFree: true, by: 'agent' }) : []
+      const selfOutcomes =
+        self && from ? await sleepMany(deps, items, [from.key], { whenFree: true, by: 'agent', self: true }) : []
       const results: SleepOutcome[] = [
         ...asked.flatMap((t): SleepOutcome[] => {
           const hit = matches.get(t)
@@ -3470,7 +3603,7 @@ async function sleep(): Promise<void> {
       ? await sleepMany(deps, items, others, { whenFree, by: 'agent', explicit: true, ...(from && { from }) })
       : []),
     // Itself last, so the others go first; its entry is its own, set by no other session.
-    ...(self && from ? await sleepMany(deps, items, [from.key], { whenFree: true, by: 'agent' }) : []),
+    ...(self && from ? await sleepMany(deps, items, [from.key], { whenFree: true, by: 'agent', self: true }) : []),
   ]
   return printSleepResults(results, { whenFree, self, from })
 }
@@ -3558,7 +3691,9 @@ async function moveDevice(
       body: JSON.stringify({ targets, device, ...(dryRun && { dryRun: true }) }),
       // Each session's files cross the link and its start is waited for: minutes, not seconds.
       signal: AbortSignal.timeout(30 * 60_000),
-    })
+      // Bun's own limit, 5 minutes without a byte, would end it while the board still works (#1521).
+      timeout: false,
+    } as RequestInit)
   } catch {
     throw new Error(NO_BOARD)
   }
@@ -4567,6 +4702,7 @@ const UPDATE_WHY: Record<string, string> = {
   token: "the node did not take this board's token",
   update: 'the node could not read the request',
   loads: 'the new copy does not load on the node; the old one stays',
+  page: 'the page of the new copy does not build on the node; the old one stays',
   node: 'the node gave no reason',
   'no-checkout':
     'this board has no git checkout to send its code from (installed from an archive, or git is missing): update the node by hand',
@@ -4658,7 +4794,9 @@ async function nodesUpdate(webPort: number, id: string, force: boolean): Promise
       body: JSON.stringify({ op: 'update', id, by: 'cli', ...(force && { force }) }),
       // The board's own limits for the upload and the node's install, and a minute over.
       signal: AbortSignal.timeout(18 * 60_000),
-    })
+      // Bun's own limit, 5 minutes without a byte, would end it while the board still works (#1522).
+      timeout: false,
+    } as RequestInit)
   } catch (err) {
     if (!own || own.refusedConnection(err)) throw new Error(NO_BOARD)
     return nodeUpdateFound(id, await own.verifyUpdateOnNode({ port: webPort }))
@@ -4801,7 +4939,9 @@ async function nodesSync(webPort: number, id: string, profile: string | undefine
       body: JSON.stringify({ op: 'sync', id, ...(profile !== undefined && { profile }) }),
       // The board's own limit for a whole sync (15 minutes, SYNC_TOTAL_MS) and a minute over.
       signal: AbortSignal.timeout(16 * 60_000),
-    })
+      // Not Bun's own, 5 minutes without a byte (#1521).
+      timeout: false,
+    } as RequestInit)
   } catch {
     throw new Error(NO_BOARD)
   }
@@ -5183,13 +5323,13 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
     board ??= collect(deps)
     return board
   }
-  // --session by the id of MokuPilot's running day session, which has no pane (#393): its card on
+  // --session by the id of MokuPilot's day session, which has no pane (#393): its card on
   // the board gives its name and folder, so its lane is the day's, not the folder MokuPilot runs the
   // command in. Any other session goes as before.
   const { handedParty, itemInPane, itemParty, paneTerminal, threadsConfig } = await import('../core/work-threads.ts')
   if (s && target && UUID.test(target) && !s.cwd && threadsConfig(c.threads)) {
-    const { runningDay } = await import('../adapters/mokupilot-day.ts')
-    if (runningDay()?.session.toLowerCase() === s.key.toLowerCase()) {
+    const { currentDay } = await import('../adapters/mokupilot-day.ts')
+    if (currentDay()?.session.toLowerCase() === s.key.toLowerCase()) {
       const item = (await sessions().catch(() => [])).find(i => i.key.toLowerCase() === s?.key.toLowerCase() && i.day)
       if (item) s = { key: item.key, name: item.name || s.name, cwd: item.cwd }
     }
@@ -5601,7 +5741,11 @@ async function dbCmd(): Promise<void> {
       throw err
     })
   passedOver(r.skipped)
-  if (!r.inPlace) return console.log(t('backup.cli.restoredFile', { from: r.from, aside: r.aside ?? '' }))
+  if (!r.inPlace) {
+    console.log(t('backup.cli.restoredFile', { from: r.from, aside: r.aside ?? '' }))
+    if (r.unchecked) console.log(t('backup.cli.unchecked', { aside: r.aside ?? '' }))
+    return
+  }
   console.log(t('backup.cli.restored', { from: r.from, before: r.before ?? '-' }))
 }
 
@@ -5736,19 +5880,40 @@ function flagValue(flag: string): string | null {
   return value
 }
 
+/** `asked`: the conversation it is about, when that is not the card's own but one a node's MokuPilot day had before. */
+type RemoteCallTarget = { key: string; device: string; name: string; asked?: string }
+
+/** The node's MokuPilot day that went on from the conversation `word` (#1537): its node has that one's receipts. */
+async function dayAfter(word: string): Promise<RemoteCallTarget | null> {
+  const body = cfg.web === false ? null : await boardAnswer()
+  for (const i of Array.isArray(body?.items) ? body.items : []) {
+    if (!isRecord(i) || typeof i.key !== 'string' || !Array.isArray(i.dayFrom)) continue
+    const at = parseNodeKey(i.key)
+    if (at && i.dayFrom.some(k => typeof k === 'string' && (k === word || parseNodeKey(k)?.key === word))) {
+      const name = typeof i.name === 'string' ? i.name : i.key
+      return { key: i.key, device: at.device, name, asked: parseNodeKey(word)?.key ?? word }
+    }
+  }
+  return null
+}
+
 /**
  * Resolve a `call-start` / `call-report` `--session` target when this board is a master or node,
  * returning remote target info when the session runs on another device. Plain standalone boards
- * return `null` immediately with no extra lookups.
+ * return `null` immediately with no extra lookups. A conversation a node's day had before is that day's
+ * when no session has the id (#1544), unless `receipt` finds one here: the report was queued here then.
  */
 async function resolveRemoteCallTarget(
   rawTarget: string,
-): Promise<{ key: string; device: string; name: string } | null> {
+  receipt: () => Receipt | null,
+): Promise<RemoteCallTarget | null> {
   if (!nodeConfig(cfg.node) && masterNodes()) {
     const hit = await matchMasterSession(rawTarget)
     if (hit.kind === 'remote') return { key: hit.key, device: hit.device, name: hit.name }
     if (hit.kind === 'ambiguous') throw new Error(hit.error)
     if (hit.kind === 'local') return null
+    const day = receipt() ? null : await dayAfter(rawTarget)
+    if (day) return day
     const at = parseNodeKey(rawTarget)
     if (at && at.device !== masterNodes()?.id) throw new Error(`no session "${rawTarget}" on the board`)
     return null
@@ -5781,6 +5946,21 @@ async function resolveRemoteCallTarget(
     }
   }
   return null
+}
+
+/**
+ * What a call says to a session on another device. To a conversation a node's MokuPilot day had before it
+ * goes by that one's own address (#1544), which only a board that takes it for the day answers: an older
+ * one has no such session, so nothing is queued there, and sent again it is no second report.
+ */
+function postCall(
+  { key, device, name, asked }: RemoteCallTarget,
+  action: 'callstart' | 'callend' | 'callreport',
+  body: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  if (!asked) return postRemoteSession(key, action, body, device, name)
+  const gone = `node "${device}" does not take it for an earlier conversation of its MokuPilot day, nothing was queued: update the board there and send it again`
+  return postRemoteSession(nodeKey(device, asked), action, body, device, name, gone)
 }
 
 async function resolveLocalCallSession(
@@ -5870,9 +6050,10 @@ async function callStart(): Promise<void> {
   if (flagWords.includes('--status')) {
     if (!callId) throw new Error('--status requires --call-id')
     callStartIdentity(session, callId)
-    const remote = await resolveRemoteCallTarget(target)
+    const remote = await resolveRemoteCallTarget(target, () => getReceipt(session, callId, 'start'))
     if (remote) {
-      const r = await postRemoteSession(remote.key, 'callstart', { status: true, callId }, remote.device, remote.name)
+      const ask = { status: true, callId, ...(remote.asked && { session: remote.asked }) }
+      const r = await postRemoteSession(remote.key, 'callstart', ask, remote.device, remote.name)
       if (!isRecord(r.receipt)) throw new Error('no receipt for this session and call-id')
       return printCallStartReceipt(r.receipt as Parameters<typeof printCallStartReceipt>[0])
     }
@@ -5887,21 +6068,15 @@ async function callStart(): Promise<void> {
   if (!start) throw new Error(usage)
   const parsed = parseCallStartInput({ session, fork, title, start, callId, harness })
   if ('error' in parsed) throw new Error(`${usage}; ${parsed.error}`)
-  const remote = await resolveRemoteCallTarget(target)
+  const remote = await resolveRemoteCallTarget(target, () => (callId ? getReceipt(session, callId, 'start') : null))
   if (remote) {
-    const res = await postRemoteSession(
-      remote.key,
-      'callstart',
-      {
-        ...(parsed.fork !== undefined && { fork: parsed.fork }),
-        ...(parsed.title !== undefined && { title: parsed.title }),
-        start: parsed.start,
-        ...(parsed.callId && { callId: parsed.callId }),
-        ...(parsed.harness && { harness: parsed.harness }),
-      },
-      remote.device,
-      remote.name,
-    )
+    const res = await postCall(remote, 'callstart', {
+      ...(parsed.fork !== undefined && { fork: parsed.fork }),
+      ...(parsed.title !== undefined && { title: parsed.title }),
+      start: parsed.start,
+      ...(parsed.callId && { callId: parsed.callId }),
+      ...(parsed.harness && { harness: parsed.harness }),
+    })
     if (parsed.callId && isRecord(res.receipt)) {
       return printCallStartReceipt({
         ...(res.receipt as Parameters<typeof printCallStartReceipt>[0]),
@@ -5944,12 +6119,12 @@ async function callEnd(): Promise<void> {
   if (target && explicitSession) {
     if (statusOnly) {
       callEndIdentity(explicitSession, parsed.callId)
-      const remote = await resolveRemoteCallTarget(target)
+      const remote = await resolveRemoteCallTarget(target, () => getReceipt(explicitSession, parsed.callId, 'end'))
       if (remote) {
         const r = await postRemoteSession(
           remote.key,
           'callend',
-          { status: true, callId: parsed.callId },
+          { status: true, callId: parsed.callId, ...(remote.asked && { session: remote.asked }) },
           remote.device,
           remote.name,
         )
@@ -5960,19 +6135,13 @@ async function callEnd(): Promise<void> {
       if (!receipt) throw new Error('no receipt for this session and call-id')
       return printCallStartReceipt(formatCallStartReceiptJson(receipt))
     }
-    const remote = await resolveRemoteCallTarget(target)
+    const remote = await resolveRemoteCallTarget(target, () => getReceipt(explicitSession, parsed.callId, 'end'))
     if (remote) {
-      const res = await postRemoteSession(
-        remote.key,
-        'callend',
-        {
-          callId: parsed.callId,
-          ...(parsed.reason && { reason: parsed.reason }),
-          ...(parsed.harness && { harness: parsed.harness }),
-        },
-        remote.device,
-        remote.name,
-      )
+      const res = await postCall(remote, 'callend', {
+        callId: parsed.callId,
+        ...(parsed.reason && { reason: parsed.reason }),
+        ...(parsed.harness && { harness: parsed.harness }),
+      })
       if (isRecord(res.receipt)) {
         return printCallStartReceipt(res.receipt as Parameters<typeof printCallStartReceipt>[0])
       }
@@ -6071,21 +6240,21 @@ async function callReport(): Promise<void> {
   }
   if (flagWords.includes('--status')) {
     if (!reportId) throw new Error('--status requires --report-id')
-    const remote = await resolveRemoteCallTarget(target)
+    const remote = await resolveRemoteCallTarget(target, () => getReceipt(session, reportId))
     if (remote) {
       const r = await postRemoteSession(
         remote.key,
         'callreport',
-        { status: true, reportId },
+        { status: true, reportId, ...(remote.asked && { session: remote.asked }) },
         remote.device,
         remote.name,
       )
       if (!isRecord(r.receipt)) throw new Error('no receipt for this session and report-id')
-      return printReceipt(r.receipt as Receipt)
+      return printReceipt(r.receipt as ReportReceiptJson)
     }
     const receipt = getReceipt(session, reportId)
     if (!receipt) throw new Error('no receipt for this session and report-id')
-    return printReceipt(receipt)
+    return printReceipt(reportReceiptJson(receipt))
   }
   const fi = flagWords.indexOf('--file')
   const file = fi >= 0 ? (flagWords[fi + 1] ?? '') : ''
@@ -6102,21 +6271,15 @@ async function callReport(): Promise<void> {
     .replace(/\r\n?/g, '\n')
     .trim()
   if (!report) throw new Error(`the report ${file} is empty`)
-  const remote = await resolveRemoteCallTarget(target)
+  const remote = await resolveRemoteCallTarget(target, () => (reportId ? getReceipt(session, reportId) : null))
   if (remote) {
-    const res = await postRemoteSession(
-      remote.key,
-      'callreport',
-      {
-        report,
-        ...(reportId && { reportId }),
-        ...(callId && { callId }),
-        ...(harness && { harness }),
-      },
-      remote.device,
-      remote.name,
-    )
-    if (reportId && isRecord(res.receipt)) return printReceipt(res.receipt as Receipt)
+    const res = await postCall(remote, 'callreport', {
+      report,
+      ...(reportId && { reportId }),
+      ...(callId && { callId }),
+      ...(harness && { harness }),
+    })
+    if (reportId && isRecord(res.receipt)) return printReceipt(res.receipt as ReportReceiptJson)
     return console.log(
       `ok · call report ${String(res.id)} for ${remote.name || session.slice(0, 8)} (on node ${remote.device}), typed in once the session is free`,
     )
@@ -6152,7 +6315,7 @@ async function callReport(): Promise<void> {
       createEntry: receipt => addEntry({ ...fields, receipt }),
     })
     if (!receipt.reused) clearCallStartWaitForSession(session, item?.key, callId)
-    return printReceipt(receipt)
+    return printReceipt(reportReceiptJson(receipt))
   }
   const e = addEntry(fields)
   clearCallStartWaitForSession(session, item?.key, callId)
@@ -6184,7 +6347,9 @@ async function selfUpdateNow(force: boolean): Promise<void> {
     headers: { 'X-Board': '1', 'Content-Type': 'application/json' },
     body: JSON.stringify({ op: 'check', by: 'cli', ...(force && { force }) }),
     signal: AbortSignal.timeout(15 * 60_000),
-  }).catch(() => null)
+    // Not Bun's own, 5 minutes without a byte (#1521).
+    timeout: false,
+  } as RequestInit).catch(() => null)
   if (!res) throw new Error('the web board does not answer, and board update goes through it (board doctor)')
   const body: unknown = await res.json().catch(() => null)
   if (!isRecord(body) || body.ok !== true || !isRecord(body.result))
@@ -6197,7 +6362,7 @@ async function selfUpdateNow(force: boolean): Promise<void> {
   }
   if (r.restarting !== true) {
     const bad = r.outcome === 'failed' || (r.outcome === 'skipped' && r.reason !== 'node')
-    const how = r.outcome === 'failed' ? 'failed' : r.reason === 'call' ? 'not updated' : 'ok'
+    const how = r.outcome === 'failed' ? 'failed' : r.reason === 'call' || r.reason === 'move' ? 'not updated' : 'ok'
     console.log(`${how} · ${says(body.view)}`)
     if (r.outcome === 'updated') came(r)
     if (bad) process.exitCode = 1
@@ -6224,7 +6389,7 @@ async function selfUpdateNow(force: boolean): Promise<void> {
 }
 
 /** A retry-safe report's receipt, as JSON; delivery under way or not known exits with 2: do not replay. */
-function printReceipt(receipt: Receipt): void {
+function printReceipt(receipt: ReportReceiptJson): void {
   console.log(
     JSON.stringify({
       reportId: receipt.reportId,
@@ -6232,6 +6397,7 @@ function printReceipt(receipt: Receipt): void {
       entryId: receipt.entryId,
       state: receipt.state,
       reused: !!receipt.reused,
+      ...(receipt.followedTo && { followedTo: receipt.followedTo }),
     }),
   )
   if (receipt.state === 'delivery-unknown' || receipt.state === 'dispatching') process.exitCode = 2
@@ -6245,6 +6411,7 @@ function printCallStartReceipt(receipt: {
   state: string
   reused?: boolean
   updated?: boolean
+  followedTo?: string
 }): void {
   console.log(
     JSON.stringify({
@@ -6254,6 +6421,7 @@ function printCallStartReceipt(receipt: {
       state: receipt.state,
       reused: !!receipt.reused,
       ...(receipt.updated !== undefined && { updated: receipt.updated }),
+      ...(receipt.followedTo && { followedTo: receipt.followedTo }),
     }),
   )
   if (receipt.state === 'delivery-unknown' || receipt.state === 'dispatching') process.exitCode = 2

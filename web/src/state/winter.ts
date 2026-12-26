@@ -18,6 +18,8 @@ const ANSWER_MS = 15_000
 const winter = new Store<Winter>(emptyWinter())
 /** The board has told this page its winter and that it knows the tree in it; one of the version before does not. */
 const tree = new Store(false)
+/** What was written last winter for this one (#1495), when the board knows of one. */
+export const lastLetter = new Store('')
 let unsent: WinterOp[] = []
 let sending = Promise.resolve()
 let readAt = Number.NEGATIVE_INFINITY
@@ -25,9 +27,10 @@ let asked = 0
 
 /** The board's word, with what it has not heard from here yet on top. */
 function take(reply: unknown): void {
-  const said = reply as { winter?: unknown; tree?: unknown } | null
+  const said = reply as { winter?: unknown; tree?: unknown; letter?: unknown } | null
   const got = winterFrom(said?.winter)
   tree.set(said?.tree === true)
+  lastLetter.set(typeof said?.letter === 'string' ? said.letter : '')
   winter.set(unsent.reduce((w, op) => applyWinter(w, op, Date.now()), got))
 }
 
@@ -95,6 +98,7 @@ export function resetWinter(): void {
   unsent = []
   sending = Promise.resolve()
   tree.set(false)
+  lastLetter.set('')
   readAt = Number.NEGATIVE_INFINITY
   winter.set(emptyWinter())
 }

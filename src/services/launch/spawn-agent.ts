@@ -42,7 +42,8 @@ import { createAgyHome, defaultAgyRoot } from '../../adapters/agy-home.ts'
 import { readCard, removeCard, writeCard } from '../../adapters/cards.ts'
 import { createClaudeHome } from '../../adapters/claude-home.ts'
 import { codexStartArgs } from '../../adapters/codex-flags.ts'
-import { cachedCodexModels } from '../../adapters/codex-home.ts'
+import { cachedCodexModels, codexRoot } from '../../adapters/codex-home.ts'
+import { trustOwnCodexHooks } from '../../adapters/codex-hooks.ts'
 import { asPane, herdr, herdrText, paneProcesses, tabCreateRoot } from '../../adapters/herdr.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { ownerServices } from '../../adapters/owner-services.ts'
@@ -62,7 +63,7 @@ import { isSidebarPane } from '../../core/board-pane.ts'
 import { laneFor } from '../../core/categories.ts'
 import { CODEX_AGENT, CODEX_NAMING, codexHooksReview, codexInputReady, codexPromptAt } from '../../core/codex.ts'
 import { COMPACT_WINDOW_ENV, compactWindowTokens } from '../../core/compact.ts'
-import { codexChoiceDialog, codexUpdateDialog } from '../../core/dialogs/codex-input.ts'
+import { codexChoiceDialog, codexHooksMenu, codexUpdateDialog } from '../../core/dialogs/codex-input.ts'
 import { importsDialog, keyTowardYes, ownImports, trustFor } from '../../core/dialogs/trust.ts'
 import { t } from '../../core/lang.ts'
 import { CLAUDE_AGENT } from '../../core/launch/agents.ts'
@@ -87,7 +88,7 @@ import {
   type SpawnEnv,
   spawnEnv,
 } from '../../core/profiles.ts'
-import { SESSION_ID, sessionReportArgs } from '../../core/resume.ts'
+import { reportSeq, SESSION_ID, sessionReportArgs } from '../../core/resume.ts'
 import { scrub } from '../../core/secrets.ts'
 import { subId } from '../../core/sub-lanes.ts'
 import type { Card, Category } from '../../core/types.ts'
@@ -622,6 +623,7 @@ export async function spawnAgent(
 
   // The tab is labelled before Claude runs: a launcher may name things after it (a Telegram topic).
   let pane = o.pane
+  let codexDir = codexRoot(env, home)
   let createdTab: { pane: string; terminal: string | null; workspace: string } | null = null
   if (pane) {
     const p = await paneInfo(pane)
@@ -649,10 +651,11 @@ export async function spawnAgent(
     // On a node, the env file's variables beside it; a pane given with --pane keeps the env it has.
     const vars = nodeEnv?.(profile?.id ?? DEFAULT_PROFILE)
     if (isCodex && o.trust) {
-      const configured = codexHome || vars?.CODEX_HOME || env.CODEX_HOME
+      const configured = codexHome || env.CODEX_HOME
       if (configured) own.CODEX_HOME = configured
     }
     const tabEnv = vars && Object.keys(vars).length ? { ...vars, ...own } : Object.keys(own).length ? own : undefined
+    codexDir = tabEnv?.CODEX_HOME || codexDir
     try {
       opened = await tabCreateRoot(workspace ?? '', cwd, label, tabEnv)
     } catch (err) {
@@ -713,6 +716,7 @@ export async function spawnAgent(
       ...(parent && { parent }),
       ...(by && { serviceStartBy: by }),
     })
+  if (isCodex) trustOwnCodexHooks(codexDir, log)
   let ready = false
   let naming: Naming = isCodex ? CODEX_NAMING : CLAUDE_NAMING
   let kind = 'claude'
@@ -780,10 +784,13 @@ export async function spawnAgent(
       // Codex: herdr calls it idle while its hooks still run and the input takes nothing yet, and a
       // hooks-review screen is no idle either. Only the field on screen counts.
       const shown = isCodex ? await screen(pane) : ''
-      if (isCodex && codexHooksReview(shown))
+      if (isCodex && codexHooksReview(shown)) {
+        // The question at startup, or the list its first answer opens.
+        const how = codexHooksMenu(shown) ? 'Trust all and continue, or Review hooks to see them' : 't, then esc'
         throw new Error(
-          `Codex in ${pane} waits for its hooks to be trusted. Trust them in that tab (t, then esc), then: ${hint(pane, naming.command(o.name))} and send the brief.`,
+          `Codex in ${pane} waits for its hooks to be trusted. Trust them in that tab (${how}), then: ${hint(pane, naming.command(o.name))} and send the brief.`,
         )
+      }
       if ((p.status === 'idle' || p.status === 'done') && (!isCodex || codexInputReady(shown))) {
         ready = true
         break
@@ -832,7 +839,7 @@ export async function spawnAgent(
       : undefined
   if (knownSession && SESSION_ID.test(knownSession) && !session) {
     try {
-      await herdrText(sessionReportArgs(pane, knownSession, Date.now()), 5000)
+      await herdrText(sessionReportArgs(pane, knownSession, reportSeq()), 5000)
       session = knownSession
     } catch {}
   }

@@ -21,7 +21,7 @@ import {
   type LaunchContext,
   spawnAgentLauncher,
 } from '../../src/services/launch/launcher.ts'
-import type { LaunchState, StartOptions } from '../../src/services/launch/launches.ts'
+import type { LaunchState, StartOptions, StartResult } from '../../src/services/launch/launches.ts'
 import { scheduleFollows } from '../../src/services/session-switch.ts'
 import { outgoing } from '../../src/services/work-share.ts'
 import { answerAsk, keepOpen } from '../../src/services/work-threads.ts'
@@ -82,7 +82,7 @@ function setUp(threads: unknown = VERIFY) {
   const started: { body: Record<string, unknown>; options: StartOptions }[] = []
   const archived: string[] = []
   const launches = new Map<string, LaunchState>()
-  let startResult: { ok: true; id: string } | { ok: false; field: string; error: string } | null = null
+  let startResult: StartResult | null = null
   let busy = false
   let shown = 1
   const host: VerifyHost = {
@@ -318,6 +318,56 @@ test('two verifiers at once: a third held done waits, and starts when one is don
   )
 })
 
+test('the quiet window: no verifier starts in it, a running one goes on, and the held dones start in their order after it', async () => {
+  const s = setUp()
+  s.host.cfg.quietWindow = { start: '23:00', end: '08:00', timeZone: 'UTC' }
+  const held = async (n: number) => {
+    await s.run(master, ['new', '--to', 'ben', '--verify', `Task ${n}`])
+    await s.run(ben, ['done', `atlas-${n}`, `task ${n} done`])
+  }
+  const names = () => s.started.map(x => x.body.name)
+  const v = s.verifier()
+  s.at(Date.parse('2026-11-12T22:55:00Z'))
+  await held(1)
+  await v.sweep(async () => s.items)
+  assert.deepEqual(names(), ['verify-atlas-1'])
+  // In the window: three more held dones wait, however often the sweep comes by.
+  s.at(Date.parse('2026-11-12T23:05:00Z'))
+  for (const n of [2, 3, 4]) await held(n)
+  for (const at of ['2026-11-12T23:05:00Z', '2026-11-13T03:00:00Z', '2026-11-13T07:59:00Z']) {
+    s.at(Date.parse(at))
+    await v.sweep(async () => s.items)
+  }
+  assert.deepEqual(names(), ['verify-atlas-1'])
+  assert.match((await s.run(master, ['show', 'atlas-2'])).out, /waiting for a verifier/)
+  assert.equal(limits().length, 1, 'a held done has no time limit before its verifier')
+  // The one that ran before it gives its verdict in it.
+  const first = verifierOf(s.head('atlas-1'))
+  assert.equal((await s.run(first, ['verdict', 'atlas-1', 'fail', 'rows missing'])).code, 0)
+  assert.equal(s.head('atlas-1').status, 'doing')
+  await v.sweep(async () => s.items)
+  assert.deepEqual(names(), ['verify-atlas-1'], 'its place is not given away in the window')
+  // The window ends: the oldest first, two at once at most, each with its whole time limit.
+  const end = Date.parse('2026-11-13T08:00:00Z')
+  s.at(end)
+  await v.sweep(async () => s.items)
+  assert.deepEqual(names(), ['verify-atlas-1', 'verify-atlas-2', 'verify-atlas-3'])
+  assert.equal(s.head('atlas-2').verify?.run?.until, end + 30 * 60_000)
+  assert.equal(s.head('atlas-4').verify?.run, null)
+})
+
+test('no quiet window, or one that cannot be read: a held done gets its verifier at night too', async () => {
+  for (const quietWindow of [undefined, null, false, { start: '23:00', end: '25:00' }]) {
+    const s = setUp()
+    s.host.cfg.quietWindow = quietWindow
+    await verifyThread(s)
+    s.at(Date.parse('2026-11-12T03:00:00Z'))
+    await s.run(ben, ['done', 'atlas-1', 'all rows mapped'])
+    await s.verifier().sweep(async () => s.items)
+    assert.equal(s.started.length, 1, JSON.stringify(quietWindow))
+  }
+})
+
 test('only the verifier gives the verdict, from its own session; a pass needs its report', async () => {
   const s = setUp()
   await verifyThread(s)
@@ -489,6 +539,24 @@ test('a launch refused or failed sends the thread to the owner with the reason',
   s.launches.set(id, { state: 'failed', error: 'claude did not come up', sessionId: null })
   await v.sweep(async () => s.items)
   expect(s.head('atlas-2')).toMatchObject({ status: 'owner', waitingOn: 'no verifier: claude did not come up' })
+})
+
+test('a verifier refused as the board restarts on its own update: not the owner’s, the next board starts one (#1479)', async () => {
+  const s = setUp()
+  await verifyThread(s)
+  await s.run(ben, ['done', 'atlas-1', 'all rows mapped'])
+  s.setStart({ ok: false, field: '', error: 'try again in a minute', again: true })
+  await s.verifier().sweep(async () => s.items)
+  expect(s.head('atlas-1')).toMatchObject({ status: 'doing', proposed: { verify: true }, verify: { run: null } })
+  assert.deepEqual(limits(), [])
+  s.setStart(null)
+  await s.verifier().sweep(async () => s.items)
+  const run = s.head('atlas-1').verify?.run
+  assert.equal(run?.key, s.started[1]?.options.sessionId)
+  assert.deepEqual(
+    limits().map(e => e.key),
+    [run?.key],
+  )
 })
 
 test('a board that restarts keeps what it was doing: a running verifier keeps its limit, a held done gets its verifier', async () => {

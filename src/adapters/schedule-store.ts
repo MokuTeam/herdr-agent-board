@@ -28,6 +28,8 @@ import {
   cleanName,
   cleanTelegramItems,
   cleanText,
+  DAY_AWAY_WHY,
+  MAX_FOR_AWAY_DAY,
   MAX_PER_SESSION,
   MAX_REPORT,
   MAX_TEXT,
@@ -82,6 +84,9 @@ export function getEntry(id: unknown): ScheduleEntry | null {
   return ID.test(String(id)) ? readJson(fileOf(String(id)), isEntry) : null
 }
 
+/** Whether the entry is there no more: one whose file cannot be read now still is. */
+export const entryGone = (id: string): boolean => !existsSync(fileOf(id))
+
 /**
  * Whether a board that runs the schedule answers now: with the web board off (`web` false) the
  * terminal board's process, which runs it itself (entrypoints/tui.ts); else the web board's payload
@@ -114,8 +119,12 @@ export function addEntry(fields: NewEntry, { overCap = false }: { overCap?: bool
   // A watch is made only by addWatch (`board wait --probe` on this computer): never as a reminder.
   if (fields.kind === 'watch' || 'probe' in fields) throw new Error('a watch is set with board wait --probe only')
   mkdirSync(scheduleDir(), { recursive: true })
-  if (!overCap && listEntries().filter(e => e.key === fields.key).length >= MAX_PER_SESSION) {
-    throw new Error(`this session has ${MAX_PER_SESSION} entries already; remove some first (board unschedule <id>)`)
+  if (!overCap) {
+    // What waits for a MokuPilot day that is away (#1498) has a cap of its own: it is not the sender's to clear.
+    const mine = listEntries().filter(e => e.key === fields.key)
+    const held = mine.filter(e => e.why === DAY_AWAY_WHY).length
+    if (mine.length - held >= MAX_PER_SESSION || held >= MAX_FOR_AWAY_DAY)
+      throw new Error(`this session has ${mine.length} entries already; remove some first (board unschedule <id>)`)
   }
   const clean = {
     ...fields,
@@ -207,16 +216,25 @@ export function askRestart(fields: RestartAsk): { entry: ScheduleEntry; again: b
 /**
  * The session `fields.key` put to sleep once it is free (`board sleep --when-free`): the one asked
  * for already, else a new entry of kind 'sleep', due now. `moveTo` (`board move --when-free`, #250):
- * then moved to that profile; the one asked for already takes it. Returns { entry, again }.
+ * then moved to that profile; the one asked for already takes it. `self`: the session asked for it
+ * itself, which the one asked for already stays only while nobody else does (#1397). Returns { entry, again }.
  */
-export function askSleep(fields: Omit<RestartAsk, 'text'> & { moveTo?: string }): {
+export function askSleep(fields: Omit<RestartAsk, 'text'> & { moveTo?: string; self?: true }): {
   entry: ScheduleEntry
   again: boolean
 } {
   const pending = listEntries().find(e => e.kind === 'sleep' && e.key === fields.key)
   if (pending) {
-    const moved = fields.moveTo ? updateEntry(pending.id, e => ({ ...e, moveTo: fields.moveTo })) : null
-    return { entry: moved ?? pending, again: true }
+    const others = pending.self === true && !fields.self
+    const changed =
+      fields.moveTo || others
+        ? updateEntry(pending.id, e => ({
+            ...e,
+            ...(fields.moveTo && { moveTo: fields.moveTo }),
+            ...(others && { self: undefined }),
+          }))
+        : null
+    return { entry: changed ?? pending, again: true }
   }
   const now = Date.now()
   return { entry: addEntry({ ...fields, kind: 'sleep', idle: true, text: '', at: now, next: now }), again: false }

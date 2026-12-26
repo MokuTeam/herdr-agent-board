@@ -39,7 +39,7 @@ async function runResumeLaunch(box: Sandbox, dir: string, extraEnv: Record<strin
       agent: 'claude',
       message: '',
       worktree: null,
-    }, [], ${JSON.stringify(SID)})
+    }, ${JSON.stringify(SID)})
     await runner.run(l)
   `
   const proc = Bun.spawn([process.execPath, '-e', code], {

@@ -18,7 +18,9 @@ import type { ToolCall, TranscriptInfo } from './types.ts'
 export const CODEX_AGENT = 'codex'
 export const CONTINUATION_HEADER = '[board reminder; thread continuation]'
 /** A node's thread-turn marker for a Claude Code turn started by a continuation: its prompt's digest. */
-export const CLAUDE_THREAD_TURN = /^claude:[a-f0-9]{64}$/
+export const CLAUDE_THREAD_TURN = /^claude:(?:[a-f0-9]{64}|event)$/
+/** A node's Claude Code turn that Code Mode's background output began (#1397). A master that does not know it refuses it. */
+export const CLAUDE_EVENT_TURN = 'claude:event'
 export const CODEX_THREAD_TURN = /^codex(?::[a-f0-9]{64})?$/
 export const isCodexItem = (item: { agent?: string | undefined }): boolean => item.agent === CODEX_AGENT
 export const isCodexSession = (id: string): boolean => /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id)
@@ -543,7 +545,8 @@ export function codexOpenElsewhere(screen: string): boolean {
     .map(l => l.trim())
     .filter(Boolean)
   if (!lines.length) return false
-  const tail = lines.slice(-8)
+  // Ten: the lock screen takes nine lines in a pane 30 columns wide.
+  const tail = lines.slice(-10)
   const footer = lines.slice(-4)
   if (footer.some(l => /\b(?:esc(?:ape)? to interrupt|\? for shortcuts|context left)\b/i.test(l))) return false
   if (codexInputReady(lines.slice(-6).join('\n'))) return false
@@ -552,6 +555,13 @@ export function codexOpenElsewhere(screen: string): boolean {
     /this conversation is open in another app/i.test(text) && /close it there and press r to continue here/i.test(text)
   )
 }
+
+/**
+ * That screen with its own key hints at the very bottom, where `r` may be pressed (#1622). A draft that quotes the
+ * screen has Codex's status line under it, with a `·` in it. Joined: a narrow pane wraps the hints.
+ */
+export const codexLockKeys = (screen: string): boolean =>
+  codexOpenElsewhere(screen) && /\br retry f fork\b[^·]*$/i.test(stripAnsi(screen).replace(/\s+/g, ' '))
 
 /**
  * Where a sent prompt is: `typed` (in the input field, Enter not taken), `sent` (in the

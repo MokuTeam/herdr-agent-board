@@ -314,6 +314,129 @@ describe('the terminal window, step by step, as upstream’s', () => {
   }, 30_000)
 })
 
+describe('a session on another computer (#830)', () => {
+  const KEY = '@server-2:s1'
+  const far = item({ ...probe, key: KEY, device: 'server-2' })
+  const refusal = (status: number, body: Record<string, unknown>) => ({ status, body: { ok: false, ...body } })
+
+  test('its shell can be closed from here: this board’s list of shells does not have it', async () => {
+    const side = await newTerminal(scene({ items: [far] }))
+    try {
+      await side.open(KEY)
+      await side.message(frame(['PS> ']))
+      await side.wait(500)
+      await side.click('close-shell')
+      expect(side.snapshot()).toContain('Close? What runs in it stops')
+      await side.click('close-shell')
+      expect(side.server.posts.at(-1)).toBe(`/api/term/${encodeURIComponent(KEY)}/shell/close {}`)
+      expect(side.snapshot()).toContain('The shell was closed.')
+      expect(side.toasts.join()).toContain('Shell closed')
+    } finally {
+      await side.dispose()
+    }
+  }, 30_000)
+
+  for (const [name, reply, words] of [
+    ['the computer is away', refusal(503, { error: 'node-offline', device: 'server-2' }), 'server-2 is not reachable'],
+    [
+      'the shared board is away',
+      refusal(503, { error: 'node-master-offline' }),
+      'The shared board is not reachable from this computer now',
+    ],
+    ['an older shared board', refusal(404, { error: 'master-relay-path' }), 'The shared board is too old to open this'],
+    ['an answer that never comes', 'timeout' as const, 'No answer in time from the computer the session runs on'],
+    [
+      'a path the relay does not take, on a new one too',
+      refusal(400, { error: 'master-relay-path', message: 'The master does not take this path from a node.' }),
+      'The master does not take this path from a node.',
+    ],
+    ['its own words', refusal(404, { error: 'The terminal is off' }), 'The terminal is off'],
+  ] as const) {
+    test(`a refusal is said in words, on both tabs: ${name}`, async () => {
+      const side = await newTerminal(scene({ items: [far] }))
+      try {
+        side.server.replies['agent/stream'] = reply
+        await side.open(KEY, 'agent')
+        await side.streamError(true)
+        expect(side.snapshot()).toContain(words)
+        expect(side.snapshot()).toContain('Connect again')
+        expect(side.snapshot()).not.toContain('herdr does not answer')
+        if (reply !== 'timeout') {
+          await side.wait(500)
+          side.server.replies['shell/open'] = reply
+          await side.click('target-shell')
+          expect(side.snapshot()).toContain(words)
+        }
+      } finally {
+        await side.dispose()
+      }
+    }, 30_000)
+  }
+
+  for (const [lang, words] of [
+    ['en', 'it is not known whether the keys reached the terminal: look at its screen before you type again'],
+    ['ru', 'неизвестно, дошли ли клавиши до терминала: посмотрите на экран, прежде чем печатать снова'],
+  ] as const)
+    test(`keys whose answer was lost on the way are not called lost: ${lang}`, async () => {
+      const side = await newTerminal(scene({ items: [far], lang }))
+      try {
+        await side.open(KEY, 'agent')
+        await side.message(frame(['> ']))
+        side.server.replies['agent/input'] = refusal(502, { error: 'master-relay-unknown' })
+        await side.input('insertText', 'y')
+        await side.wait(500)
+        expect(side.toasts.join()).toContain(words)
+        expect(side.toasts.join()).not.toMatch(/Not all keys|Не все клавиши/)
+      } finally {
+        await side.dispose()
+      }
+    }, 30_000)
+
+  for (const [lang, words] of [
+    [
+      'en',
+      'Not all keys reached the terminal: only the first ones were typed in time, look at the screen before you go on',
+    ],
+    [
+      'ru',
+      'Не все клавиши дошли до терминала: вовремя напечаталось только начало, посмотрите на экран, прежде чем продолжать',
+    ],
+  ] as const)
+    test(`keys typed in part are not called lost (#1500): ${lang}`, async () => {
+      const side = await newTerminal(scene({ items: [far], lang }))
+      try {
+        await side.open(KEY, 'agent')
+        await side.message(frame(['> ']))
+        side.server.replies['agent/input'] = refusal(409, { ok: false, error: translator(lang)('term.err.part') })
+        await side.input('insertText', 'y')
+        await side.wait(500)
+        expect(side.toasts).toEqual([`!${words}`])
+      } finally {
+        await side.dispose()
+      }
+    }, 30_000)
+
+  test('a window closed before the reason came stays closed; a stream that only drops connects again by itself', async () => {
+    const side = await newTerminal(scene({ items: [far] }))
+    try {
+      side.server.replies['agent/stream'] = 'hold'
+      await side.open(KEY, 'agent')
+      await side.streamError(false)
+      expect(side.snapshot()).toContain('Connecting')
+      expect(side.server.posts).toEqual([])
+      await side.streamError(true)
+      await side.wait(500)
+      await side.click('close')
+      side.server.release()
+      await side.wait(800)
+      expect(side.isOpen()).toBe(false)
+      expect(side.engine.view.get().error).toBe('')
+    } finally {
+      await side.dispose()
+    }
+  }, 30_000)
+})
+
 describe('the window’s parts', () => {
   test('a row as upstream drew it: palette classes, inline colors, inverse, links', () => {
     const code = oldCode('web/terminal.js', ['esc', { name: 'runHTML', indent: '  ' }], {}, TERMINAL_MERGE)

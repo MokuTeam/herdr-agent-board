@@ -37,7 +37,7 @@ import { postUpload } from '../../adapters/send-files.ts'
 import { AGY_AGENT, AGY_THREAD_TURN, isAgySession } from '../../core/agy.ts'
 import { formatListLines, laneList } from '../../core/board-list.ts'
 import { itemLane } from '../../core/categories.ts'
-import { CLAUDE_THREAD_TURN, CODEX_THREAD_TURN, isCodexSession } from '../../core/codex.ts'
+import { CLAUDE_EVENT_TURN, CLAUDE_THREAD_TURN, CODEX_THREAD_TURN, isCodexSession } from '../../core/codex.ts'
 import {
   type CardDecision,
   cardDecisionOf,
@@ -641,7 +641,9 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
         const { beginThreadTurn, stopThreadTurn } = await import('../thread-stop.ts')
         // A node's Claude Code turn mostly goes without a marker: its session's card says the agent.
         const claude = !marker && who.item?.agent === CLAUDE_AGENT && who.item.session === call.session
-        if (phase === 'start') beginThreadTurn(who.key, at, undefined, claude ? CLAUDE_AGENT : marker)
+        // Nobody typed what began it (#1397): the node says so in `wait`, which a start does not use otherwise.
+        const unprompted = marker === CLAUDE_EVENT_TURN ? 'event' : claude && wait === '1' ? 'notice' : undefined
+        if (phase === 'start') beginThreadTurn(who.key, at, undefined, claude ? CLAUDE_AGENT : marker, unprompted)
         else stopThreadTurn(who.key, at, agy ? AGY_AGENT : claude ? CLAUDE_AGENT : marker === 'codex', wait === '1')
       }
       return { code: 0, out: [], err: [] }

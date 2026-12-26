@@ -44,6 +44,7 @@ describe('the door takes what 6.2 lists', () => {
       ['POST', '/api/sleep'],
       ['POST', '/api/move'],
       ['POST', '/api/archive'],
+      ['GET', '/api/archive'],
       ['POST', '/api/todos'],
       ['GET', '/api/term/s1/agent/stream'],
       ['GET', '/api/term/s1/shell/stream'],
@@ -109,11 +110,13 @@ describe('the door takes what 6.2 lists', () => {
       ['POST', String(/^\/api\/node\/sink\/[a-z0-9][a-z0-9_-]{0,39}$/)],
       ['POST', '/api/node/leave'],
       ['POST', '/api/node/move/out'],
+      ['POST', '/api/node/move/out/abort'],
       ['GET', String(new RegExp(`^/api/node/move/out/${MOVE_SESSION}/file/\\d{1,5}$`))],
-      ['POST', String(new RegExp(`^/api/node/move/out/${MOVE_SESSION}/(abort|finish)$`))],
+      ['POST', String(new RegExp(`^/api/node/move/out/${MOVE_SESSION}/(abort|hold|finish)$`))],
       ['POST', '/api/node/move/in/check'],
       ['PUT', String(/^\/api\/node\/move\/in\/blob\/[0-9a-f]{64}$/)],
       ['POST', '/api/node/move/in/commit'],
+      ['POST', '/api/node/move/in/outcome'],
       ['POST', '/api/node/move/in/settle'],
       ['GET', String(/^\/api\/node\/move\/in\/launch\/[\w-]{1,64}$/)],
       ['PUT', '/api/node/update/blob'],
@@ -159,15 +162,19 @@ describe('the door takes what 6.2 lists', () => {
     const sid = '0f8fad5b-d9cb-469f-a165-70867728950e'
     for (const [method, raw] of [
       ['POST', '/api/node/move/out'],
+      ['POST', '/api/node/move/out/abort'],
       ['GET', `/api/node/move/out/${sid}/file/3`],
       ['POST', `/api/node/move/out/${sid}/abort`],
+      ['POST', `/api/node/move/out/${sid}/hold`],
       ['POST', `/api/node/move/out/${sid}/finish`],
+      ['POST', '/api/node/move/in/outcome'],
       ['PUT', `/api/node/move/in/blob/${'a'.repeat(64)}`],
       ['GET', '/api/node/move/in/launch/5d0c6a1e-77'],
     ] as const)
       expect(refusal(method, raw)).toBeNull()
     for (const [method, raw] of [
       ['GET', '/api/node/move/out'],
+      ['GET', '/api/node/move/out/abort'],
       ['GET', `/api/node/move/out/${sid}/file/..%2F..%2Fconfig.json`],
       ['GET', '/api/node/move/out/..%2Fx/file/0'],
       ['POST', `/api/node/move/out/${sid}/wake`],
@@ -274,7 +281,7 @@ describe('everything else is 404, whatever the spelling', () => {
       ['GET', '/api/team'],
       ['GET', '/api/threads'],
       ['POST', '/api/launch'],
-      ['GET', '/api/archive'],
+      ['POST', '/api/archive/held'],
       ['GET', '/api/session/s1/helper/h1'],
       ['POST', '/api/session/s1/mokupilot'],
       // A node's own `board thread` hands its call here: this computer's, never the master's (#508).

@@ -77,8 +77,15 @@ export interface Card {
   name?: string
   /** Explicit human-readable --name from launch (#1248): fallback above auto-slug, below card.name and native titles. */
   spawnName?: string
-  /** On a pane's own card: the terminal whose start left `spawnName` there, at the folder-trust dialog (#805). */
+  /** On a MokuPilot day's card: the name its Claude process ran under, for while the day is away and the process gone (#1498). */
+  dayName?: string
+  /**
+   * On a pane's own card: the terminal whose start left it there until its session has an id, `spawnName`
+   * at the folder-trust dialog (#805) or a launch's lane and the rest (#1506).
+   */
   spawnTerminal?: string
+  /** Beside `spawnTerminal`: the agent that launch started, the only one its card goes to (#1506). */
+  spawnAgent?: string
   updatedAt?: number
   /** The id of the profile its hooks reported (absent when the folder is no known profile). */
   profile?: string
@@ -130,6 +137,8 @@ export interface Card {
   lastPromptAt?: number
   /** When Claude Code's Stop or StopFailure hook last fired for this session (#1183). */
   lastStopAt?: number
+  /** Somebody else put it to sleep, and no turn has started since (#1397, entrypoints/thread-turn-hook.ts). */
+  putToSleep?: true
   /** The native sessions it was the card of, oldest first, when it followed one to another id (#1118, core/card-chain.ts). */
   chain?: ChainLink[]
   /** Browser tab takeover and release entries (#1185, core/browser-view.ts). */
@@ -265,6 +274,11 @@ export interface LaunchView {
   model?: string | null
   /** The device it starts on, when that is not this computer (#500): its ids carry the device's prefix. */
   device?: string
+  /**
+   * On the board a master sent it to (#1574): the master's own id of the start, which the page that asked
+   * for it has its card by.
+   */
+  asked?: string
   /** A master's start (#504): where it goes, why it waits or was refused, as data the page words. Absent without `nodes`. */
   place?: LaunchPlace
   /** Why it waits for its turn to start (#1207, core/start-gate.ts), while it does. */
@@ -519,6 +533,8 @@ export interface Item {
   call?: CallView | null
   /** A MokuPilot day session (#331, core/mokupilot-day.ts): it has no pane, messages go to its day's inbox. */
   day?: true
+  /** That day does not run now but is not over (#1498): its MokuPilot is closed or crashed, or its computer has just been asleep. What is sent to it waits. */
+  dayAway?: true
   /** On a node's day card (#1358): the conversations that day had before this one, oldest first; its master follows them (services/day-watches.ts). */
   dayFrom?: string[]
   /**
@@ -575,6 +591,8 @@ export interface Item {
   movedTo?: string
   /** When that move mark was written (`card.moved.at`); absent when unmarked or unrecorded. */
   movedAt?: number
+  /** The device a move takes it to, while the move holds it asleep here (#1582, core/move-device.ts heldMove). */
+  movingTo?: string
   /** The Telegram routing key (`topic:...` or cwd) for this session, populated on nodes (#701). */
   tgKey?: string
   /** Browser tabs currently held by this session (#1185), omitted when none. */

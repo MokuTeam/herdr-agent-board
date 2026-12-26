@@ -14,6 +14,7 @@ import { mergeProfiles, type ProfileSet, profileSet } from '../core/profiles.ts'
 import type { Config } from '../core/types.ts'
 import { type SleepProvider, sharedHerdrWake } from '../integrations/herdr-wake.ts'
 import { sharedBoardWake, sharedFileSleepers } from '../integrations/wake.ts'
+import { createPaneKeeper, type PaneKeeper } from './pane-keeper.ts'
 import { currentWakeMode } from './wake/mode.ts'
 
 export interface Deps {
@@ -32,6 +33,8 @@ export interface Deps {
   /** Throttled Antigravity CLI footer task tracker, probed only for idle agy panes. */
   agyFooter?: AgyFooterTracker
   agyQuota?: ReturnType<typeof createAgyQuotaObserver>
+  /** Whose each pane is when herdr was told another session (#1496): one for the process, every collect goes through it. */
+  panes?: PaneKeeper
   /** The profiles: config.json's merged with the folders found; read again when they change, or after a minute. */
   profiles(): ProfileSet
   /**
@@ -63,6 +66,7 @@ export function defaultDeps(cfg: Config, log: (text: string) => void = () => {})
     agy,
     agyFooter: createAgyFooterTracker(),
     agyQuota: createAgyQuotaObserver(agy.turnOutcome),
+    panes: createPaneKeeper({ log }),
     profiles() {
       // A folder made or removed in the home folder shows within a minute; an edit at once.
       const listed = JSON.stringify(cfg.profiles ?? null)

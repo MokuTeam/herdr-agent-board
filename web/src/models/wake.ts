@@ -114,10 +114,10 @@ export function stateLine(view: WakeView, t: Translator, now: number): string {
   }
 }
 
-// On, but not running: what the toolbar's note waits a minute on.
+// On, but not running: what the Status popover's note waits a minute on.
 const DOWN: ReadonlySet<WakeView['state']> = new Set(['crashed', 'notRunning', 'portTaken', 'starting'])
 
-/** The toolbar's "Wake stopped": wake on, not running (nor off or held) for more than a minute, by `downSince`. */
+/** The Status popover's "Wake stopped": wake on, not running (nor off or held) for more than a minute, by `downSince`. */
 export function noteShown(view: WakeView | undefined, now: number): boolean {
   if (!view?.on || !DOWN.has(view.state)) return false
   const since = view.downSince

@@ -140,10 +140,14 @@ test('the day’s session: this computer’s, else an online device’s, never t
   const away = { key: '@server-1:b2', day: true as const }
   const other = { key: '@server-2:c3', day: true as const }
   const plain = { key: 'd4' }
-  const at = (items: { key: string; day?: true }[], ...online: string[]) => dayOn(items, d => online.includes(d))?.key
+  const at = (items: { key: string; day?: true; dayAway?: true }[], ...online: string[]) =>
+    dayOn(items, d => online.includes(d))?.key
   expect(at([plain, away, own], 'server-1')).toBe('a1')
   expect(at([own])).toBe('a1')
   expect(at([away, plain, other], 'server-2')).toBe('@server-2:c3')
   expect(at([away, other])).toBeUndefined()
   expect(at([plain], 'server-1')).toBeUndefined()
+  // One that does not run now (#1498) gives way to one that does.
+  expect(at([{ ...own, dayAway: true }, away], 'server-1')).toBe('@server-1:b2')
+  expect(at([{ ...own, dayAway: true }])).toBeUndefined()
 })

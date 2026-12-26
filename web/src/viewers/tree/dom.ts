@@ -1,4 +1,5 @@
 // Elements for the tree's window, which is a script of its own without React (viewers/tree.ts).
+import { flakePicture } from '../../components/flake-paint.ts'
 import { CELLS, SHEET, TOYS } from '../../models/tree.ts'
 
 type Child = Node | string | null | undefined | false
@@ -37,5 +38,22 @@ export function sprite(cell: number, className = ''): HTMLElement {
   return el
 }
 
-/** A decoration's picture. */
-export const toySprite = (id: string, className = ''): HTMLElement => sprite(TOYS[id]?.cell ?? CELLS.box, className)
+/** How something was made that is in no sheet, by its name: the window knows (viewers/tree.ts). */
+let howMade: (id: string) => string | undefined = () => undefined
+export const readMade = (read: typeof howMade): void => {
+  howMade = read
+}
+export const madeHow = (id: string): string | undefined => howMade(id)
+
+/** A decoration's picture, out of the sheet it is in, or drawn as it was made. */
+export function toySprite(id: string, className = ''): HTMLElement {
+  const toy = TOYS[id]
+  if (!toy?.drawn) return sprite(toy?.cell ?? CELLS.box, `${className}${toy?.more ? ' more' : ''}`)
+  return make(
+    'span',
+    `tree-sprite drawn ${className}`.trim(),
+    { 'aria-hidden': 'true' },
+    {},
+    flakePicture(howMade(id), 224),
+  )
+}

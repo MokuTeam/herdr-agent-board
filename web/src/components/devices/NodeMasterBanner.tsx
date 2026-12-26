@@ -7,7 +7,13 @@ import { useEffect, useRef, useState } from 'react'
 import { NODE_MASTER_META, nodeMasterOfMeta } from '../../../../src/core/node-master-page.ts'
 import type { NodeMasterPayload } from '../../../../src/core/payload.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
-import { nodeMasterAction, type OpenedAt, readStayLocal, type SessionStore } from '../../models/node-master.ts'
+import {
+  bannerWords,
+  nodeMasterAction,
+  type OpenedAt,
+  readStayLocal,
+  type SessionStore,
+} from '../../models/node-master.ts'
 import { remotePage } from '../../models/remote-page.ts'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
 import { classNames } from '../class-names.ts'
@@ -80,8 +86,7 @@ export function NodeMasterBanner({
 
   return (
     <p id="node-master-banner" className={classNames('node-master-banner', action.offline && 'offline')} role="status">
-      <span>{t('node.banner.text', { id: action.nodeId, name: action.masterName })}</span>
-      {action.offline && <span className="node-master-banner-note"> · {t('node.banner.offline')}</span>}
+      <span className={action.offline ? 'node-master-banner-note' : undefined}>{bannerWords(action, data, t)}</span>
       {action.url && (
         <a className="node-master-banner-link" href={action.url}>
           {t('node.banner.open')}

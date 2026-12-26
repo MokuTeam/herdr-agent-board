@@ -93,6 +93,37 @@ export interface SpawnEntry {
   name: string
   /** Set once the start went through; {} when it waits in the placer's queue or said nothing of itself. */
   child?: SpawnParty
+  /**
+   * spawn-agent gave it up, but the board that has it may still finish it (#829: at a dialog the owner
+   * answers later): not counted unless that board says which session it is (linkSpawn).
+   */
+  failed?: true
+  /**
+   * Only for a start that came from another machine (#829): its session is this many levels below
+   * `by`, the session the owner started there. Absent: one level below `by`, which started it here.
+   */
+  depth?: number
+}
+
+/**
+ * What a session's start takes along to the board that runs it, through the placer's queue and to
+ * another machine (#829): the id of its entry in its caller's ledger, how many levels of agent starts
+ * deep it is, and the session the owner started at the top, as `@<device>:<session>`.
+ */
+export interface SpawnTrail {
+  id: string
+  depth: number
+  root: string
+}
+
+/** A trail as a request, another board or the queue's file has it; undefined for none (an older board's start) or a wrong one. */
+export function spawnTrailOf(v: unknown): SpawnTrail | undefined {
+  if (typeof v !== 'object' || v === null) return undefined
+  const { id, depth, root } = v as Record<string, unknown>
+  if (typeof id !== 'string' || !/^[\w-]{1,64}$/.test(id)) return undefined
+  if (typeof depth !== 'number' || !Number.isInteger(depth) || depth < 1) return undefined
+  if (typeof root !== 'string' || root.length > 512 || !/^@[^:]+:./.test(root)) return undefined
+  return { id, depth: Math.min(depth, SPAWN_MAX), root }
 }
 
 /** A start that has not said what it became counts as running for this long. */
@@ -121,36 +152,57 @@ export type SpawnVerdict =
   | { ok: true; depth: number }
   | { ok: false; rule: SpawnRule; count: number; limit: number; line: string }
 
-/** The latest start whose session is this one. */
+/**
+ * The latest start whose session is this one. One from another machine only by its session id (#829):
+ * nobody here can say that its chain has ended, and herdr gives its pane to other sessions later, the
+ * owner's own too.
+ */
 function startOf(entries: readonly SpawnEntry[], p: SpawnParty): SpawnEntry | undefined {
   let found: SpawnEntry | undefined
-  for (const e of entries) if (e.child && sameParty(e.child, p) && (!found || e.at > found.at)) found = e
+  for (const e of entries) {
+    if (!e.child || (found && e.at <= found.at)) continue
+    if (e.depth === undefined ? sameParty(e.child, p) : !!p.session && e.child.session === p.session) found = e
+  }
   return found
 }
 
 /**
- * How many levels of agent starts the caller is below a session nobody in the ledger started:
+ * How many levels of agent starts the caller is below `root`, a session nobody in the ledger started:
  * each level a parent that still runs (`alive`). A parent gone ends the chain there, so a session
- * that restarts itself does not climb; a chain is cut at 50.
+ * that restarts itself does not climb; a chain is cut at 50. One that came from another machine
+ * (#829) goes on with the levels it had there.
  */
-export function depthOf(entries: readonly SpawnEntry[], caller: SpawnParty, alive: Alive): number {
+export function chainOf(
+  entries: readonly SpawnEntry[],
+  caller: SpawnParty,
+  alive: Alive,
+): { depth: number; root: SpawnParty } {
   let depth = 0
   let cur = caller
   const seen = new Set<string>()
   while (depth < 50) {
     const e = startOf(entries, cur)
-    if (!e || seen.has(e.id) || !alive(e.by)) break
+    if (!e || seen.has(e.id)) break
+    // shortcut: the levels from another machine count though a parent there may have ended since, as
+    // this one cannot see; ask that board once sessions that pass work on between machines hit the limit.
+    if (e.depth !== undefined) return { depth: depth + e.depth, root: e.by }
+    if (!alive(e.by)) break
     seen.add(e.id)
     depth++
     cur = e.by
   }
-  return depth
+  return { depth, root: cur }
 }
+
+/** The caller's levels alone (chainOf). */
+export const depthOf = (entries: readonly SpawnEntry[], caller: SpawnParty, alive: Alive): number =>
+  chainOf(entries, caller, alive).depth
 
 /** The starts of the caller that still run: fresh or waiting ones, and those whose session `alive` finds. */
 export function liveChildren(entries: readonly SpawnEntry[], caller: SpawnParty, now: number, alive: Alive): number {
   return entries.filter(
     e =>
+      !e.failed &&
       sameParty(e.by, caller) &&
       (now - e.at < FRESH_MS ||
         (e.child === undefined
@@ -189,7 +241,7 @@ export function spawnVerdict(
       0,
       `sessions on this computer may not start sessions (${settingsWord}): ask the owner to start it`,
     )
-  const hour = entries.filter(e => sameParty(e.by, caller) && now - e.at < HOUR_MS).length
+  const hour = entries.filter(e => !e.failed && sameParty(e.by, caller) && now - e.at < HOUR_MS).length
   if (limits.perHour > 0 && hour >= limits.perHour)
     return no(
       'perHour',

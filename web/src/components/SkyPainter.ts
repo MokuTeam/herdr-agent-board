@@ -1,8 +1,8 @@
 // Weather lives in a shallow strip behind the cards. Only the falling rain crosses them.
 // Bake all gradients, cloud edges and fine lines once, then move the pictures at different depths.
 import type { Weather } from '../../../src/core/seasons.ts'
+import { seededRand, smoothFade } from '../models/season-pace.ts'
 import { crosswind, type SkyScene } from '../models/seasons.ts'
-import { seededRand, smoothFade } from '../models/snow.ts'
 import { layer, loop, wave } from './sky-layers.ts'
 
 export const SKY_HEIGHT = 320

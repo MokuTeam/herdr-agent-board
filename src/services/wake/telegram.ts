@@ -92,6 +92,11 @@ export const MOVING: RouteResult = {
   retry: 60,
   note: '⏳ Сессию сейчас переносят в другой агент. Доставлю, когда перенос закончится.',
 }
+/** A sleeper a move to another device holds (#1529): only its owner wakes it here, on the board. */
+export const AWAY: RouteResult = {
+  retry: 60,
+  note: '⏳ Сессия переносится на другое устройство и, возможно, уже работает там. Доставлю, когда оно ответит. Если там её нет, разбудите её здесь, на доске.',
+}
 export const LATE: RouteResult = { retry: 60, note: '⏳ Сессия не успела запуститься, попробую ещё раз.' }
 /** A sleeper whose wake waited its turn to start (#1207) until it gave up: memory short, or others starting. */
 export const QUEUED: RouteResult = {
@@ -218,6 +223,8 @@ export function notWoken(
       return TRUST
     case 'blocked':
       return BLOCKED
+    case 'away':
+      return AWAY
     case 'line':
       log(`cannot wake the session in ${pane}: ${woke.error}`)
       return missing(topic)

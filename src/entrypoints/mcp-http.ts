@@ -51,6 +51,11 @@ export interface Caller {
   pane?: string
   /** The session's key. */
   session?: string
+  /**
+   * The session herdr says runs in `pane` now, asked for `spawn` only: spawn-agent's limits count the
+   * caller's starts by it, as they do those it makes in its shell (#829). Nothing else goes by it.
+   */
+  paneSession?: string
   /** The session's agent kind when known (`codex`, `claude`, ...). */
   agent?: string
   /** True when this caller is a MokuPilot day session. */
@@ -742,7 +747,7 @@ export function callerEnv(
   if (caller?.configDir) env.CLAUDE_CONFIG_DIR = caller.configDir
   if (caller?.workspace) env.HERDR_WORKSPACE_ID = caller.workspace
   // A caller named by its pane alone is still a session: spawn-agent's limits hold for it (#815).
-  if (caller?.pane || caller?.session) env[MCP_CALLER] = '1'
+  if (caller?.pane || caller?.session) env[MCP_CALLER] = caller.paneSession ?? '1'
   return env
 }
 
@@ -765,10 +770,12 @@ export function childRunner(o: {
   cwd: string
   exists: (dir: string) => boolean
   /**
-   * The herdr workspace of a pane, asked only for `spawn`, which opens its tab there (spawn-agent
-   * needs one); undefined when herdr does not say.
+   * What herdr says of a pane, asked only for `spawn`: its workspace, where the new tab opens
+   * (spawn-agent needs one), and the session in it, which the start is counted for (#829).
    */
-  workspaceOf?: (pane: string) => Promise<string | undefined>
+  paneOf?: (pane: string) => Promise<{ workspace?: string; session?: string }>
+  /** The caller of a `spawn` once the board has read herdr (routes/mcp.ts); null when it could not. */
+  readCaller?: (caller: Caller) => Promise<Caller | null>
   serviceWorkspace?: () => Promise<string | undefined>
   fallbackWorkspace?: (caller: Caller) => Promise<string | undefined>
   runMs?: Partial<Record<BoardRun['program'], number>>
@@ -776,9 +783,22 @@ export function childRunner(o: {
   return async (run, given) => {
     let caller = given
     if (run.program === 'spawn-agent') {
-      if (caller?.pane && o.workspaceOf) {
-        const workspace = await o.workspaceOf(caller.pane).catch(() => undefined)
-        if (workspace) caller = { ...caller, workspace }
+      if (caller && !caller.ownerService && o.readCaller) {
+        const read = await o.readCaller(caller)
+        // Never quietly in another Claude account: only a start that names its profile goes on (#1552).
+        if (!read && !run.argv.includes('--profile'))
+          return {
+            code: 1,
+            out: [],
+            err: [
+              'spawn-agent: herdr does not answer the board, so the profile this session runs in is not known: nothing was started. Try again in a moment, or name the profile',
+            ],
+          }
+        caller = read ?? caller
+      }
+      if (caller?.pane && o.paneOf) {
+        const { workspace, session } = await o.paneOf(caller.pane).catch(() => ({ workspace: '', session: '' }))
+        caller = { ...caller, ...(workspace && { workspace }), ...(session && { paneSession: session }) }
       }
       if (!caller?.workspace) {
         const workspace =

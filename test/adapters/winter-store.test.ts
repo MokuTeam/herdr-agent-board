@@ -67,3 +67,45 @@ test('a file that is no JSON is put aside whole, never written over', () => {
   expect(aside.sort()).toEqual(['winter.json.broken', 'winter.json.broken-2'])
   for (const name of aside) expect(readFileSync(`${stateDir()}/${name}`, 'utf8')).toBe(torn)
 })
+
+/** Written by the board's version before #1495: a snowman, two tasks and a riddle done, three hung, the star up. */
+const FIRST = await Bun.file(new URL('../fixtures/winter-first.json', import.meta.url)).text()
+
+test('the file of the version before is read as it is, and what comes now is added to it (#1495)', () => {
+  isolatedHome()
+  put(FIRST)
+  const was = JSON.parse(FIRST)['2026']
+  expect(readWinter(DEC).winter).toEqual({ ...was, tree: { ...was.tree, made: [] } })
+  changeWinter({ op: 'tree-done', id: 'day-8', won: ['mandarin'] }, DEC)
+  changeWinter({ op: 'tree-hang', id: 'mandarin', x: 0.5, y: 0.6, from: 'phone' }, DEC)
+  changeWinter({ op: 'tree-made', id: 'flake', how: 'cuts' }, DEC)
+  const { won, hung, done, made, ...rest } = onDisk()['2026'].tree
+  expect({ won: won.slice(0, -1), hung: hung.slice(0, -1), done: done.slice(0, -1), ...rest }).toEqual(was.tree)
+  expect([won.at(-1).id, hung.at(-1).id, done.at(-1).id, made]).toEqual([
+    'mandarin',
+    'mandarin',
+    'day-8',
+    [{ id: 'flake', how: 'cuts', at: DEC }],
+  ])
+  expect(onDisk()['2026'].snowmen).toEqual(was.snowmen)
+})
+
+test('a letter is read in the next winter, by every answer of the board, and not in its own or a later one (#1495)', () => {
+  isolatedHome()
+  const NEXT = new Date(2027, 11, 16).getTime()
+  changeWinter({ op: 'tree-made', id: 'letter', how: 'The blue box' }, new Date(2027, 0, 14, 12).getTime())
+  expect(readWinter(DEC).letter).toBeUndefined()
+  expect([readWinter(NEXT).letter, readWinter(NEXT).winter.tree]).toEqual(['The blue box', undefined])
+  expect(changeWinter({ op: 'tree-done', id: 'mail', won: [] }, NEXT).letter).toBe('The blue box')
+  // Two devices wrote before either had heard of the other: both are read.
+  changeWinter({ op: 'tree-made', id: 'letter', how: 'And the star', over: '' }, new Date(2027, 0, 14, 13).getTime())
+  expect(readWinter(NEXT).letter).toBe('The blue box\n\nAnd the star')
+  // It is not copied: it stays where it was written.
+  expect(JSON.stringify(onDisk()['2027'])).not.toContain('blue')
+  expect(readWinter(new Date(2028, 11, 16).getTime()).letter).toBeUndefined()
+  // Nothing there, or something else in its place: no letter, and no error.
+  for (const kept of [{}, { tree: 7 }, { tree: { made: 'x' } }, { tree: { made: [{ id: 'letter', how: 5 }] } }]) {
+    put(JSON.stringify({ 2026: kept }))
+    expect(readWinter(NEXT).letter).toBeUndefined()
+  }
+})

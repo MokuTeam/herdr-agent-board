@@ -4,14 +4,17 @@
 import {
   type CallStartMeta,
   callEndIdentity,
+  callStartAmong,
   enqueueCallStartReceipt,
   enqueueReport,
+  followedTo,
   getReceipt,
   type Receipt,
   reportHash,
 } from '../adapters/call-receipts.ts'
 import { allCards, updateCard } from '../adapters/cards.ts'
 import { isRecord } from '../adapters/json-store.ts'
+import { dayPredecessors } from '../adapters/mokupilot-day.ts'
 import { knobMs } from '../adapters/pacing.ts'
 import { addEntry, listEntries, type NewEntry, updateEntry } from '../adapters/schedule-store.ts'
 import {
@@ -281,7 +284,7 @@ export function enqueueCallStart(
 export function enqueueCallEnd(
   input: Omit<CallEndInput, 'session'> & { session: string },
   opts: {
-    item: Pick<Item, 'key' | 'pane' | 'cwd'> | null
+    item: Pick<Item, 'key' | 'pane' | 'cwd' | 'day'> | null
     name: string
     cwd?: string | undefined
     now?: number | undefined
@@ -290,7 +293,11 @@ export function enqueueCallEnd(
   const now = opts.now ?? Date.now()
   const cardKey = opts.item?.key ?? input.session.toLowerCase()
   const cwd = opts.item?.cwd ?? opts.cwd
-  const startReceipt = getReceipt(input.session, input.callId, 'start')
+  // A MokuPilot day may have heard of the call's start in another conversation than of its end (#1537, #1544): the
+  // title is part of the text, so an end sent again has to find the same one.
+  const ended = getReceipt(input.session, input.callId, 'end')
+  const day = opts.item?.day ? [opts.item.key, ...(dayPredecessors(opts.item.key)?.reverse() ?? [])] : []
+  const startReceipt = callStartAmong([...(ended ? [ended.session] : []), input.session, ...day], input.callId)
   const cardMatch = findCardCallWaitByCallId(input.callId).find(
     m => m.cardKey === cardKey || m.cardKey.toLowerCase() === input.session.toLowerCase(),
   )
@@ -333,6 +340,7 @@ export function formatCallStartReceiptJson(
   state: Receipt['state']
   reused: boolean
   updated?: boolean
+  followedTo?: string
 } {
   return {
     callId: receipt.reportId,
@@ -341,5 +349,6 @@ export function formatCallStartReceiptJson(
     state: receipt.state,
     reused: !!receipt.reused,
     ...(updated !== undefined && { updated }),
+    ...followedTo(receipt),
   }
 }

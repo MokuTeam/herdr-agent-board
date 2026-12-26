@@ -327,6 +327,50 @@ test('a board of another version reloads the page, one the page cannot read too 
   assert.deepEqual(taken, ['snapshot'])
 })
 
+test('a held page takes the boards of the new version and asks again at each, until it reloads (#451)', async () => {
+  let current: FakeStream | undefined
+  const snapshots: ((value: unknown) => void)[] = []
+  const received: unknown[] = []
+  const states: boolean[] = []
+  let held = true
+  let asked = 0
+  let reloads = 0
+  const connection = boardConnection({
+    source() {
+      current = stream()
+      return current
+    },
+    snapshot: () => new Promise(resolve => snapshots.push(resolve)),
+    readable: value => value.ok === true,
+    reload: () => reloads++,
+    held() {
+      asked++
+      return held
+    },
+    data: d => received.push(d.tag),
+    connected: value => states.push(value),
+  })
+  connection.resume()
+  current?.onmessage?.(message({ items: [], ok: true, version: 'a', tag: 'first' }))
+  current?.onmessage?.(message({ items: [], ok: true, version: 'a', tag: 'same' }))
+  assert.equal(asked, 0)
+  current?.onmessage?.(message({ items: [], ok: true, version: 'b', tag: 'new' }))
+  // Through a resume too, from the snapshot as from the stream.
+  connection.resume()
+  snapshots.at(-1)?.({ items: [], ok: true, version: 'b', tag: 'new snapshot' })
+  await Promise.resolve()
+  current?.onopen?.(event('open'))
+  assert.deepEqual([reloads, asked, states.at(-1)], [0, 2, true])
+  // A new board the old page cannot read is not taken, held or not.
+  current?.onmessage?.(message({ items: [], version: 'b', tag: 'unreadable' }))
+  assert.deepEqual([reloads, states.at(-1)], [0, false])
+  assert.deepEqual(received, ['first', 'same', 'new', 'new snapshot'])
+  held = false
+  current?.onmessage?.(message({ items: [], ok: true, version: 'b', tag: 'let go' }))
+  assert.equal(reloads, 1)
+  assert.equal(received.at(-1), 'new snapshot')
+})
+
 test('reload consumes an abandoned dialog sentinel without closing a newly opened panel', () => {
   let backs = 0
   let pushes = 0

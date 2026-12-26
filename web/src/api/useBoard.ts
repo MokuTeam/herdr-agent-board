@@ -6,6 +6,7 @@ import { boardConnection } from '../models/lifecycle.ts'
 import { nextRetryMs, remotePage, UNPAIRED } from '../models/remote-page.ts'
 import { type CalOpen, listenForCalOpens, listenForReveals, type Reveal } from '../models/reveal.ts'
 import { listenForTeamOpens, type TeamOpen } from '../models/team.ts'
+import { unsent, watchTyping } from '../models/unsent.ts'
 import { listenForThreadOpens, type ThreadOpen } from '../models/work-threads.ts'
 import { api, type BoardPayload, isBoardPayload } from './client.ts'
 
@@ -31,7 +32,12 @@ export interface LiveBoard {
   teamOpen: TeamOpen | null
   /** The last thread `board thread open` or a link outside asked for (#392: the stream's `thread-open`). */
   threadOpen: ThreadOpen | null
+  /** The board is of a newer version than the page, which waits with its reload for what is not sent yet (#451). */
+  updateWaits: boolean
 }
+
+/** ms between two looks at whether what held the reload is sent or removed. */
+const UNSENT_LOOK_MS = 1000
 
 const pageAway = () => document.hidden || navigator.onLine === false
 
@@ -43,6 +49,7 @@ export function useBoard(): LiveBoard {
   const [calOpen, setCalOpen] = useState<CalOpen | null>(null)
   const [teamOpen, setTeamOpen] = useState<TeamOpen | null>(null)
   const [threadOpen, setThreadOpen] = useState<ThreadOpen | null>(null)
+  const [updateWaits, setUpdateWaits] = useState(false)
   const resumeRef = useRef<() => void>(() => {})
 
   useEffect(() => {
@@ -83,6 +90,11 @@ export function useBoard(): LiveBoard {
       readable: isBoardPayload,
       // The page's own files changed (the plugin was updated): load the new page.
       reload: () => location.reload(),
+      held() {
+        const held = unsent()
+        setUpdateWaits(held)
+        return held
+      },
       data(value) {
         if (!isBoardPayload(value)) return
         latest = value
@@ -124,9 +136,11 @@ export function useBoard(): LiveBoard {
             },
           })
         : null
+    const stopTyping = watchTyping(document)
     resume()
     started = true
     return () => {
+      stopTyping()
       removeEventListener('pageshow', resume)
       removeEventListener('online', resume)
       removeEventListener('offline', suspend)
@@ -139,9 +153,32 @@ export function useBoard(): LiveBoard {
   }, [])
 
   const resume = useCallback(() => resumeRef.current(), [])
+  // Nothing holds the page any more: a new stream's first board reloads it. So it never reloads
+  // while the board is away, into the browser's error page.
+  useEffect(() => {
+    if (!updateWaits) return
+    const timer = setInterval(() => {
+      if (unsent()) return
+      setUpdateWaits(false)
+      resume()
+    }, UNSENT_LOOK_MS)
+    return () => clearInterval(timer)
+  }, [updateWaits, resume])
   const canMutate = connected && data?.stale === false && data.lastSuccessfulRefreshAt != null
   return useMemo(
-    () => ({ data, connected, dropped, canMutate, canEdit: connected, resume, reveal, calOpen, teamOpen, threadOpen }),
-    [data, connected, dropped, canMutate, resume, reveal, calOpen, teamOpen, threadOpen],
+    () => ({
+      data,
+      connected,
+      dropped,
+      canMutate,
+      canEdit: connected,
+      resume,
+      reveal,
+      calOpen,
+      teamOpen,
+      threadOpen,
+      updateWaits,
+    }),
+    [data, connected, dropped, canMutate, resume, reveal, calOpen, teamOpen, threadOpen, updateWaits],
   )
 }

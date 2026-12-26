@@ -57,6 +57,7 @@ import { inputDraft } from '../core/dialogs/input-box.ts'
 import { parentProfile } from '../core/item-profile.ts'
 import { t } from '../core/lang.ts'
 import { sameDir, sessionWorkspace, UNSAFE_CHARS } from '../core/launch/names.ts'
+import { heldMove } from '../core/move-device.ts'
 import { launchTarget, type ProfileSet, sessionProfile } from '../core/profiles.ts'
 import { SESSION_ID } from '../core/resume.ts'
 import { cleanName, type ScheduleEntry, type SessionRef } from '../core/schedule-rules.ts'
@@ -355,7 +356,15 @@ export async function askArchive(
   } = {},
 ): Promise<AskArchive> {
   const block = (status = item.status) =>
-    archiveBlock({ ...item, status, projectMaster: isProjectMaster(item.key) }, listEntries())
+    archiveBlock(
+      {
+        ...item,
+        status,
+        projectMaster: isProjectMaster(item.key),
+        movingTo: heldMove(readCard(item.key))?.to,
+      },
+      listEntries(),
+    )
   const blocked = block()
   const teach = explicit && item.agent === 'claude' && !!item.session
   if (blocked && !(teach && blocked === 'archive.why.dialog')) return { ok: false, why: blocked }
@@ -496,6 +505,8 @@ export async function closeOne(deps: Deps, key: string, log: Log): Promise<'clos
   if (listEntries().some(e => e.key === key && e.receipt)) return keep(r, 'archive.why.report', '', log, zone)
   // A move to the other agent began in the undo window (#1117): the pane is the move's, the card stays.
   if (switchUnderWay(key)) return keep(r, 'archive.why.moving', '', log, zone)
+  // Nor did one to another device (#1582), which has it asleep by now.
+  if (heldMove(readCard(key))) return keep(r, 'archive.why.leaving', '', log, zone)
   const free = await freeToClose(deps, r)
   if (!free.ok) {
     // herdr not answering is tried again; the session itself not being free calls it off.
@@ -777,17 +788,23 @@ export function markReturning(key: string, launch: string | null): void {
 
 /**
  * The session is on the board again, in another pane than the one archived: resumed by Return or
- * by hand. Its entries go back with its pane and folder now, the record goes. Also finishes a
- * record a board left `restoring` when it stopped. Returns whether the record is gone.
+ * by hand. Its entries go back with its pane and folder now, the record goes. One that only
+ * `started` there and does not run in the pane keeps its record, and Return with it (#1496): herdr
+ * names a session from its start hooks on. Also finishes a record a board left `restoring` when it
+ * stopped. Returns whether the record is gone.
  */
-export function settleReturned(item: Pick<Item, 'key' | 'pane' | 'cwd' | 'sleeping'>, zone?: string): boolean {
+export function settleReturned(
+  item: Pick<Item, 'key' | 'pane' | 'cwd' | 'sleeping'>,
+  zone?: string,
+  started = false,
+): boolean {
   const seen: { r: ArchiveRecord | null; fresh: boolean } = { r: null, fresh: false }
   update(item.key, rec => {
     if (rec.state === 'restoring') {
       seen.r = rec
       return undefined
     }
-    if (rec.state !== 'archived' || archivedPane(rec, item)) return undefined
+    if (rec.state !== 'archived' || archivedPane(rec, item) || started) return undefined
     const moved: ArchiveRecord = { ...rec, state: 'restoring', moved: true }
     seen.r = moved
     seen.fresh = true

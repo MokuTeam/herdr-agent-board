@@ -7,11 +7,12 @@
 // anything is set (models/compact.ts).
 import { type KeyboardEvent, useState } from 'react'
 import type { Item } from '../../../../src/core/types.ts'
+import { useHoldReload } from '../../hooks/useHoldReload.ts'
 import { useSessionActions } from '../../hooks/useSessionActions.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import { cardBgTask, cardChecklist, plain } from '../../models/card.ts'
 import { compactLabel, compactPlaceholder, offersCompact } from '../../models/compact.ts'
-import { doingLabel, type FieldEdit, type FieldScene, liveEdit, typing } from '../../models/sheet.ts'
+import { doingLabel, type FieldEdit, type FieldScene, liveEdit, typing, unsaved } from '../../models/sheet.ts'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
 import { RelationsRow } from '../helpers/RelationsRow.tsx'
 import { type ScheduleActions, ScheduleRow } from './ScheduleRow.tsx'
@@ -212,6 +213,7 @@ function CardField({ item, field, saved, placeholder, disabled }: CardFieldProps
   // An edit that is over is dropped, so a value coming back later cannot bring it back.
   const live = liveEdit(edit, scene)
   if (live !== edit) setEdit(live)
+  useHoldReload(unsaved(live, scene))
 
   async function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
     const input = e.currentTarget
@@ -225,6 +227,7 @@ function CardField({ item, field, saved, placeholder, disabled }: CardFieldProps
     e.preventDefault()
     const value = input.value
     const r = await actions.act(item.key, 'card', { [field]: value })
+    if (r.ok) setEdit(e => (e?.text === value ? { ...e, took: true } : e))
     input.blur()
     const done = field === 'wait' ? (value.trim() ? 'toast.waitSet' : 'toast.waitCleared') : 'saved'
     toast(r.ok ? t(done) : r.error, !r.ok)
@@ -235,6 +238,7 @@ function CardField({ item, field, saved, placeholder, disabled }: CardFieldProps
     <textarea
       className="row-value"
       id={field}
+      data-own-hold=""
       rows={1}
       value={shown}
       title={shown || undefined}

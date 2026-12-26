@@ -1,7 +1,7 @@
 // The setup note both ways, for parity: upstream's web/setup.js as its merge left it (the setup
 // check came after the parity baseline, so its own merge is the old side) run on a fake DOM
 // (support/fake-dom.ts) over the note and the list of that merge's web/index.html, the server's
-// answer handed in; the React side is SetupNote and SetupPop given the same state.
+// answer handed in; the React side is SetupPop given the same state.
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'

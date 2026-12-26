@@ -7,6 +7,12 @@ import { startGateFor } from '../services/start-gate.ts'
 
 void isolateProcessScope({ role: 'web' }).catch(() => {})
 
+// A signal's own way to end a process runs no 'exit' handler, and those end the ssh the board keeps
+// (the tunnel's, a relay's), which would run on with no board behind it (#1429). SIGTERM alone:
+// SIGINT and SIGHUP come from the terminal, which sends them to that ssh too, and a handler of
+// SIGHUP would undo `nohup`.
+process.on('SIGTERM', () => process.exit(0))
+
 let server: BoardServer | undefined
 const cfg = liveConfig(() => void server?.refresh())
 const deps = defaultDeps(cfg, msg => console.error(msg))

@@ -1,6 +1,7 @@
 import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 import {
+  chmodSync,
   closeSync,
   existsSync,
   mkdirSync,
@@ -8,6 +9,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   utimesSync,
   writeFileSync,
   writeSync,
@@ -506,26 +508,122 @@ test('two restores in one second each keep their own copy of the database as it 
   assert.ok(existsSync(first.before as string) && existsSync(second.before as string))
 })
 
-test.skipIf(process.platform !== 'win32')(
-  '--replace-file while another process has the file open: put back, said as such, no folder left',
-  async () => {
-    const { folder } = await setUp(['kept'])
-    const cfg = { backup: { folder } }
-    await backupNow({ cfg })
-    const holder = openDb()
-    try {
-      await assert.rejects(
-        restore({ from: { target: 'folder' }, cfg, by: 'user', replaceFile: true, boardRunning: async () => false }),
-        (err: unknown) => err instanceof BackupError && err.key === 'backup.err.fileBusy',
-      )
-    } finally {
-      holder?.close()
-    }
+/**
+ * Another process with the live database open, as a `board` command or an agent's hook has it.
+ * `end` lets it go, after it wrote `ref` when one is given.
+ */
+async function otherProcess(): Promise<{ end(ref?: string): Promise<void> }> {
+  const script = `
+    const { openDb } = await import(process.argv[1])
+    const db = openDb({ path: process.argv[2] })
+    console.log('open')
+    const ref = await Bun.stdin.text()
+    if (ref) db.write('user', tx => tx.journal({ store: 'test', op: 'add', ref }))
+    db.close()`
+  const dbTs = join(import.meta.dir, '../../src/adapters/db.ts')
+  const child = Bun.spawn([process.execPath, '-e', script, dbTs, dbFile()], { stdin: 'pipe', stdout: 'pipe' })
+  const said = await child.stdout.getReader().read()
+  assert.equal(new TextDecoder().decode(said.value).trim(), 'open')
+  return {
+    end: async (ref = '') => {
+      if (child.exitCode !== null) return
+      child.stdin.write(ref)
+      child.stdin.end()
+      assert.equal(await child.exited, 0)
+    },
+  }
+}
+
+test('--replace-file while another process has the database open: refused, nothing moved, and what that process writes stays (#1619)', async () => {
+  const { folder } = await setUp(['kept'])
+  const cfg = { backup: { folder } }
+  await backupNow({ cfg })
+  const replace = () =>
+    restore({ from: { target: 'folder' }, cfg, by: 'user', replaceFile: true, boardRunning: async () => false })
+  const other = await otherProcess()
+  try {
+    await assert.rejects(replace(), (err: unknown) => err instanceof BackupError && err.key === 'backup.err.fileBusy')
     assert.deepEqual(
       readdirSync(stateDir()).filter(n => n.startsWith('damaged-')),
       [],
     )
-    assert.ok(existsSync(dbFile()))
+    await other.end('written by another process')
+  } finally {
+    await other.end()
+  }
+  assert.deepEqual(refsNow(), ['add:kept', 'add:written by another process'])
+  // that process gone, the same restore goes through
+  const r = await replace()
+  assert.ok(r.aside !== undefined && existsSync(join(r.aside, 'board.db')))
+  assert.deepEqual(refsNow(), ['add:kept'])
+})
+
+test('--replace-file of a damaged file another process has open: refused too, and once free it is moved as it was (#1619)', async () => {
+  const { folder } = await setUp(['kept'])
+  const cfg = { backup: { folder } }
+  await backupNow({ cfg })
+  const replace = () =>
+    restore({ from: { target: 'folder' }, cfg, by: 'user', replaceFile: true, boardRunning: async () => false })
+  const other = await otherProcess()
+  try {
+    const fd = openSync(dbFile(), 'r+')
+    writeSync(fd, Buffer.alloc(100, 0xab), 0, 100, 0)
+    closeSync(fd)
+    await assert.rejects(replace(), (err: unknown) => err instanceof BackupError && err.key === 'backup.err.fileBusy')
+  } finally {
+    await other.end()
+  }
+  const damaged = readFileSync(dbFile())
+  const r = await replace()
+  assert.ok(readFileSync(join(r.aside as string, 'board.db')).equals(damaged), 'the damaged file is as it was')
+  assert.deepEqual(refsNow(), ['add:kept'])
+})
+
+test('--replace-file of an emptied database keeps the WAL beside it as it was: it may hold all the rows there are (#1619)', async () => {
+  const { folder } = await setUp(['kept'])
+  const cfg = { backup: { folder } }
+  await backupNow({ cfg })
+  // a WAL with rows, as a process killed before its checkpoint leaves it
+  const db = openDb()
+  db?.write('user', tx => tx.journal({ store: 'test', op: 'add', ref: 'only in the WAL' }))
+  const wal = readFileSync(`${dbFile()}-wal`)
+  db?.close()
+  assert.ok(wal.length > 0)
+  writeFileSync(dbFile(), '')
+  writeFileSync(`${dbFile()}-wal`, wal)
+  const r = await restore({
+    from: { target: 'folder' },
+    cfg,
+    by: 'user',
+    replaceFile: true,
+    boardRunning: async () => false,
+  })
+  assert.ok(readFileSync(join(r.aside as string, 'board.db-wal')).equals(wal), 'the WAL is aside byte for byte')
+  assert.equal(statSync(join(r.aside as string, 'board.db')).size, 0)
+  assert.equal(r.unchecked, process.platform === 'win32' ? undefined : true)
+  assert.deepEqual(refsNow(), ['add:kept'])
+})
+
+test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+  '--replace-file of a file that cannot be read goes through, and says it could not check who has it (#1619)',
+  async () => {
+    const { folder } = await setUp(['kept'])
+    const cfg = { backup: { folder } }
+    await backupNow({ cfg })
+    const replace = () =>
+      restore({ from: { target: 'folder' }, cfg, by: 'user', replaceFile: true, boardRunning: async () => false })
+    chmodSync(dbFile(), 0)
+    const r = await replace()
+    assert.equal(r.unchecked, true)
+    assert.ok(existsSync(join(r.aside as string, 'board.db')))
+    assert.deepEqual(refsNow(), ['add:kept'])
+    // a WAL that is no file
+    rmSync(`${dbFile()}-wal`, { force: true })
+    mkdirSync(`${dbFile()}-wal`)
+    const again = await replace()
+    assert.equal(again.unchecked, true)
+    assert.ok(statSync(join(again.aside as string, 'board.db-wal')).isDirectory())
+    assert.deepEqual(refsNow(), ['add:kept'])
   },
 )
 

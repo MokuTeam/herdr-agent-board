@@ -16,7 +16,7 @@ import {
   updateEntry,
   watchesDir,
 } from '../../src/adapters/schedule-store.ts'
-import { MAX_PER_SESSION } from '../../src/core/schedule-rules.ts'
+import { DAY_AWAY_WHY, MAX_FOR_AWAY_DAY, MAX_PER_SESSION } from '../../src/core/schedule-rules.ts'
 import { isolatedHome } from '../support/env.ts'
 
 const base = { key: 's1', name: 'Name', text: 'ping', at: 5, next: 5 }
@@ -40,6 +40,21 @@ test('addEntry refuses past the per-session limit', () => {
   for (let i = 0; i < MAX_PER_SESSION; i++) addEntry(base)
   assert.throws(() => addEntry(base), /entries already/)
   addEntry({ ...base, key: 's2' })
+})
+
+test('addEntry: what waits for a MokuPilot day that is away has a cap of its own, far above the session’s (#1498)', () => {
+  isolatedHome()
+  const held = { ...base, why: DAY_AWAY_WHY }
+  for (let i = 0; i < MAX_PER_SESSION * 2; i++) addEntry(held)
+  // The scheduler has not looked at these yet: as many as for any session.
+  for (let i = 0; i < MAX_PER_SESSION; i++) addEntry(base)
+  assert.throws(() => addEntry(base), /90 entries already/)
+  // Any other wait counts as before.
+  for (let i = 0; i < MAX_PER_SESSION; i++) addEntry({ ...base, key: 's2', why: 'asleep' })
+  assert.throws(() => addEntry({ ...base, key: 's2' }), /30 entries already/)
+  // An agent in a loop still ends somewhere.
+  for (let i = MAX_PER_SESSION * 2; i < MAX_FOR_AWAY_DAY; i++) addEntry({ ...held, key: 's1' }, { overCap: true })
+  assert.throws(() => addEntry(held), /entries already/)
 })
 
 test('updateEntry keeps fields it does not know', () => {

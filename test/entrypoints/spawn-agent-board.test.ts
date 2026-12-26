@@ -8,6 +8,7 @@ import { afterEach, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, sep } from 'node:path'
+import { ID_LOOKS } from '../../src/core/launch/spawn-board.ts'
 import { unusedPort } from '../support/board-server.ts'
 import { root, type Sandbox, sandbox } from '../support/sandbox.ts'
 
@@ -150,6 +151,8 @@ test('with nodes and the board up, the start is the board’s: posted as an agen
   )
   // This computer's herdr was asked nothing: the node started it.
   assert.deepEqual(box.calls(), [])
+  const trail = board.posted()?.spawned as { id: string; root: string } | undefined
+  assert.match(trail?.root ?? '', new RegExp(`^@[^:]+:${CALLER}$`))
   assert.deepEqual(board.posted(), {
     name: 'Acme invoices',
     cwd: dir,
@@ -160,7 +163,54 @@ test('with nodes and the board up, the start is the board’s: posted as an agen
     profile: 'default',
     parent: CALLER,
     byHand: false,
+    // How deep the start is, for the limits of the board that runs it (#829).
+    spawned: { ...trail, depth: 1 },
   })
+}, 30_000)
+
+test('--agent codex --device: the line has the id Codex gave itself, or none; with no brief it is not waited for (#1567)', async () => {
+  const OWN = '01a1e9a1-0037-7510-b480-5ee1c3f01e5a'
+  const devices = [{ id: 'server-1', title: 'Server 1', link: { state: 'online' } }]
+  /** Done on the node at once; its card has Codex's own id from the third look on, the launch off the list by then. */
+  const run = async (more: string[], shows: boolean) => {
+    let looks = 0
+    const board = fakeBoard({
+      payload: (polls, posted) => {
+        if (!posted) return { items: [caller], launches: [], devices }
+        looks = polls + 1
+        const its = { device: 'server-1', pane: 'wN:p4', agent: 'codex', name: 'Acme invoices' }
+        const start = own({ ...its, id: `@server-1:${SESSION}`, state: 'done', message: posted.message })
+        const id = `@server-1:${OWN}`
+        return shows && polls >= 2
+          ? { items: [caller, { ...its, key: id, session: id }], launches: [], devices }
+          : { items: [caller, { ...its, key: '@server-1:pane-wN:p4', session: null }], launches: [start], devices }
+      },
+    })
+    const { box, dir } = await startBox({ port: board.port, nodes: { lanes: 'all' } })
+    const args = [
+      '--name',
+      'Acme invoices',
+      '--cwd',
+      dir,
+      '--workspace',
+      'wA',
+      '--agent',
+      'codex',
+      '--device',
+      'server-1',
+    ]
+    const r = await runSpawn(box, [...args, ...more])
+    assert.equal(r.code, 0, r.stderr)
+    assert.deepEqual(box.calls(), [])
+    return { line: r.stdout.trim(), looks }
+  }
+  const nameless = 'pane=@server-1:wN:p4 name=Acme invoices device=server-1'
+  assert.deepEqual(await run(['--brief', 'Check the invoices.'], true), {
+    line: `pane=@server-1:wN:p4 name=Acme invoices agent=@server-1:${OWN} device=server-1 session=${OWN}`,
+    looks: 3,
+  })
+  assert.deepEqual(await run(['--brief', 'Check the invoices.'], false), { line: nameless, looks: ID_LOOKS })
+  assert.deepEqual(await run([], false), { line: nameless, looks: 1 })
 }, 30_000)
 
 test('a start that waits in the queue prints queued= and the blocker, exit 0; one the board refuses says why, exit 1', async () => {

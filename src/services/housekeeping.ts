@@ -72,6 +72,7 @@ import {
 } from '../core/housekeeping.ts'
 import { localMinFreeMb, parseNodeKey } from '../core/nodes.ts'
 import { SESSION_ID } from '../core/resume.ts'
+import { isRunningDay } from '../core/running-day.ts'
 import type { Config, Item } from '../core/types.ts'
 import { wakeConfig } from '../core/wake/config.ts'
 import { wakeOffByKey } from '../core/wake/mode.ts'
@@ -370,7 +371,7 @@ export function createHousekeeping(o: HousekeepingOptions): Housekeeping {
     await sendDesktopNotice(title, body)
     const items = o.items()
     const delivered = new Set<string>()
-    const day = items.find(i => i.day)
+    const day = items.find(isRunningDay)
     if (day) {
       try {
         deliverToSession(day, body, now)

@@ -26,11 +26,12 @@
 // before anything runs (launches.ts), and the new-session window offers no model field for it.
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { cleanupAgyClone, cloneAgyConversation } from '../../adapters/agy-fork.ts'
 import { defaultAgyRoot } from '../../adapters/agy-home.ts'
 import { codexStartArgs, NO_UPDATE_CHECK } from '../../adapters/codex-flags.ts'
-import { codexHomeOf, createCodexHome, dedicatedCodexHome } from '../../adapters/codex-home.ts'
+import { codexHomeOf, codexRoot, createCodexHome, dedicatedCodexHome } from '../../adapters/codex-home.ts'
+import { trustOwnCodexHooks } from '../../adapters/codex-hooks.ts'
 import { herdr, tabCreateRoot } from '../../adapters/herdr.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { launchDir, ROOT } from '../../adapters/paths.ts'
@@ -103,6 +104,8 @@ export interface LaunchContext {
   /** A new workspace's first pane and tab: herdr's launcher starts the agent there, not in a new tab. */
   readonly rootPane: string | null
   readonly rootTab: string | null
+  /** `rootPane` is in a tab opened for this launch under its name; `rootTab` is another, and keeps its own (#1588). */
+  readonly ownTab?: boolean
   /** As far as the board knows: it may match a pane to a launch whose launcher has not said one yet. */
   readonly sessionId: string | null
   /**
@@ -205,21 +208,35 @@ export function withoutValues(err: unknown, vars: Readonly<Record<string, string
 
 /**
  * What a new Codex session's tab gets: CODEX_HOME of the dedicated home config.json names
- * (`codexHome`, install.ts --codex-home), when there is one. A fork stays with the home it was
- * started in (`codex fork` looks the session up there); any other agent is not asked.
+ * (`codexHome`, install.ts --codex-home), when there is one. A resumed session gets the home its
+ * rollout is in, and so does a fork (`codex fork` looks the session up there): only one from the
+ * usual home, with no node's variables beside it (#1591), keeps the env herdr gives its tab. Any
+ * other agent is not asked.
  */
-type CodexLaunch = { agent?: string; codexFork?: unknown; resume?: string | null }
+type CodexLaunch = { agent?: string; codexFork?: unknown; resume?: string | null; fork?: string | null } & Partial<
+  Pick<LaunchContext, 'nodeEnv'>
+>
 
-function codexEnv(l: CodexLaunch): Env | undefined {
-  if (l.agent !== CODEX_AGENT || l.codexFork) return undefined
-  if (l.resume) {
-    const rollout = createCodexHome().transcriptPath(l.resume)
-    if (!rollout) throw new LaunchError(t('archive.err.noTranscript', { name: l.resume }), 'launcher')
-    return { CODEX_HOME: codexHomeOf(rollout) }
+export function codexEnv(l: CodexLaunch): Env | undefined {
+  if (l.agent !== CODEX_AGENT) return undefined
+  const source = l.codexFork ? l.fork : l.resume
+  if (source) {
+    const rollout = createCodexHome().transcriptPath(source)
+    if (!rollout)
+      throw new LaunchError(
+        l.codexFork ? t('fork.err.noTranscript', { session: source }) : t('archive.err.noTranscript', { name: source }),
+        'launcher',
+      )
+    const home = codexHomeOf(rollout)
+    const vars = !!l.nodeEnv && Object.keys(l.nodeEnv).length > 0
+    return l.codexFork && !vars && home === resolve(codexRoot()) ? undefined : { CODEX_HOME: home }
   }
   const home = dedicatedCodexHome()
   return home ? { CODEX_HOME: home } : undefined
 }
+
+/** The Codex home a launch runs in: the one openInProfile gives its tab, else Codex's own. */
+const codexHomeOfLaunch = (l: CodexLaunch): string => codexEnv(l)?.CODEX_HOME || codexRoot()
 
 /**
  * Open a tab or a workspace for a launch, with its profile's env when it sets one. herdr that does
@@ -231,7 +248,8 @@ export async function openInProfile<T>(
 ): Promise<T> {
   const codex = codexEnv(l)
   try {
-    return await open(codex ?? profileEnv(l))
+    // With a home of its own a Codex gets the node's variables beside it, none of a Claude profile's (#1588).
+    return await open(codex ? { ...l.nodeEnv, ...codex } : profileEnv(l))
   } catch (err) {
     if (codex && envRejected(err))
       throw new LaunchError(t('launch.err.codexEnv', { dir: codex.CODEX_HOME ?? '' }), 'launcher')
@@ -327,7 +345,7 @@ export function herdrLauncher(spec: LaunchSpec, codexFork = false): Launcher {
       let terminal: string | null = null
       if (l.rootPane) {
         pane = l.rootPane
-        if (l.rootTab) await herdr(['tab', 'rename', l.rootTab, l.label]).catch(() => {})
+        if (l.rootTab && !l.ownTab) await herdr(['tab', 'rename', l.rootTab, l.label]).catch(() => {})
       } else {
         const opened = await openInProfile({ ...l, codexFork }, env =>
           tabCreateRoot(l.workspaceId, l.cwd, l.label, env),
@@ -341,9 +359,9 @@ export function herdrLauncher(spec: LaunchSpec, codexFork = false): Launcher {
       // After launch.args and the profile's: of two --model, the last is the one taken.
       if (l.model && MODEL_AGENTS.has(kind)) args.push(...modelArgs(l.model))
       if (kind === 'codex' && l.effort) args.push('-c', `model_reasoning_effort=${JSON.stringify(l.effort)}`)
-      // The pane's env must reach a new Codex session, not the shared server's, and no update question may
-      // stop it (adapters/codex-flags.ts). A fork keeps the way it was started: any `-c` changes that too.
-      if (kind === 'codex' && !codexFork)
+      // The pane's env must reach the Codex session, not the shared server's, and no update question may
+      // stop it (adapters/codex-flags.ts). A fork too: without them it runs in the server's env (#1591).
+      if (kind === 'codex')
         args.push(...(args.includes('--no-daemon') ? NO_UPDATE_CHECK : await codexStartArgs([kind])))
       let sessionId: string | null = null
       if (l.resume) {
@@ -362,6 +380,7 @@ export function herdrLauncher(spec: LaunchSpec, codexFork = false): Launcher {
         on.session(sessionId)
         args.push('--session-id', sessionId)
       }
+      if (kind === CODEX_AGENT) trustOwnCodexHooks(codexHomeOfLaunch({ ...l, codexFork }), console.error)
       const name = uniqueSlug(l.ticketNames ? ticketSlugName(l.name) : slugName(l.name), await takenNames())
       on.step('agent')
       const ms = Math.max(10, Number(spec.timeoutSec) || 120) * 1000

@@ -341,7 +341,7 @@ function master(o: {
       model: null,
       ...more,
     } as LaunchRequest
-    const l = newLaunch(request, [])
+    const l = newLaunch(request)
     if (pin) l.pin = pin
     placer.take(l, byHand)
     return l

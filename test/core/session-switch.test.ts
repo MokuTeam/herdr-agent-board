@@ -389,8 +389,11 @@ test('every key the checks and the decision give has its text in each language, 
         size: 1_500_000,
         limit: 1_400_000,
         count: 2,
+        n: 3,
         image: 'a'.repeat(64),
         minutes: 240,
+        model: 'opus',
+        last: 'claude-opus-5-5',
       })
       expect(text, key).not.toBe(key)
       expect(text, key).not.toMatch(/[\u2013\u2014]|\{\w+\}/)

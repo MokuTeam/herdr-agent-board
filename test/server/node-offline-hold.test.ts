@@ -5,6 +5,7 @@
 import { describe, expect, setDefaultTimeout, test } from 'bun:test'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { dayName } from '../../src/core/mokupilot-day.ts'
 import { createNodeProxy } from '../../src/server/routes/node-proxy.ts'
 import { defaultDeps } from '../../src/services/deps.ts'
 import { startScheduler } from '../../src/services/scheduler.ts'
@@ -426,6 +427,96 @@ describe('offline node hold (#695)', () => {
     expect(readEntry(pair.master.box, 'e00001')).toBeNull()
     expect(readRuns(pair.master.box)[0]).toMatchObject({ id: 'e00001', result: 'missed', why: 'gone' })
   }, 60_000)
+
+  test("a node back from sleep with its MokuPilot day's heartbeat still old: what was held for the day waits, and goes in once (#1498)", async () => {
+    const DAY = '01a279f4-3909-7e70-bc61-aea44d7687a1'
+    const key = `@server-1:${DAY}`
+    const folder = (box: Sandbox): string =>
+      join(box.env.HOME as string, '.meeting-copilot', 'day', dayName(new Date()))
+    const beat = (box: Sandbox, ago: number, over: Record<string, unknown> = {}): void => {
+      mkdirSync(folder(box), { recursive: true })
+      const day = { provider: 'codex', fork_session: DAY, ended_at: null, cwd: box.dir, name: 'work-x0', ...over }
+      writeFileSync(join(folder(box), 'state.json'), JSON.stringify({ ...day, alive_at: Date.now() / 1000 - ago }))
+    }
+    const inbox = (box: Sandbox): string[] => {
+      const dir = join(folder(box), 'inbox')
+      const files = existsSync(dir) ? readdirSync(dir).filter(f => f.endsWith('.json')) : []
+      return files.sort().map(f => readFileSync(join(dir, f), 'utf8'))
+    }
+    const pair = await nodePair({
+      masterPanes: () => [],
+      masterCfg: { scheduleTickSec: 1.5, scheduleWaitMin: 0.01 },
+      nodeCfg: () => ({ refreshSec: 1 }),
+      nodeSetup: (_, box) => beat(box, 0),
+    })
+    const [node] = pair.nodes
+    if (!node) throw new Error('no node')
+    await waitOnline(pair)
+    const card = async () =>
+      ((await boardJson(pair.master.url)).items as { key: string; day?: true; dayAway?: true }[]).find(
+        i => i.key === key,
+      )
+    await until(async () => (await card())?.day, 10_000)
+    expect(await card()).not.toHaveProperty('dayAway')
+
+    await node.proxy.cut('drop')
+    await pair.waitDevice('server-1', d => d.link?.state === 'offline', DEAD_MS * 6)
+    const now = Date.now()
+    putEntry(pair.master.box, { id: 'd00001', key, name: 'work-x0', text: 'totals are in', at: now, next: now })
+    await until(() => readEntry(pair.master.box, 'd00001')?.why === 'node-offline', 10_000)
+
+    beat(node.box, 600)
+    await Bun.sleep(1500)
+    node.proxy.restore()
+    await until(async () => (await card())?.dayAway, 15_000)
+    await until(() => readEntry(pair.master.box, 'd00001')?.why === 'day-away', 10_000)
+    // Longer than scheduleWaitMin (0.01 min = 600 ms).
+    await Bun.sleep(1500)
+    expect(readRuns(pair.master.box)).toEqual([])
+    expect(inbox(node.box)).toEqual([])
+
+    beat(node.box, 0)
+    await until(() => readRuns(pair.master.box).length === 1, 15_000)
+    expect(readRuns(pair.master.box)[0]?.result).toBe('sent')
+    expect(readEntry(pair.master.box, 'd00001')).toBeNull()
+    await Bun.sleep(600)
+    expect(inbox(node.box)).toEqual([expect.stringContaining('totals are in')])
+
+    // Away again, two held; back, and a newer one is there before they are tried: they go first.
+    const put = (id: string, text: string, ago = 0): void => {
+      const at = Date.now() - ago
+      putEntry(pair.master.box, { id, key, name: 'work-x0', text, at, next: at, created: at })
+    }
+    const heldFor = (why: string, ...ids: string[]) =>
+      until(() => ids.every(id => readEntry(pair.master.box, id)?.why === why), 10_000)
+    beat(node.box, 600)
+    await until(async () => (await card())?.dayAway, 15_000)
+    put('d00002', 'second', 20)
+    put('d00003', 'third', 10)
+    await heldFor('day-away', 'd00002', 'd00003')
+    beat(node.box, 0)
+    await until(async () => (await card())?.dayAway === undefined, 15_000)
+    put('d00004', 'fourth')
+    await until(() => inbox(node.box).length === 4, 15_000)
+    expect(inbox(node.box).slice(1)).toEqual(['second', 'third', 'fourth'].map(t => expect.stringContaining(t)))
+
+    // Gone offline with something held, and back in a new conversation: it goes there, not "gone".
+    beat(node.box, 600)
+    await until(async () => (await card())?.dayAway, 15_000)
+    put('d00005', 'fifth')
+    await heldFor('day-away', 'd00005')
+    await node.proxy.cut('drop')
+    await pair.waitDevice('server-1', d => d.link?.state === 'offline', DEAD_MS * 6)
+    await heldFor('node-offline', 'd00005')
+    const NEXT_DAY = '01a279f4-3909-7e70-bc61-aea44d7687a2'
+    beat(node.box, 0, { fork_session: NEXT_DAY, rotated_from: [DAY], name: 'work-x1' })
+    await Bun.sleep(1500)
+    node.proxy.restore()
+    await until(() => inbox(node.box).length === 5 || readRuns(pair.master.box).length === 5, 15_000)
+    expect(inbox(node.box)[4]).toContain('fifth')
+    expect(readRuns(pair.master.box).map(r => r.result)).toEqual(Array(5).fill('sent'))
+    expect(readRuns(pair.master.box)[4]).toMatchObject({ key: `@server-1:${NEXT_DAY}`, name: 'work-x1' })
+  }, 90_000)
 
   test('a held message for one Codex whose card is gone when the node returns is missed, and its sender told (#1342)', async () => {
     const pair = await nodePair({

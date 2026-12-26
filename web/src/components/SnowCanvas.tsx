@@ -9,7 +9,15 @@
 // somebody was here in the last three minutes and the computer keeps up with them (#1065); with
 // reduced motion there are none.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import { type FlipSnapshot, observeFlip } from '../hooks/useFlip.ts'
 import { useOptionalT } from '../i18n/I18nProvider.tsx'
 import { FROST_KINDS, type FrostKind, type FrostPicture, type FrostTheme, frostPictures } from '../models/frost.ts'
@@ -18,7 +26,6 @@ import {
   clearDynamicIcicles,
   createIcicleWorld,
   FAST_GROWTH_SCALE,
-  ICICLES_KEY,
   iceReviewAges,
   iciclesHasDynamic,
   iciclesInFlight,
@@ -27,12 +34,12 @@ import {
   MARK_BOTTOM_RIGHT,
   MARK_SIDE_LEFT,
   MARK_SIDE_RIGHT,
-  resolveIciclesEnabled,
   stepIcicles,
   swipeIcicles,
   syncIcicles,
   tapSnapIcicle,
 } from '../models/icicles.ts'
+import { FADE_IN_SEC, FADE_OUT_SEC, smoothFade, stepFade, viewScale } from '../models/season-pace.ts'
 import {
   BRUSH_RADIUS_PX,
   brushSnow,
@@ -43,8 +50,6 @@ import {
   clearFloorRange,
   createSnowWorld,
   drainDirty,
-  FADE_IN_SEC,
-  FADE_OUT_SEC,
   FLAKE_VARIANTS,
   type Flake,
   type FlakeLayer,
@@ -58,31 +63,23 @@ import {
   iceLayerScale,
   MAX_COLS,
   markAllDirty,
-  PHONE_QUERY,
   paintTile,
   planClearPasses,
   puffSnow,
   resizeGrid,
-  resolveSnowEnabled,
-  resolveSnowLight,
   rollClearEasterEgg,
   SCALE,
-  SNOW_FULL_KEY,
-  SNOW_KEY,
   type SnowWorld,
   seedStaticSnow,
   setSnowWeather,
-  smoothFade,
   snowBandHeight,
   snowBandTop,
-  stepFade,
   stepFloorFade,
   stepSnow,
   syncCards,
   TILE,
   TILES_PER_FRAME,
   tileBudget,
-  viewScale,
 } from '../models/snow.ts'
 import {
   type Ball,
@@ -95,10 +92,10 @@ import {
 } from '../models/snowball.ts'
 import { figureOf, kept, LINES, lookOf, pickLook } from '../models/snowman.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
-import { storage } from '../state/storage.ts'
-import { Store, useStore } from '../state/store.ts'
+import { phoneNow, useIciclesEnabled, useReducedMotion, useSnowEnabled, useSnowQuality } from '../state/snow.ts'
 import { snowPace } from '../state/tree.ts'
 import { changeWinter, useWinter } from '../state/winter.ts'
+import { FROG_H, FROG_W } from './FrogFigure.tsx'
 import {
   createIceTinkle,
   createIcicleSpriteCache,
@@ -109,25 +106,16 @@ import {
   scrollStaticIcicles,
 } from './IcicleRenderer.ts'
 import { useBellsEnabled } from './SleighBells.tsx'
-import {
-  CHUTE_OFFSET_X,
-  CHUTE_OFFSET_Y,
-  FROG_H,
-  FROG_MARGIN,
-  FROG_W,
-  SNOWMAN_GAP,
-  SNOWMAN_W,
-  SnowFrog,
-} from './SnowFrog.tsx'
+import { CHUTE_OFFSET_X, CHUTE_OFFSET_Y, FROG_MARGIN, SNOWMAN_GAP, SNOWMAN_W, SnowFrog } from './SnowFrog.tsx'
 import { type HatState, SnowmanFigure } from './Snowman.tsx'
 import { type Placed, type SnowYard, snowYard } from './SnowYard.ts'
 import {
+  isDarkTheme,
   placeOf,
   seasonAnchor,
   seasonEngine,
   seasonSheet,
   seasonViewport,
-  slowFrames,
   touchScreen,
   type WinterContext,
   winterSurface,
@@ -149,122 +137,19 @@ const ICE_SPARE_PX = 64
 const SHRINK_AFTER_PX = 384
 /** A couple of grains settling need no full-size canvas commit for each two-pixel step. */
 const SETTLE_PAINT_MS = 160
+/** Longer than the frost takes to come over the cards (styles/snow.css, snow-comes). */
+const COMES_MS = 1500
+/** So long somebody has looked away before a snowman stands the other way. */
+const AWAY_MS = 20_000
 
-const snowRev = new Store(0)
-const iciclesRev = new Store(0)
-const snowFullRev = new Store(0)
-
-function prefersReducedMotion(): boolean {
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
-  return window.matchMedia('(prefers-reduced-motion: reduce)').matches
+interface FrogActions {
+  press(down: boolean): void
+  click(): void
+  /** The hand moves over her, pressed or not. */
+  rub(x: number, down: boolean): void
+  key(e: ReactKeyboardEvent): void
 }
-
-export function useReducedMotion(): boolean {
-  const [reduced, setReduced] = useState(prefersReducedMotion)
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
-    const mql = window.matchMedia('(prefers-reduced-motion: reduce)')
-    setReduced(mql.matches)
-    const onChange = () => setReduced(mql.matches)
-    mql.addEventListener?.('change', onChange)
-    return () => mql.removeEventListener?.('change', onChange)
-  }, [])
-  return reduced
-}
-
-/** Persist the Snow toggle for this browser and notify subscribers immediately. */
-export function setSnowEnabled(enabled: boolean): void {
-  storage.set(SNOW_KEY, enabled ? '1' : '0')
-  snowRev.set(snowRev.get() + 1)
-}
-
-/** Reactive snow preference: explicit localStorage choice, else winter default unless reduced motion. */
-export function useSnowEnabled(inSeason = false): boolean {
-  useStore(snowRev)
-  const reducedMotion = useReducedMotion()
-  useEffect(() => {
-    if (typeof window === 'undefined') return
-    const onStorage = (e: StorageEvent) => {
-      if (e.key === null || e.key === SNOW_KEY) snowRev.set(snowRev.get() + 1)
-    }
-    window.addEventListener('storage', onStorage)
-    return () => window.removeEventListener('storage', onStorage)
-  }, [])
-  const raw = storage.read(SNOW_KEY)
-  if (inSeason && raw === null) return !reducedMotion
-  return resolveSnowEnabled(raw, { reducedMotion })
-}
-
-/** Persist the Icicles toggle for this browser and notify subscribers immediately. */
-export function setIciclesEnabled(enabled: boolean): void {
-  storage.set(ICICLES_KEY, enabled ? '1' : '0')
-  iciclesRev.set(iciclesRev.get() + 1)
-}
-
-/** Reactive icicles preference: on by default unless explicitly disabled ('0'). */
-export function useIciclesEnabled(): boolean {
-  useStore(iciclesRev)
-  useEffect(() => {
-    if (typeof window === 'undefined') return
-    const onStorage = (e: StorageEvent) => {
-      if (e.key === null || e.key === ICICLES_KEY) iciclesRev.set(iciclesRev.get() + 1)
-    }
-    window.addEventListener('storage', onStorage)
-    return () => window.removeEventListener('storage', onStorage)
-  }, [])
-  return resolveIciclesEnabled(storage.read(ICICLES_KEY))
-}
-
-function phoneNow(): boolean {
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
-  return window.matchMedia(PHONE_QUERY).matches
-}
-
-/** Save an override for this browser. Null hands the choice back to the phone and frame checks. */
-export function setSnowFull(full: boolean | null): void {
-  slowFrames.set(false)
-  if (full === null) storage.remove(SNOW_FULL_KEY)
-  else storage.set(SNOW_FULL_KEY, full ? '1' : '0')
-  snowFullRev.set(snowFullRev.get() + 1)
-}
-
-/**
- * Reactive: whether the winter is the light one (#1206). The choice in localStorage, else light on a
- * phone and on a computer whose frames stayed slow under the full one.
- */
-export function useSnowQuality() {
-  useStore(snowFullRev)
-  const slow = useStore(slowFrames)
-  const [phone, setPhone] = useState(phoneNow)
-  useEffect(() => {
-    if (typeof window === 'undefined') return
-    const onStorage = (e: StorageEvent) => {
-      if (e.key === null || e.key === SNOW_FULL_KEY) snowFullRev.set(snowFullRev.get() + 1)
-    }
-    window.addEventListener('storage', onStorage)
-    const mql = typeof window.matchMedia === 'function' ? window.matchMedia(PHONE_QUERY) : null
-    const onChange = () => setPhone(mql?.matches ?? false)
-    onChange()
-    mql?.addEventListener?.('change', onChange)
-    return () => {
-      window.removeEventListener('storage', onStorage)
-      mql?.removeEventListener?.('change', onChange)
-    }
-  }, [])
-  const choice = storage.read(SNOW_FULL_KEY)
-  const auto = choice !== '0' && choice !== '1'
-  return { light: resolveSnowLight(choice, { phone, slow }), auto, phone, byPace: auto && slow && !phone }
-}
-
-export function isDarkTheme(): boolean {
-  if (typeof document === 'undefined') return false
-  const explicit = document.documentElement.dataset.theme
-  if (explicit === 'dark') return true
-  if (explicit === 'light') return false
-  return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-    ? window.matchMedia('(prefers-color-scheme: dark)').matches
-    : false
-}
+const NO_FROG: FrogActions = { press() {}, click() {}, rub() {}, key() {} }
 
 export const FLAKE_ATLAS_SRC = 'snowflakes.png'
 export const FLAKE_CELL_HI = 40
@@ -767,10 +652,7 @@ export function SnowCanvas({
   const armWaveRef = useRef<SVGGElement>(null)
   const sparkleRef = useRef<SVGGElement>(null)
   const snowmanRef = useRef<HTMLDivElement>(null)
-  const frogActionsRef = useRef<{ press: (down: boolean) => void; click: () => void }>({
-    press: () => {},
-    click: () => {},
-  })
+  const frogActionsRef = useRef<FrogActions>(NO_FROG)
   const measureTriggerRef = useRef<(() => void) | null>(null)
   const ensureRunningRef = useRef<(() => void) | null>(null)
   const frostColsRef = useRef(new Map<string, CardCol>())
@@ -819,10 +701,16 @@ export function SnowCanvas({
 
   useEffect(() => {
     if (typeof document === 'undefined') return
-    if (enabled) document.documentElement.dataset.snow = '1'
-    else delete document.documentElement.dataset.snow
+    if (!enabled) return
+    const root = document.documentElement
+    root.dataset.snow = '1'
+    // The cards were there before the snow (#1460): their frost comes over them, it does not pop up.
+    root.dataset.snowComes = '1'
+    const come = setTimeout(() => delete root.dataset.snowComes, COMES_MS)
     return () => {
-      delete document.documentElement.dataset.snow
+      clearTimeout(come)
+      delete root.dataset.snow
+      delete root.dataset.snowComes
     }
   }, [enabled])
 
@@ -847,7 +735,7 @@ export function SnowCanvas({
     const icicleElement = icicleCanvasRef.current
     const canvas = canvasRef.current
     if (!anchor || !heaps || !heapElement || !icicleLayer || !icicleElement || !canvas) return
-    const { canvas: viewport, ctx: overlay, emptySize: emptyViewport } = winterSurface(canvas)
+    const { canvas: viewport, ctx: overlay } = winterSurface(canvas)
     const { canvas: heapCanvas, ctx: heapCtx } = winterSurface(heapElement)
     const { canvas: icicleCanvas, ctx: icicleCtx, emptySize: emptyIce } = winterSurface(icicleElement)
     if (!overlay || !heapCtx) return
@@ -882,10 +770,15 @@ export function SnowCanvas({
     // Keep the full-screen backing store only while something flies through it.
     // A few grains can still be settling on the page long after the sky clears.
     const sizeOverlay = (needed: boolean) => {
-      const w = needed ? Math.max(1, Math.floor(world.width * dpr)) : emptyViewport
-      const h = needed ? Math.max(1, Math.floor(world.height * dpr)) : emptyViewport
-      if (viewport.width !== w) viewport.width = w
-      if (viewport.height !== h) viewport.height = h
+      const w = needed ? Math.max(1, Math.floor(world.width * dpr)) : 1
+      const h = needed ? Math.max(1, Math.floor(world.height * dpr)) : 1
+      if (viewport.width === w && viewport.height === h) return
+      viewport.width = w
+      viewport.height = h
+      // Chromium leaves a desynchronized canvas's last picture on the screen until something is drawn
+      // on it again, which at 0 × 0 nothing can be. Without this one clear pixel the ice of the last
+      // ride came back over the cards each time the mouse woke the layer (#1636).
+      if (!needed) ctx.clearRect(0, 0, 1, 1)
     }
     let staticFlakesDirty = reducedMotion
     const fastIcicles = isFastIcicles(typeof window !== 'undefined' ? window.location.search : '')
@@ -1083,6 +976,12 @@ export function SnowCanvas({
     let placedKey = ''
     let ballKnocks = 0
     let pokes = 0
+    /** Taps on one nose, and when the last of them was. */
+    let nose = { id: '', n: 0, at: 0 }
+    /** The hand going to and fro over the frog: where it turned about last, which way it goes, how often. */
+    const rub = { x: 0, way: 0, n: 0, at: 0 }
+    let petted = false
+    let awaySince = 0
     const hatTimers = new Set<ReturnType<typeof setTimeout>>()
     const clearOpts = { chutePx: 0, chuteYPx: 0, sprayDir: 1 as -1 | 1, fraction: 1 }
     const icicleStepOpts = { allowSpawns: true }
@@ -1193,11 +1092,77 @@ export function SnowCanvas({
       void (el as HTMLElement).offsetWidth
       el.setAttribute('data-knock', '1')
     }
-    const setMood = (mood: 'sulk' | null) => {
+    const setMood = (mood: 'sulk' | 'purr' | null) => {
       if (!frogBtnRef.current) return
       if (mood) frogBtnRef.current.dataset.mood = mood
       else delete frogBtnRef.current.dataset.mood
     }
+    /** What nobody announces: the frog keeps it in her log, with the tree's things (viewers/tree/log.ts). */
+    const found = (name: string) => changeWinter({ op: 'tree-done', id: `egg-${name}`, won: [] })
+    /** The carrot goes a little further than the rest of it. */
+    const sneeze = (at: Placed) => {
+      nose.n = 0
+      const el = frogTrackRef.current?.querySelector<HTMLElement>(`[data-man="${at.man.id}"]`)
+      if (el) {
+        delete el.dataset.sneeze
+        void el.offsetWidth
+        el.dataset.sneeze = '1'
+      }
+      manSays('man.sneeze', at)
+      found('nose')
+    }
+    const pokeMan = (at: Placed, inFace: boolean) => {
+      const now = performance.now()
+      nose = {
+        id: at.man.id,
+        n: inFace && nose.id === at.man.id && now - nose.at < 1500 ? nose.n + 1 : Number(inFace),
+        at: now,
+      }
+      if (at.man.melt >= 1) {
+        manSays('man.gone', at)
+        changeWinter({ op: 'snowman-off', id: at.man.id })
+        return
+      }
+      knock(at.man.id)
+      if (nose.n === 3) return sneeze(at)
+      if (frogTrackRef.current?.dataset.turned) {
+        delete frogTrackRef.current.dataset.turned
+        manSays('man.turned', at)
+        found('turned')
+        return
+      }
+      const line = 1 + (pokes++ % LINES)
+      manSays(at.man.melt > 0.35 ? `man.melt.${line}` : `man.${lookOf(at.man.look).id}.${line}`, at)
+    }
+    /** One stroke more; a few of them to and fro, and she purrs. */
+    const stroke = () => {
+      const now = performance.now()
+      rub.n = now - rub.at < 1200 ? rub.n + 1 : 1
+      rub.at = now
+      if (rub.n < 4 || (frog.phase !== 'idle' && frog.phase !== 'sulk')) return
+      rub.n = 0
+      petted = true
+      const cross = frog.phase === 'sulk'
+      if (cross) {
+        frog.phase = 'idle'
+        frog.grudge = false
+      }
+      setMood('purr')
+      clearTimeout(purrTimer)
+      purrTimer = setTimeout(() => frog.phase !== 'sulk' && setMood(null), 2600)
+      frogSays(cross ? 'frog.forgiven' : 'frog.purr')
+      found('pet')
+    }
+    let purrTimer: ReturnType<typeof setTimeout> | undefined
+    /** They stand still while somebody looks. */
+    const onAway = () => {
+      const track = frogTrackRef.current
+      if (document.hidden) awaySince = performance.now()
+      else if (track && awaySince && performance.now() - awaySince > AWAY_MS)
+        if (track.dataset.turned) delete track.dataset.turned
+        else track.dataset.turned = '1'
+    }
+    if (!reducedMotion) document.addEventListener('visibilitychange', onAway)
     const sulk = () => {
       frog.grudge = false
       frog.phase = 'sulk'
@@ -1763,16 +1728,7 @@ export function SnowCanvas({
           ballKnocks += broken
           return broken
         },
-        poke(at) {
-          if (at.man.melt >= 1) {
-            manSays('man.gone', at)
-            changeWinter({ op: 'snowman-off', id: at.man.id })
-            return
-          }
-          knock(at.man.id)
-          const line = 1 + (pokes++ % LINES)
-          manSays(at.man.melt > 0.35 ? `man.melt.${line}` : `man.${lookOf(at.man.look).id}.${line}`, at)
-        },
+        poke: pokeMan,
         apart: at => changeWinter({ op: 'snowman-off', id: at.man.id }),
       })
     yardRef.current = yard
@@ -2153,14 +2109,50 @@ export function SnowCanvas({
 
     frogActionsRef.current = {
       press(down) {
+        // One press is one hand: tapping her in several places is no stroke. And a finger's stroke sends no
+        // click, so the one that comes after it is a tap of its own.
+        if (down) {
+          rub.n = 0
+          petted = false
+        }
         if (disposed || reducedMotion) return
         frog.scaleTarget = down ? 0.92 : 1
         if (down) {
           engine.wake()
         }
       },
+      rub(x, down) {
+        if (disposed || !enabledRef.current) return
+        if (!down && petted) petted = false
+        const by = x - rub.x
+        const way = Math.sign(by)
+        if (way === rub.way) rub.x = x
+        else if (Math.abs(by) > 7) {
+          rub.x = x
+          rub.way = way
+          stroke()
+        }
+      },
+      key(e) {
+        if (disposed || !enabledRef.current) return
+        const way = { ArrowLeft: -1, ArrowRight: 1 }[e.key]
+        if (way && way !== rub.way) {
+          rub.way = way
+          stroke()
+          petted = false
+        }
+        // The nearest of them is within her reach.
+        const near = yard?.men().at(-1)
+        if (e.key === 'ArrowUp' && near && !e.repeat) pokeMan(near, true)
+        if (way || (e.key === 'ArrowUp' && near)) e.preventDefault()
+      },
       click() {
         if (disposed || !enabledRef.current) return
+        // That was a hand that had stroked her, and no word to go to work.
+        if (petted) {
+          petted = false
+          return
+        }
         if (reducedMotion) {
           if (fadeTimer !== undefined) {
             clearInterval(fadeTimer)
@@ -2456,11 +2448,13 @@ export function SnowCanvas({
 
     return () => {
       disposed = true
+      clearTimeout(purrTimer)
+      document.removeEventListener('visibilitychange', onAway)
       measureTriggerRef.current = null
       ensureRunningRef.current = null
       icicleToggleTriggerRef.current = null
       lightTriggerRef.current = null
-      frogActionsRef.current = { press: () => {}, click: () => {} }
+      frogActionsRef.current = NO_FROG
       engine.dispose()
       disposeIcicleSprites(icicleSprites)
       spriteGen++
@@ -2598,6 +2592,11 @@ export function SnowCanvas({
   const onFrogDown = useCallback(() => frogActionsRef.current.press(true), [])
   const onFrogUp = useCallback(() => frogActionsRef.current.press(false), [])
   const onFrogClick = useCallback(() => frogActionsRef.current.click(), [])
+  const onFrogRub = useCallback(
+    (e: ReactPointerEvent<HTMLElement>) => frogActionsRef.current.rub(e.clientX, !!e.buttons),
+    [],
+  )
+  const onFrogKey = useCallback((e: ReactKeyboardEvent<HTMLElement>) => frogActionsRef.current.key(e), [])
 
   if (!mounted) return null
 
@@ -2637,6 +2636,8 @@ export function SnowCanvas({
           onPointerDown={onFrogDown}
           onPointerUp={onFrogUp}
           onPointerCancel={onFrogUp}
+          onPointerMove={onFrogRub}
+          onKeyDown={onFrogKey}
           onClick={onFrogClick}
         />
       )}

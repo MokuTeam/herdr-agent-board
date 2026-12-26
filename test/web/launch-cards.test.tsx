@@ -24,8 +24,8 @@ import { pendingLaunches, placeholderOf } from '../../web/src/models/launch.ts'
 import { boardUi, initialUi } from '../../web/src/state/board-ui.ts'
 import { board, item, renderInBoard } from './support/board.tsx'
 import { type FakeElement, FakeWorld } from './support/fake-dom.ts'
-import { FakeServer, type LaunchScene, launchWorld, OPTIONS, oldLaunch } from './support/launch-sides.tsx'
-import { addButtonTypes, canonical, find, hasClass, parseHtml, reactMarkup } from './support/markup.ts'
+import { FakeServer, type LaunchScene, launchWorld, OPTIONS, oldLaunch, oldMarkup } from './support/launch-sides.tsx'
+import { canonical, find, hasClass, parseHtml, reactMarkup } from './support/markup.ts'
 import { oldCode, oldFunction } from './support/old-app.ts'
 import { asDom, clone, commit, first } from './support/react-commit.ts'
 
@@ -99,13 +99,6 @@ const look = (t: Translator, pressed: Pressed = new Map()): LaunchLook => ({
   launcher: 'my-cli',
   pressed: (what, l) => isPressed(pressed, what, l),
 })
-
-const oldMarkup = (html: unknown): string => {
-  // The old page's dialogs always named Claude and passed no agent to the translator.
-  const nodes = parseHtml(String(html).replaceAll('{agent}', 'Claude'))
-  addButtonTypes(nodes)
-  return canonical(nodes)
-}
 
 test('a pressed Trust stays off while the launch is as it was, and is on again when the dialog comes back (#805)', () => {
   const asks = launch({ state: 'trust', step: 'trust' })
@@ -249,6 +242,15 @@ describe('which launches get a card', () => {
       { type: 'settle', items: ITEMS, launches: SERVER, now: NOW },
     )
     expect(ui.launched.map(l => l.id)).toEqual([...local.keys()])
+  })
+
+  test("the page's own goes for the start a node made of it, which has an id of its own (#1574)", () => {
+    const own = launch({ id: 'P1', startedAt: NOW - 1000 })
+    const made = launch({ id: '@server-1:n1', device: 'server-1', asked: 'P1' })
+    expect(pendingLaunches([made], [own], [], NOW)).toEqual([made])
+    // An older node does not say which it made: both, as before.
+    const { asked: _, ...older } = made
+    expect(pendingLaunches([older], [own], [], NOW)).toEqual([older, own])
   })
 
   test('the page forgets its own when one is dismissed; a board without launches keeps them', () => {

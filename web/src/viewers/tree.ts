@@ -2,9 +2,13 @@
 // tasks that put things into the box. A script of its own beside app.js (server/viewers.ts), asked for
 // when the window is opened for the first time, so the board pays nothing for it until then.
 import {
+  FLAKES,
   isDone,
   LAST_GREEN,
   openCount,
+  PARCELS,
+  parcelId,
+  parcelsOpen,
   QUESTS,
   questsOpen,
   RIDDLE_TOYS,
@@ -12,14 +16,20 @@ import {
   riddlesOpen,
   STAR_TOYS,
   starReady,
+  TOYS,
   treeDay,
 } from '../models/tree.ts'
 import { lamps } from './tree/bisect.ts'
-import { button, make } from './tree/dom.ts'
+import { button, make, readMade } from './tree/dom.ts'
+import { flake } from './tree/flake.ts'
+import { fridge } from './tree/fridge.ts'
+import { hill } from './tree/hill.ts'
 import { history } from './tree/history.ts'
 import { type PageHost, say, type Task, type TaskHost, type TreeHost } from './tree/host.ts'
 import { hunt } from './tree/hunt.ts'
+import { FOUND, log, logged } from './tree/log.ts'
 import { merge } from './tree/merge.ts'
+import { givenBy, mail, nextParcel, parcel, parcelDate, suitcase } from './tree/parcels.ts'
 import { permits } from './tree/permits.ts'
 import { riddle } from './tree/riddle.ts'
 import { shot } from './tree/shot.ts'
@@ -33,7 +43,14 @@ const PLAY: Record<string, (host: TaskHost) => Task> = {
   bisect: lamps,
   history,
   hunt,
+  flake,
+  fridge,
+  hill,
 }
+
+const CASE = 'case'
+const LOG = 'log'
+const MAIL = 'mail'
 
 export interface TreeView {
   /** A key before the page sees it; true when it was for the tree. */
@@ -53,7 +70,17 @@ function style(host: TreeHost): Promise<void> {
 
 export function mount(root: HTMLElement, page: PageHost): TreeView {
   const t = say(page.lang)
-  const host: TreeHost = { ...page, t }
+  const host: TreeHost = {
+    ...page,
+    t,
+    found(name) {
+      const id = `${FOUND}${name}`
+      if (isDone(page.tree(), id)) return
+      page.change({ op: 'tree-done', id, won: [] })
+      big?.writes()
+    },
+  }
+  readMade(id => page.tree().made.find(m => m.id === id)?.how)
   const box = make('div', 'tree-box')
   const list = make('div', 'tree-list')
   const side = make(
@@ -67,15 +94,18 @@ export function mount(root: HTMLElement, page: PageHost): TreeView {
   const picture = button(t('tree.shot'), 'button tree-snap', () => start('shot', t('tree.shot.title'), shot, []))
   const view = make('div', 'tree-view', {}, {}, side, picture)
   const room = make('div', 'tree-play', { hidden: '' })
-  root.style.setProperty('--tree-toys', `url("${host.asset('tree-toys.webp')}")`)
+  for (const name of ['toys', 'more', 'parcel', 'twine', 'case', 'alive', 'dishes', 'key'])
+    root.style.setProperty(`--tree-${name}`, `url("${host.asset(`tree-${name}.webp`)}")`)
   root.append(view, room)
 
   let gone = false
   let task: Task | null = null
+  /** Where Esc and the arrow in the head go from the task. */
+  let back = leave
   let big: ReturnType<typeof stage> | null = null
   // Nothing is measured before its style is there.
   void style(host).then(() => {
-    if (!gone) big = stage(host, view, box)
+    if (!gone) big = stage(host, view, box, () => start(LOG, t('tree.log'), log, []))
   })
 
   /** The first riddle that is open and has no answer yet. */
@@ -95,14 +125,21 @@ export function mount(root: HTMLElement, page: PageHost): TreeView {
     list.querySelector('button')?.focus({ preventScroll: true })
   }
 
-  function start(id: string, title: string, play: (host: TaskHost) => Task, won: readonly string[]): void {
+  function start(
+    id: string,
+    title: string,
+    play: (host: TaskHost) => Task,
+    won: readonly string[],
+    to: () => void = leave,
+  ): void {
+    back = to
     task?.destroy()
     big?.show(false)
     view.hidden = true
     room.replaceChildren()
     room.hidden = false
     room.dataset.task = id
-    host.task({ title, back: leave })
+    host.task({ title, back })
     task = play({
       ...host,
       room,
@@ -114,10 +151,22 @@ export function mount(root: HTMLElement, page: PageHost): TreeView {
         return won.filter(toy => !had.has(toy))
       },
       get next() {
-        const n = id.startsWith('r-') ? nextRiddle() : -1
-        return n < 0 ? undefined : () => startRiddle(n)
+        if (id.startsWith('r-')) {
+          const n = nextRiddle()
+          return n < 0 ? undefined : () => startRiddle(n)
+        }
+        const n = parcels.get(id)
+        const after = n === undefined ? -1 : nextParcel(host, n)
+        return after < 0 || after === n ? undefined : () => startParcel(after)
       },
     })
+  }
+
+  const parcels = new Map(Array.from({ length: PARCELS }, (_, n) => [parcelId(n), n]))
+  const startCase = () => start(CASE, t('tree.case'), h => suitcase(h, startParcel), [])
+  function startParcel(n: number): void {
+    const title = t('tree.parcel', { date: parcelDate(n, host.lang) })
+    start(parcelId(n), title, h => parcel(h, n, startCase), givenBy(n), startCase)
   }
 
   function startRiddle(n: number): void {
@@ -144,20 +193,60 @@ export function mount(root: HTMLElement, page: PageHost): TreeView {
       return row(title, t(`tree.quest.${q.id}.note`), isDone(tree, q.id), () => {
         const play = PLAY[q.id]
         if (play) start(q.id, title, play, q.won)
+        // The key is on the tree, where one sees what it does.
+        else big?.wind()
       })
     })
     const n = nextRiddle()
     const line = (key: string) => make('p', 'tree-later', {}, {}, t(key))
     if (n >= 0) rows.push(row(t('tree.riddle', { n: n + 1 }), t('tree.riddle.note'), false, () => startRiddle(n)))
     rows.push(starRow())
-    // What waits for somebody comes first, and the star before all once it is open.
-    const order = (el: HTMLElement) => (el.dataset.done ? 2 : el.classList.contains('open') ? 0 : 1)
+    const played = rows.every(el => el.dataset.done)
+    const wrapped = Array.from({ length: parcelsOpen(now) }, (_, i) => i).filter(i => !isDone(tree, parcelId(i))).length
+    if (parcelsOpen(now)) {
+      const el = row(
+        t('tree.case'),
+        t(wrapped ? 'tree.case.note' : 'tree.case.empty', { n: wrapped }),
+        false,
+        startCase,
+      )
+      el.classList.add('tree-case-row', wrapped ? 'open' : 'read')
+      rows.push(el)
+    }
+    if (host.letter()) {
+      const read = isDone(tree, MAIL)
+      const el = row(t('tree.mail'), t(read ? 'tree.mail.read' : 'tree.mail.note'), false, () =>
+        start(MAIL, t('tree.mail'), mail, []),
+      )
+      el.classList.add(read ? 'read' : 'open')
+      rows.push(el)
+    }
+    const finds = logged(tree).length
+    if (finds) {
+      const el = row(t('tree.log'), t('tree.log.note', { n: finds }), false, () => start(LOG, t('tree.log'), log, []))
+      el.classList.add('read')
+      rows.push(el)
+    }
+    // What waits for somebody comes first: the star before all once it is open, then the suitcase. What is
+    // there to be read again comes before what is done.
+    const order = ({ dataset, classList }: HTMLElement) =>
+      dataset.done
+        ? 4
+        : classList.contains('read')
+          ? 3
+          : !classList.contains('open')
+            ? 2
+            : classList.contains('tree-case-row')
+              ? 1
+              : 0
     rows.sort((a, b) => order(a) - order(b))
     // Said from the first look on, and not of a tree switched on before its days.
-    const more = treeDay(now) > 0 && (questsOpen(now).length < QUESTS.length || riddlesOpen(now) < RIDDLE_TOYS.length)
-    if (more && n >= 0) rows.unshift(line('tree.more'))
+    const more =
+      treeDay(now) > 0 &&
+      (questsOpen(now).length < QUESTS.length || riddlesOpen(now) < RIDDLE_TOYS.length || parcelsOpen(now) < PARCELS)
+    if (more && (n >= 0 || wrapped)) rows.unshift(line('tree.more'))
     else if (more) rows.push(line('tree.tomorrow'))
-    else if (!more && rows.every(el => el.dataset.done)) rows.unshift(line('tree.all'))
+    else if (played && !wrapped) rows.unshift(line('tree.all'))
     if (treeDay(now) > LAST_GREEN && !tree.later) rows.unshift(fate())
     // Rows that say the same stay, and the focus with them.
     const same =
@@ -204,9 +293,18 @@ export function mount(root: HTMLElement, page: PageHost): TreeView {
   }
   let leaving: ReturnType<typeof setTimeout> | undefined
 
+  /** What was cut is in the box, under whatever name the board has kept it (core/winter-tree.ts). */
+  function boxed(): void {
+    const { made, won } = host.tree()
+    // The first one is what the quest gives.
+    const cut = made.find(({ id }) => TOYS[id]?.drawn && id !== FLAKES[0] && !won.some(w => w.id === id))
+    if (cut) host.change({ op: 'tree-done', id: `cut-${cut.id}`, won: [cut.id] })
+  }
   const unwatch = host.watch(() => {
+    if (!gone) boxed()
     if (!gone && !task) fill()
   })
+  boxed()
   fill()
   // Seen: the frog puts her box away on every device.
   host.change({ op: 'tree-seen', n: openCount(host.tree(), Date.now()) })
@@ -216,7 +314,7 @@ export function mount(root: HTMLElement, page: PageHost): TreeView {
       if (!task) return big?.key(e) ?? false
       if (task.key?.(e)) return true
       if (e.key !== 'Escape') return false
-      leave()
+      back()
       return true
     },
     destroy() {

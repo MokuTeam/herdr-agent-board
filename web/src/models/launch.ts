@@ -169,9 +169,12 @@ export const LOCAL_MS = 15_000
 /** A launch done starting keeps its card this long for herdr to show the session. */
 export const DONE_MS = 30_000
 
-/** A launch of the page's own is still to be shown: the server's board has not got it, and it is recent. */
+/**
+ * A launch of the page's own is still to be shown: the server's board has not got it, nor the start a
+ * node made of it (`asked`, #1574), and it is recent.
+ */
 export const keepsLocal = (l: LaunchView, server: LaunchView[], now: number): boolean =>
-  !server.some(x => x.id === l.id) && now - l.startedAt <= LOCAL_MS
+  !server.some(x => x.id === l.id || x.asked === l.id) && now - l.startedAt <= LOCAL_MS
 
 /** Launches to draw as cards of their own: not yet a session on the board. */
 export function pendingLaunches(

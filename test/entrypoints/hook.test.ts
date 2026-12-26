@@ -10,7 +10,7 @@ import { promptOf } from '../../src/core/schedule-rules.ts'
 import { WAKE_SHIPPED } from '../../src/core/wake/config.ts'
 import { threadsBrief, threadsConfig } from '../../src/core/work-threads.ts'
 import { serveBoard, unusedPort } from '../support/board-server.ts'
-import { root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
+import { registerClaude, root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
 import { notification } from '../support/task-notification.ts'
 
 setDefaultTimeout(15_000)
@@ -523,6 +523,7 @@ test('hook records lastPromptAt on UserPromptSubmit and lastStopAt on Stop/StopF
 const SID = '0f8fad5b-d9cb-469f-a165-70867728950e'
 const claudeIn = (session: string) => ({
   'agent get': { result: { agent: { agent: 'claude', agent_status: 'idle', agent_session: { value: session } } } },
+  'api snapshot': { result: { snapshot: { panes: [], tabs: [], workspaces: [] } } },
   'pane report-agent-session': { result: null },
 })
 
@@ -572,6 +573,7 @@ test('SessionStart of a work session in herdr: herdr is told to resume it with b
   const box = await sandbox()
   englishConfig(box)
   const work = profileFolder(box, '.claude-work')
+  registerClaude(work, SID)
   box.state(claudeIn(SID))
   const before = Date.now()
   const out = await runInHerdr(box, { CLAUDE_CONFIG_DIR: work, PATH: boardOnPath(box) })
@@ -595,10 +597,73 @@ test('SessionStart of a work session in herdr: herdr is told to resume it with b
   expect(sent.slice(9)).toEqual(['--agent-session-id', SID, '--', 'board', 'resume', SID, '--profile', 'work'])
 })
 
+/**
+ * What herdr 0.9.5 types into a pane after its restart, by the session reports it got for it, in their
+ * order: one whose seq is not greater than the last one's is dropped, another session takes the pane
+ * only from a start, and a command counts with its own session (else herdr's own claude --resume).
+ */
+function typedAfterRestart(reports: readonly (readonly string[])[]): string {
+  let last = -1n
+  let held = ''
+  let command = ''
+  for (const args of reports) {
+    const after = (flag: string): string => (args.includes(flag) ? (args[args.indexOf(flag) + 1] ?? '') : '')
+    const seq = BigInt(after('--seq'))
+    if (seq <= last) continue
+    last = seq
+    const session = after('--agent-session-id')
+    if (held && session !== held && !['clear', 'resume', 'compact'].includes(after('--session-start-source'))) continue
+    if (session !== held) command = ''
+    held = session
+    if (args.includes('--')) command = args.slice(args.indexOf('--') + 1).join(' ')
+  }
+  return command || `claude --resume ${held}`
+}
+
+test('#1511 a session of a second profile comes back in it after a herdr restart, whatever seq herdr holds from before', async () => {
+  const NEXT = '7c9e6679-7425-40de-944b-e07fc1f90ae7'
+  const box = await sandbox()
+  englishConfig(box)
+  const work = profileFolder(box, '.claude-work')
+  const env = { CLAUDE_CONFIG_DIR: work, PATH: boardOnPath(box) }
+  /** herdr's own hook at a start: nanoseconds in its sh, milliseconds in its PowerShell. */
+  const own = (
+    session: string,
+    source: string,
+    seq = `${Date.now()}${process.platform === 'win32' ? '' : '123456'}`,
+  ) => [
+    ...['pane', 'report-agent-session', 'w1:p1', '--source', 'herdr:claude', '--agent', 'claude', '--seq', seq],
+    ...['--agent-session-id', session, '--session-start-source', source],
+  ]
+  const sent = () => box.calls().filter(c => c[1] === 'report-agent-session')
+
+  registerClaude(work, SID)
+  box.state(claudeIn(SID))
+  const started = own(SID, 'startup')
+  const inMs = own(SID, 'startup', String(Date.now()))
+  await runInHerdr(box, env)
+  await until(() => sent().length === 1, 8000)
+  const [first = []] = sent()
+  expect(typedAfterRestart([started])).toBe(`claude --resume ${SID}`)
+  expect(typedAfterRestart([started, first])).toBe(`board resume ${SID} --profile work`)
+  expect(typedAfterRestart([inMs, first])).toBe(`board resume ${SID} --profile work`)
+
+  // /clear: herdr's hook, then the board's report for the new session. The first one's, late, changes nothing.
+  registerClaude(work, NEXT)
+  box.state(claudeIn(NEXT))
+  const cleared = own(NEXT, 'clear')
+  await runInHerdr(box, env, { session_id: NEXT, source: 'clear' })
+  await until(() => sent().length === 2, 8000)
+  const second = sent()[1] ?? []
+  expect(typedAfterRestart([started, first, cleared, second])).toBe(`board resume ${NEXT} --profile work`)
+  expect(typedAfterRestart([started, cleared, first, second, first])).toBe(`board resume ${NEXT} --profile work`)
+})
+
 test("herdr-wake with its default wakeCommand reports nothing, so the board's report goes", async () => {
   const box = await sandbox()
   const work = profileFolder(box, '.claude-work')
   herdrWake(box, work, 'claude --resume {session}')
+  registerClaude(work, SID)
   box.state(claudeIn(SID))
   await runInHerdr(box, { CLAUDE_CONFIG_DIR: work, PATH: boardOnPath(box) })
   await until(() => reported(box), 8000)
@@ -647,6 +712,7 @@ test('SessionStart in ~/.claude with claude-tg and Telegram on: the reporter sta
   const box = await sandbox()
   const port = await unusedPort()
   writeConfig(box, { language: 'en', launch: LAUNCHER, wake: { enabled: true, port, telegram: 'auto' } })
+  registerClaude(join(box.env.HOME as string, '.claude'), SID)
   box.state(claudeIn(SID))
   const before = Date.now()
   const out = await runInHerdr(box, { PATH: boardOnPath(box) })
@@ -706,6 +772,7 @@ test("in ~/.claude, Telegram off, plain claude or herdr-wake's own hook: herdr's
 test('a wake section with Telegram on but no enabled: reported as wake is by default', async () => {
   const box = await sandbox()
   writeConfig(box, { language: 'en', launch: LAUNCHER, wake: { port: await unusedPort(), telegram: 'auto' } })
+  registerClaude(join(box.env.HOME as string, '.claude'), SID)
   box.state(claudeIn(SID))
   await runInHerdr(box, { PATH: boardOnPath(box) })
   if (WAKE_SHIPPED) {

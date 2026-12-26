@@ -124,6 +124,8 @@ export async function openRelayForward(o: {
   socketsDir?: string
   bin?: () => string | null
   spawn?: (bin: string, args: string[]) => SshChild
+  /** Its ssh, told before it is connected: until then no forward is there to end it by. */
+  spawned?: (child: SshChild) => void
   freePort?: () => Promise<number>
   timeoutMs?: number
 }): Promise<{ ok: true; forward: OpenedRelayForward } | { ok: false; error: string; hint: TunnelHint | null }> {
@@ -139,6 +141,7 @@ export async function openRelayForward(o: {
   const knownHosts = (o.knownHosts ?? knownHostsReady)()
   const args = relayForwardArgs({ relay: o.relay, socketPath, key, knownHosts, localPort: port })
   const child = spawn(bin, args)
+  o.spawned?.(child)
   const lines: string[] = []
   const timeoutMs = o.timeoutMs ?? 30_000
   return new Promise(resolve => {

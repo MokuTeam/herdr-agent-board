@@ -15,6 +15,7 @@ import { CODEX_AGENT, isCodexItem, parseCodexConversation } from '../core/codex.
 import {
   buildHandoffBrief,
   type HandoffLink,
+  type HandoffTarget,
   handoffBlock,
   handoffTargetSpec,
   parseHandoffTarget,
@@ -38,6 +39,8 @@ export interface HandoffApp {
   refresh?(): void
   rekeyCardState?: ((from: string, to: string, name: string) => { threads: number; time: number }) | undefined
   openThreads?: ((key: string) => string[]) | undefined
+  /** The launches of the handoffs under way: a restart of the board waits for them past their start (#1499). */
+  handoffs?: Set<string> | undefined
 }
 
 export type HandoffResult =
@@ -272,6 +275,34 @@ export async function handoffSession(deps: Deps, app: HandoffApp, item: Item, bo
   )
   if (!started.ok) return { ok: false, error: started.error, field: started.field }
 
+  app.handoffs?.add(started.id)
+  try {
+    const by = b.by === 'agent' ? 'agent' : 'user'
+    return await moveOver(deps, app, item, { started, name, target, brief, by })
+  } finally {
+    app.handoffs?.delete(started.id)
+  }
+}
+
+/** A handoff once its launch is on its way: the card, the threads and the time go to the session it brings up. */
+async function moveOver(
+  deps: Deps,
+  app: HandoffApp,
+  item: Item,
+  {
+    started,
+    name,
+    target,
+    brief,
+    by,
+  }: {
+    started: { id: string }
+    name: string
+    target: HandoffTarget
+    brief: { chars: number }
+    by: 'agent' | 'user'
+  },
+): Promise<HandoffResult> {
   const deadline = Date.now() + knobMs('BOARD_HANDOFF_WAIT_MS', DEFAULT_WAIT_MS)
   let settled: ReturnType<Launches['state']> = null
   while (Date.now() < deadline) {
@@ -329,7 +360,6 @@ export async function handoffSession(deps: Deps, app: HandoffApp, item: Item, bo
   const moved = app.rekeyCardState?.(item.key, newKey, name) ?? { threads: 0, time: 0 }
   writeCard(item.key, { handoffTo })
 
-  const by = b.by === 'agent' ? 'agent' : 'user'
   // Keep a pane-only source session open on handoff: closing it without a session id destroys it for good.
   const arch: AskArchive = item.session
     ? await askArchive(deps, item, { by, grace: undoMs(deps.cfg), now, handoffTo })

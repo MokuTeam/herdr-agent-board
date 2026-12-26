@@ -1,15 +1,18 @@
 // The same clock, power budget and visibility/input lifecycle for every season. A renderer
 // returns false when even its last particles have settled. No React render per frame.
 import { SeasonClock } from '../models/season-clock.ts'
-import { IDLE_TIMEOUT_MS, MAX_DT, PHONE_QUERY, shouldAnimateSnow } from '../models/snow.ts'
-import { Store } from '../state/store.ts'
+import { IDLE_TIMEOUT_MS, MAX_DT, shouldAnimateSnow } from '../models/season-pace.ts'
+import { PHONE_QUERY } from '../models/winter-choice.ts'
+import { slowFrames } from '../state/snow.ts'
 import { seasonTier } from './season-tier.ts'
 
 // These dimensions are part of the renderer. If a phone misses snow.css, an in-flow
 // canvas as tall as the page would increase its own next measurement indefinitely (#1262).
 export const seasonAnchor = { position: 'relative', height: 0, pointerEvents: 'none' } as const
 export const seasonSheet = { position: 'absolute', top: 0, left: 0, overflow: 'hidden' } as const
-export const seasonViewport = { position: 'fixed', inset: 0, width: '100%', height: '100%' } as const
+// As wide as window.innerWidth, which the effects are drawn for: 100% leaves out the scroll bar, and
+// ice that moved with its card lay up to a scroll bar's width left of its place (#1636).
+export const seasonViewport = { position: 'fixed', inset: 0, width: '100vw', height: '100%' } as const
 
 const coarsePointer = () => window.matchMedia?.('(any-pointer: coarse)')
 export const touchScreen = () => coarsePointer()?.matches
@@ -46,7 +49,16 @@ export function winterSurface(element: HTMLCanvasElement) {
   return { canvas: element, ctx: seasonContext(element), emptySize: 0 }
 }
 
-export const slowFrames = new Store(false)
+export function isDarkTheme(): boolean {
+  if (typeof document === 'undefined') return false
+  const explicit = document.documentElement.dataset.theme
+  if (explicit === 'dark') return true
+  if (explicit === 'light') return false
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia('(prefers-color-scheme: dark)').matches
+    : false
+}
+
 const inputs = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart', 'touchmove', 'focus']
 
 /**
@@ -187,8 +199,11 @@ export function seasonEngine(canvas: HTMLCanvasElement, renderer: Renderer) {
   }
 
   function visibility() {
-    if (document.hidden) stop()
-    else {
+    if (document.hidden) {
+      stop()
+      // Back in the middle of a rest nothing is drawn, and the last picture would stay over the page (#1636).
+      if (!renderer.reduced) canvas.hidden = true
+    } else {
       clock.resume()
       renderer.show?.()
       wake()

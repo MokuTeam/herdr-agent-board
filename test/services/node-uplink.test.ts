@@ -782,8 +782,8 @@ describe("the master's side", () => {
       code: 0,
       out: [
         'Laptop Master [3e4f5a6b]  ·  claude  ·  laptop  ·  idle',
-        'Gemini-dev [7b8c9d0e]  ·  agy  ·  node server-1  ·  working  ·  (this session)',
-        'Other Node Secret [8c9d0e1f]  ·  claude  ·  node server-2  ·  idle  ·  node offline now: goes out once it is back',
+        'Gemini-dev [7b8c9d0e]  ·  agy  ·  server-1  ·  working  ·  (this session)',
+        'Other Node Secret [8c9d0e1f]  ·  claude  ·  server-2  ·  idle  ·  not reachable now: goes out once it is back',
       ],
       err: [],
     })
@@ -1709,7 +1709,7 @@ describe("the master's side", () => {
       code: 0,
       out: [
         'Master One [7b8c9d0e]  ·  claude  ·  laptop  ·  working',
-        'Node One [8c9d0e1f]  ·  agy  ·  node server-1  ·  idle',
+        'Node One [8c9d0e1f]  ·  agy  ·  server-1  ·  idle',
       ],
       err: [],
     })

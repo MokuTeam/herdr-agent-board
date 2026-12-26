@@ -6,7 +6,7 @@
 //   state.json  { provider, fork_session, ended_at, herdr_pane, ... }: the day runs while
 //               fork_session is set and ended_at is null; fork_session is its Claude session id;
 //               herdr_pane the pane MokuPilot runs in, when it runs in one; alive_at (unix seconds) a
-//               heartbeat about every 30 s, not written by every version
+//               heartbeat about every 30 s, 0 once MokuPilot is closed, not written by every version
 //   inbox/      one file per message, <16-digit microseconds>-<8 hex>.json, { from, text, at }
 //               (unix seconds), written whole (a temporary file renamed): MokuPilot types each into
 //               the day session as "[report] <from>: <text>" (`meet day --report` writes the same)
@@ -29,6 +29,8 @@ export interface DaySession {
   cwd: string
   /** The name MokuPilot gave the day in state.json, '' when absent. */
   name: string
+  /** Its heartbeat stopped (#1498): MokuPilot is closed, crashed, or its computer has just been asleep. */
+  away?: true
 }
 
 const rec = (v: unknown): Record<string, unknown> | null =>
@@ -126,21 +128,20 @@ export const dayRuns = (raw: unknown): boolean => !!(parseDayState(raw) ?? parse
 /** How old a running day's heartbeat may be. */
 const ALIVE_MS = 120_000
 
-/**
- * Whether the unfinished day of an earlier date's folder still runs (#1373): its heartbeat is fresh,
- * or, from a MokuPilot that writes none, its app (`started`: when, unix seconds; null for none that
- * runs) was there before that date ended, as one started later does not resume the day.
- * shortcut: a pid the system gave to another process counts as the app, until MokuPilot writes alive_at.
- */
-export function dayAlive(
-  raw: unknown,
-  { date, now, started }: { date: string; now: number; started: () => number | null },
-): boolean {
+/** Whether an unfinished day's heartbeat is fresh; null from a MokuPilot that writes none. */
+export function dayBeats(raw: unknown, now: number): boolean | null {
   const beat = rec(raw)?.alive_at
-  if (typeof beat === 'number') return Math.abs(now - beat * 1000) <= ALIVE_MS
-  const at = started()
-  return at !== null && at * 1000 < dayEnd(date)
+  return typeof beat === 'number' ? Math.abs(now - beat * 1000) <= ALIVE_MS : null
 }
+
+/**
+ * Whether the app that runs now (`started`: when, unix seconds; null for none) may still have the
+ * unfinished day of an earlier date (#1373): it was there before that date ended, as one started
+ * later does not resume the day.
+ * shortcut: a pid the system gave to another process counts as the app, until every MokuPilot writes alive_at.
+ */
+export const dayGoesOn = (date: string, started: number | null): boolean =>
+  started !== null && started * 1000 < dayEnd(date)
 
 /** When a day folder's local date ends. */
 export function dayEnd(name: string): number {

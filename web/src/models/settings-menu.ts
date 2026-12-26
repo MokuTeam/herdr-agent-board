@@ -138,7 +138,7 @@ export function featuresNow(payload: {
 }): FeaturesNow {
   const { decisions, threads, journal } = payload
   const watches = payload.watches === true
-  const checked = watches ? (payload.schedules ?? []).filter(e => isWatch(e) && !e.off).length : 0
+  const checked = watches ? (payload.schedules ?? []).filter(e => isWatch(e) && !e.off && !e.device).length : 0
   const defaults = (decisions?.items ?? []).filter(d => d.defaultAt !== null && !d.held).length
   return {
     watches,

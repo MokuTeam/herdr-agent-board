@@ -9,7 +9,7 @@ import { CODEX_AGENT, CONTINUATION_HEADER, codexUserEcho, isCodexSession } from 
 import { CLAUDE_AGENT } from '../core/launch/agents.ts'
 import { parseNodeKey } from '../core/node-key.ts'
 import type { ScheduleEntry } from '../core/schedule-rules.ts'
-import { isSession, type ThreadEntry, type ThreadHead } from '../core/work-threads.ts'
+import { EVENT_FROM, isSession, type ThreadEntry, type ThreadHead } from '../core/work-threads.ts'
 import type { Deps } from './deps.ts'
 import { withThreadsDb } from './work-threads.ts'
 
@@ -126,7 +126,8 @@ export const isThreadNews = (entry: ScheduleEntry): boolean => entry.by === 'thr
 
 /**
  * A pending entry the session is not waiting on: news as above, and the board's own request to put
- * it to sleep, which `board sleep --self` queues before the turn's Stop runs.
+ * it to sleep, which `board sleep --self` queues before the turn's Stop runs. One somebody else asked
+ * for holds a continuation, which stays (#1397, services/actions.ts continuationHeld).
  */
 export const isNoWait = (entry: ScheduleEntry): boolean => isThreadNews(entry) || entry.kind === 'sleep'
 
@@ -166,6 +167,10 @@ export function supersedeContinuations(db: BoardDb, sid: string, at: number, agy
   })
 }
 
+/** Somebody else wrote in the thread after the checkpoint `rev`: the creator, the owner, not the board itself. */
+const othersWrote = (db: Pick<BoardDb, 'db'>, thread: string, rev: number, sid: string): boolean =>
+  entriesOf(db, thread, { since: rev }).some(e => e.type !== 'system' && !isSession(e.author, sid))
+
 function nextDepth(
   db: Pick<BoardDb, 'db'>,
   thread: string,
@@ -184,17 +189,17 @@ function nextDepth(
       (run.phase !== 'started' && (run.device !== null || run.phase !== 'dispatching')))
   )
     return 0
-  if (
-    run &&
-    (rev <= run.rev || run.notice !== null || (!from && !['started', 'missed', 'cancelled'].includes(run.phase)))
-  )
-    return 0
-  // Claude Code starts turns by itself (a background task reporting back), which would count the
-  // chain from 1 again. Its count goes on until someone else writes in the thread.
-  if (agent === CLAUDE_AGENT && run?.agent === agent && keyOf(run) === sid)
-    return entriesOf(db, thread, { since: run.rev }).some(e => e.type !== 'system' && !isSession(e.author, sid))
-      ? 1
-      : run.depth + 1
+  // Claude Code starts turns by itself (a background task reporting back): the checkpoint of one takes the
+  // place of a continuation not typed yet (#1397).
+  const own = agent === CLAUDE_AGENT && run?.agent === agent && keyOf(run) === sid
+  const over = own ? run.phase !== 'dispatching' : ['started', 'missed', 'cancelled'].includes(run?.phase ?? '')
+  if (run && (rev <= run.rev || run.notice !== null || (!from && !over))) return 0
+  // Such turns would count the chain from 1 again. Its count goes on until someone else writes in the thread. One
+  // that was never typed (no `prompt`) does not count, but one past the limit, which was said then.
+  if (own) {
+    if (othersWrote(db, thread, run.rev, sid)) return 1
+    return run.prompt === null && run.depth <= MAX_CHAIN ? run.depth : run.depth + 1
+  }
   return from && run ? run.depth + 1 : 1
 }
 
@@ -230,7 +235,16 @@ export function reserveContinuation(
     const depth = nextDepth(tx, head.id, written.n, sid, agent, from)
     if (!depth) return false
     const capped = depth > MAX_CHAIN
+    // Its own turns go on past the limit: said once, not at every checkpoint until somebody writes (#1397).
+    const said = depth > MAX_CHAIN + 1
     const now = Date.now()
+    // A session has one not typed yet, its newest checkpoint's (#1397): Claude Code's own turns can save another thread's.
+    if (agent === CLAUDE_AGENT && !capped)
+      tx.db
+        .query(
+          "UPDATE thread_continuations SET phase = 'cancelled' WHERE sid = ? AND device IS ? AND thread <> ? AND phase IN ('pending', 'queued')",
+        )
+        .run(target.sid, target.device, head.id)
     tx.db
       .query(`
       INSERT INTO thread_continuations (thread, rev, sid, device, checkpoint, created_at, depth, phase, agent)
@@ -245,11 +259,11 @@ export function reserveContinuation(
         target.device,
         checkpoint,
         now,
-        Math.min(depth, MAX_CHAIN),
+        Math.min(depth, MAX_CHAIN + 1),
         capped ? 'cancelled' : 'pending',
         agent,
       )
-    if (capped)
+    if (capped && !said)
       recordNotice(
         tx,
         live,
@@ -262,6 +276,22 @@ export function reserveContinuation(
   })
 }
 
+/**
+ * Whether a pending entry of its session leaves a Claude Code continuation as it is (#1397): the board's own line on
+ * another thread, which starts a turn nobody typed, or another thread's continuation that is over or of an older
+ * checkpoint.
+ */
+function leavesClaude(db: BoardDb, run: Run, entry: ScheduleEntry): boolean {
+  if (run.agent !== CLAUDE_AGENT) return false
+  const ref = refOf(entry)
+  if (!ref) return entry.from?.key === EVENT_FROM.key
+  const other = db.db
+    .query('SELECT phase, created_at FROM thread_continuations WHERE thread = ? AND rev = ?')
+    .get(ref.thread, ref.rev) as Pick<Run, 'phase' | 'created_at'> | null
+  if (other?.phase === 'dispatching') return false
+  return !other || !['pending', 'queued'].includes(other.phase) || other.created_at < run.created_at
+}
+
 function current(db: BoardDb, run: Run, entries: ScheduleEntry[]): ThreadHead | null {
   const head = getThread(db, run.thread)
   const key = keyOf(run)
@@ -272,10 +302,16 @@ function current(db: BoardDb, run: Run, entries: ScheduleEntry[]): ThreadHead | 
     card?.wait ||
     card?.ask ||
     entries.some(
-      e => e.key === key && !isNoWait(e) && !(refOf(e)?.thread === run.thread && Number(e.stateRev) <= run.rev),
+      e =>
+        e.key === key &&
+        !isNoWait(e) &&
+        !leavesClaude(db, run, e) &&
+        !(refOf(e)?.thread === run.thread && Number(e.stateRev) <= run.rev),
     )
   )
     return null
+  // The line that tells a Claude Code session of it starts a turn nobody typed, so the word itself disarms (#1397).
+  if (run.agent === CLAUDE_AGENT && othersWrote(db, run.thread, run.rev, key)) return null
   const later = db.db
     .query(`
     SELECT 1 FROM thread_entries WHERE thread = ? AND n > ? AND (
@@ -591,6 +627,38 @@ export function settleContinuation(entry: ScheduleEntry, result: 'retry' | 'canc
     if (result === 'missed' && run.phase === 'queued') missed(db, run, Date.now())
     if (run.phase === 'dispatching' && result === 'retry') phase(db, run, 'queued', null)
   })
+}
+
+/**
+ * A Claude Code continuation nobody has typed (#1397): held, disarmed, or behind a later checkpoint's, its entry
+ * there until the scheduler looks again. The turn a background task starts meanwhile does not wait for it.
+ */
+export function isUnsent(entry: ScheduleEntry): boolean {
+  const ref = refOf(entry)
+  if (!ref) return false
+  return (
+    withThreadsDb(false, db => {
+      if (!db || db.newer) return false
+      const run = db.db.query('SELECT * FROM thread_continuations WHERE thread = ?').get(ref.thread) as Run | null
+      return (
+        run?.agent === CLAUDE_AGENT &&
+        keyOf(run) === entry.key &&
+        (run.rev !== ref.rev || ['pending', 'queued', 'cancelled'].includes(run.phase))
+      )
+    }) ?? false
+  )
+}
+
+/**
+ * This board put a node's session to sleep because somebody asked (#1397): what was ready for it does not wake it. A
+ * node of a version before says nothing of that when it is asked to type. The sleep stands whatever comes of this.
+ */
+export function cancelForSleep(key: string): void {
+  try {
+    withThreadsDb(false, db => {
+      if (db) supersedeContinuations(db, key, Date.now())
+    })
+  } catch {}
 }
 
 /** Dispatching entries belong to receipt recovery and must never re-enter the send path. */

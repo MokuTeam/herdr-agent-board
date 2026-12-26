@@ -73,12 +73,17 @@ test('the resume report: herdr is told the launcher, retried until it takes it',
   writeFileSync(join(config, 'config.json'), JSON.stringify({ wakeCommand: 'claude-tg --resume {session}' }))
   const log = join(box.dir, 'calls.jsonl')
   const id = '0f8fad5b-d9cb-469f-a165-70867728950e'
+  const before = Date.now()
   execFileSync(process.execPath, [src('hook.mjs'), 'report', id], { env: { ...box.env, HERDR_ENV: '1', HERDR_PANE_ID: 'w1:p3', HERDR_BIN_PATH: process.execPath, NODE_OPTIONS: `--import=${FAKE}`, FAKE_HERDR_LOG: log }, timeout: 15_000 })
   const calls = readFileSync(log, 'utf8').trim().split('\n').map(l => JSON.parse(l))
   assert.equal(calls.length, 1)
   const [call] = calls
   assert.deepEqual(call.slice(0, 7), ['pane', 'report-agent-session', 'w1:p3', '--source', 'herdr:claude', '--agent', 'claude'])
   assert.deepEqual(call.slice(-6), ['--agent-session-id', id, '--', 'claude-tg', '--resume', id])
+  // Counted as herdr's own hook counts, or herdr takes the report for an old one (#1534).
+  const unit = process.platform === 'win32' ? 1 : 1_000_000
+  assert.equal(call[7], '--seq')
+  assert.ok(Number(call[8]) >= before * unit && Number(call[8]) <= Date.now() * unit, call[8])
 })
 
 test('install-hooks: the SessionStart hook with the others, once, and everyone else’s left alone', t => {

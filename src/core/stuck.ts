@@ -10,7 +10,9 @@
 //   stuckWhy    why, a word of WORDS or a sentence as it is; never the text of an entry
 //   stuck       true once it is said: on the card, to the senders, to the picked session
 //   stuckTold   the keys of the sessions told in it, so none is told twice
+
 import { parseNodeKey, resolveBoardKey } from './node-key.ts'
+import { isRunningDay } from './running-day.ts'
 import { CODEX_DELIVERY_UNKNOWN, NODE_OFFLINE_WHY, type ScheduleEntry, type SessionRef } from './schedule-rules.ts'
 import type { Item, Translator } from './types.ts'
 import { span } from './when-format.ts'
@@ -18,8 +20,11 @@ import { span } from './when-format.ts'
 /** How long a session may leave what is due for it before somebody is told; a wake that failed is told at once. */
 export const STUCK_MS = 30 * 60_000
 
-/** Waits of a session that is fine: at work, or asleep with nothing that is to wake it. They end a stretch. */
-const FINE: ReadonlySet<string> = new Set(['busy', 'tasks', 'asleep'])
+/**
+ * Waits of a session that is fine: at work, asleep with nothing that is to wake it, about to be put to
+ * sleep, or with a question its card shows. They end a stretch.
+ */
+const FINE: ReadonlySet<string> = new Set(['busy', 'tasks', 'asleep', 'sleep', 'question'])
 export const endsStretch = (why: string): boolean => FINE.has(why)
 
 /** Waits with a line of their own (the device's, the entry's), which say nothing of the session. */
@@ -131,12 +136,12 @@ export const alertToOf = (v: unknown): AlertTo | null => (v === 'day' ? v : sess
  * The MokuPilot day's session that runs now (#1447): this computer's, else that of a device that is
  * `online`; the last one seen on any other may be over.
  */
-export function dayOn<T extends Pick<Item, 'key' | 'day'>>(
+export function dayOn<T extends Pick<Item, 'key' | 'day' | 'dayAway'>>(
   items: readonly T[],
   online: (device: string) => boolean,
 ): T | undefined {
   const on = (i: T): string | undefined => parseNodeKey(i.key)?.device
-  const days = items.filter(i => i.day)
+  const days = items.filter(isRunningDay)
   return days.find(i => !on(i)) ?? days.find(i => online(on(i) ?? ''))
 }
 

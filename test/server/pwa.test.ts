@@ -142,10 +142,11 @@ describe("the board in a phone's browser, through tailscale serve", () => {
     const app = /<script type="module" src="(app\.js\?v=[\w-]+)"><\/script>/.exec(html)?.[1] ?? ''
     expect(await (await fetch(`${url}/`)).text()).toContain(`src="${app}"`)
     const later = Array.from(html.matchAll(/<link rel="prefetch" href="([^"]+)">/g), m => m[1] ?? '')
-    expect(later.map(a => a.replace(/\?.*/, '')).sort()).toEqual([
-      'part-main.js',
+    // What the two parts share has four letters of its own for a name (server/page-parts.ts).
+    expect(later.map(a => a.replace(/^part-\w{4}\.js/, 'shared').replace(/\?.*/, '')).sort()).toEqual([
       'part-panels.js',
       'part-settings.js',
+      'shared',
       'texts-rest-en.json',
     ])
     for (const address of [app, ...later])

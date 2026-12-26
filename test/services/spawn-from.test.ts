@@ -3,6 +3,7 @@
 // followed until the board's payload says where it went. Refused before anything ran: exit 3, so the
 // node may start it itself; once taken, exit 1 or the line.
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { ID_LOOKS } from '../../src/core/launch/spawn-board.ts'
 import { type SpawnCall, spawnCallArgv } from '../../src/core/launch/spawn-node.ts'
 import type { UplinkCall } from '../../src/core/node-uplink.ts'
 import type { Config, Item } from '../../src/core/types.ts'
@@ -104,6 +105,14 @@ describe('a node’s start on its master (#760)', () => {
         options: { byHand: false, origin: { device: 'laptop', facts } },
       },
     ])
+  })
+
+  test('how deep the node’s session made it goes on with the start (#829)', async () => {
+    const { d, started } = deps({ payload: onNode('server-1') })
+    const spawned = { id: SID, depth: 2, root: '@laptop:lead-session' }
+    expect((await spawnFrom('laptop', who, ask({ spawned }), d)).code).toBe(0)
+    expect(started[0]?.options.spawned).toEqual(spawned)
+    expect(started[0]?.body).not.toHaveProperty('spawned')
   })
 
   test('--device pins it: the master’s own id is local; a session run here names this computer', async () => {
@@ -373,6 +382,61 @@ describe('a node’s start with --trust on its master (#798)', () => {
     expect(r.code).toBe(0)
     expect(trustedAgy.started[0]?.body).toMatchObject({ agent: 'agy', name: 'Atlas worker' })
     expect(trustedAgy.started[0]?.options).toEqual({ byHand: false, origin: { device: 'laptop', facts }, trust: true })
+  })
+
+  for (const agent of ['agy', 'codex'] as const)
+    test(`${agent} on the master itself goes by the id it gave itself, or by none (#1560, #1567)`, async () => {
+      const own = '18fb0773-7c19-4e3d-8e9b-ceadaef29211'
+      const launches = [{ id: 'abcd1234', name: 'Atlas worker', state: 'done', pane: 'w1:p3', agent }]
+      const pane = { pane: 'w1:p3', agent }
+      const line = 'pane=@server-2:w1:p3 name=Atlas worker agent=name-of-w1:p3 device=server-2'
+      // Its card is on its pane first, and the launch may be gone by the time the id shows.
+      const later = deps({
+        payload: n =>
+          n < 2
+            ? { items: [{ ...pane, key: 'pane-w1:p3', session: null }], launches }
+            : { items: [{ ...pane, key: own, session: own }], launches: [] },
+      })
+      const call = ask({ agent, device: 'server-2' })
+      expect(await spawnFrom('laptop', who, call, later.d)).toEqual({
+        code: 0,
+        out: [`${line} session=${own}`],
+        err: [],
+      })
+      // Codex has no id before its first prompt: with no first message it is looked for once.
+      for (const [message, looks] of [
+        ['Fix the parser.', ID_LOOKS],
+        ['', agent === 'codex' ? 1 : ID_LOOKS],
+      ] as const) {
+        let asked = 0
+        const never = deps({
+          payload: () => {
+            asked++
+            return { items: [], launches }
+          },
+        })
+        expect(await spawnFrom('laptop', who, ask({ agent, device: 'server-2', message }), never.d)).toEqual({
+          code: 0,
+          out: [line],
+          err: [],
+        })
+        expect(asked).toBe(1 + looks)
+      }
+    })
+
+  test('an Antigravity on a node whose id does not come before the time is up has started all the same (#1560)', async () => {
+    const id = `@server-1:${SID}`
+    const { d } = deps({
+      payload: () => ({
+        items: [],
+        launches: [{ id, device: 'server-1', state: 'done', pane: 'w4:p2', agent: 'agy' }],
+      }),
+    })
+    // The caller's second is over before the looks are.
+    process.env.BOARD_TEST_PACE = '0.2'
+    const r = await spawnFrom('laptop', who, ask({ agent: 'agy', timeoutSec: 1 }), d)
+    process.env.BOARD_TEST_PACE = '0.02'
+    expect(r).toEqual({ code: 0, out: ['pane=@server-1:w4:p2 name=Atlas worker device=server-1'], err: [] })
   })
 })
 

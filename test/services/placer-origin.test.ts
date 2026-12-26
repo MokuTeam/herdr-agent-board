@@ -46,14 +46,14 @@ function setup(
 ) {
   isolatedHome()
   const ran: Launch[] = []
-  const sent: { device: string; body: Record<string, unknown> }[] = []
+  const sent: { device: string; body: Record<string, unknown>; timeout: unknown }[] = []
   const checkouts: unknown[] = []
   const link = (id: string) => ({
     view: () => ({ status: status(id) }),
     state: () => ({ state: 'online' }),
     status: async () => status(id),
-    fetch: async (_path: string, init: { body: string }) => {
-      sent.push({ device: id, body: JSON.parse(init.body) })
+    fetch: async (_path: string, init: { body: string; timeout?: unknown }) => {
+      sent.push({ device: id, body: JSON.parse(init.body), timeout: init.timeout })
       return Response.json({ launch: { id: 'x', state: 'starting' } }, { status: 202 })
     },
   })
@@ -107,7 +107,7 @@ function launch(facts: NodeFolderFacts, pin?: string): Launch {
     remote: 'laptop',
     ...(pin && { pin: { device: pin } }),
   } as unknown as LaunchRequest
-  const l = newLaunch(request, [])
+  const l = newLaunch(request)
   l.originFacts = facts
   return l
 }
@@ -133,6 +133,8 @@ describe('a node’s start on its master’s placer (#760)', () => {
     await until(() => sent.length === 1)
     expect(sent[0]?.device).toBe('server-1')
     expect(sent[0]?.body.source).toEqual(repo)
+    // the node may clone for 10 minutes before it answers: Bun's own limit, 5 without a byte, is off (#1481)
+    expect(sent[0]?.timeout).toBe(false)
     expect(ran).toEqual([])
     p.close()
   })

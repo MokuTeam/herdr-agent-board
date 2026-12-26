@@ -1,13 +1,17 @@
 import { Database } from 'bun:sqlite'
 import { afterEach, beforeAll, describe, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createAgyHome } from '../../src/adapters/agy-home.ts'
+import { createAgyFooterTracker, createAgyHome } from '../../src/adapters/agy-home.ts'
+import { DEFAULT_CONFIG } from '../../src/core/categories.ts'
 import type { Item } from '../../src/core/types.ts'
+import { collect } from '../../src/services/board.ts'
+import { defaultDeps } from '../../src/services/deps.ts'
 import { putAgyToSleep } from '../../src/services/wake/agy.ts'
 import { serveBoard, sharedSandbox } from '../support/board-server.ts'
 import { fakeWakeHerdr } from '../support/fake-wake-herdr.ts'
+import { enterSandbox, sandbox } from '../support/sandbox.ts'
 
 const S_AGY_FRESH = '11111111-1111-4111-8111-111111111111'
 const S_AGY_STUCK = '22222222-2222-4222-8222-222222222222'
@@ -645,4 +649,40 @@ describe('agy filterLiveBgTasks fail-closed and sleep guard (#676)', () => {
     expect(fromFooterOnly.ok).toBe(false)
     if (!fromFooterOnly.ok) expect(fromFooterOnly.error).not.toContain('background tasks are still running')
   })
+})
+
+test('an idle agy pane whose conversation is still is asked for its footer once, however often the board refreshes (#717)', async () => {
+  const box = await sandbox()
+  enterSandbox(box)
+  const root = join(box.dir, 'agy-home')
+  const ids = [S_AGY_FRESH, S_AGY_STUCK, S_AGY_DB_DONE]
+  for (const id of ids) {
+    writeAgyTranscript(root, id, [
+      { step_index: 0, type: 'USER_INPUT', content: '<USER_REQUEST>\nHi\n</USER_REQUEST>' },
+    ])
+    utimesSync(join(root, 'brain', id, '.system_generated', 'logs', 'transcript.jsonl'), 1_790_000_000, 1_790_000_000)
+  }
+  const panes = [...ids, null].map((id, i) => ({
+    pane_id: `a${i}`,
+    agent: 'agy',
+    agent_status: 'idle',
+    ...(id && { agent_session: { value: id } }),
+  }))
+  box.state({ 'api snapshot': { result: { snapshot: { panes, tabs: [], workspaces: [] } } } })
+  const read: string[] = []
+  const agyFooter = createAgyFooterTracker(async pane => {
+    read.push(pane)
+    return SCREEN_IDLE
+  }, 1)
+  const deps = {
+    ...defaultDeps({ ...DEFAULT_CONFIG, wake: false, wakeUrl: null }),
+    agy: createAgyHome(root),
+    agyFooter,
+  }
+  for (let i = 0; i < 4; i++) {
+    expect(await collect(deps)).toHaveLength(4)
+    await Bun.sleep(5)
+  }
+  // The last pane has no conversation herdr knows of, so nothing tells when to look: at every poll, as before.
+  expect(read.sort()).toEqual(['a0', 'a1', 'a2', 'a3', 'a3', 'a3', 'a3'])
 })

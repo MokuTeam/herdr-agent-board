@@ -6,7 +6,6 @@ import type { Lang } from '../types.ts'
 export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
   en: {
     // entry points
-    'launch.toolbar': 'New session',
     'launch.toolbarHint': 'Start a new session in herdr (Shift+N)',
     'launch.inLane': 'New session in this lane',
     'launch.here': 'New session here',
@@ -159,6 +158,8 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'launch.err.agyTyping':
       'launch.agy: “{word}” cannot be typed at the tab’s shell prompt (the program a name on PATH or a path without spaces, no quotes or control characters)',
     'launch.err.gone': 'That start is no longer on the board',
+    'launch.err.updating': 'The board is being updated, and a start would be cut off: try again in a minute',
+    'launch.err.deviceUpdating': '{device} is being updated, and a start would be cut off: try again in a minute',
 
     // menus
     'menu.open': 'Open',
@@ -216,7 +217,6 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
   },
 
   ru: {
-    'launch.toolbar': 'Новая сессия',
     'launch.toolbarHint': 'Запустить новую сессию в herdr (Shift+N)',
     'launch.inLane': 'Новая сессия в этой дорожке',
     'launch.here': 'Новая сессия здесь',
@@ -363,6 +363,8 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'launch.err.agyTyping':
       'launch.agy: «{word}» не набрать в командной строке вкладки (программа — имя из PATH или путь без пробелов, без кавычек и управляющих символов)',
     'launch.err.gone': 'Этого запуска на доске уже нет',
+    'launch.err.updating': 'Доска обновляется, и запуск бы оборвался: попробуй через минуту',
+    'launch.err.deviceUpdating': '{device} обновляется, и запуск бы оборвался: попробуй через минуту',
 
     'menu.open': 'Открыть',
     'menu.focus': 'Перейти в herdr',

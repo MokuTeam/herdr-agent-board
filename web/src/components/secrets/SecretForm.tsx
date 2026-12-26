@@ -5,7 +5,7 @@
 import { useState } from 'react'
 import type { SecretView } from '../../../../src/core/secrets.ts'
 import type { Item } from '../../../../src/core/types.ts'
-import { ApiError, api } from '../../api/client.ts'
+import { ApiError, api, errorText } from '../../api/client.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
 import { classNames } from '../class-names.ts'
@@ -103,7 +103,7 @@ function SecretForm({ request: r }: { request: SecretView }) {
       )
     } catch (err) {
       const text =
-        err instanceof ApiError && typeof err.reply.error === 'string' ? err.reply.error : t('secret.err.internal')
+        err instanceof ApiError && typeof err.reply.error === 'string' ? errorText(err, t) : t('secret.err.internal')
       // a failed write keeps what was typed, for another try; a Bitwarden session is asked again
       setSession('')
       setStatus({ kind: 'error', text })

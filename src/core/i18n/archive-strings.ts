@@ -35,6 +35,7 @@ export const ARCHIVE_STRINGS: Record<Lang, Record<string, string | string[]>> = 
     'archive.why.shellBusy': 'Something else runs in its pane now',
     'archive.why.herdr': 'herdr did not answer ({why})',
     'archive.why.moving': 'It is being moved to the other agent; it can go once the move ends',
+    'archive.why.leaving': 'It is on its way to another computer; it can go once the move ends or you wake it here',
     'archive.why.already': 'It is in the archive already',
 
     // toasts
@@ -93,6 +94,9 @@ export const ARCHIVE_STRINGS: Record<Lang, Record<string, string | string[]>> = 
     'archive.removeHint':
       'Remove from the archive: the record, its card and its reminders go. Claude keeps the conversation',
     'archive.by': 'by {name}',
+    'archive.missing': 'Not shown: the archive on {names} (no answer)',
+    'archive.missingOld': 'Not shown: the archive on {names} (the board there is too old)',
+    'archive.missingUnread': 'Not shown: the archive on {names} (could not be read)',
 
     // tidying up the sleeping ones
     'archive.tidy.menu': 'Archive the sleeping ones',
@@ -153,6 +157,8 @@ export const ARCHIVE_STRINGS: Record<Lang, Record<string, string | string[]>> = 
     'archive.why.shellBusy': 'В её панели теперь работает что-то другое',
     'archive.why.herdr': 'herdr не ответил ({why})',
     'archive.why.moving': 'Переносится в другой агент; убрать можно, когда перенос закончится',
+    'archive.why.leaving':
+      'Переносится на другой компьютер; убрать можно, когда перенос закончится или если разбудить её здесь',
     'archive.why.already': 'Она уже в архиве',
 
     'archive.done': '«{name}» в архиве',
@@ -218,6 +224,9 @@ export const ARCHIVE_STRINGS: Record<Lang, Record<string, string | string[]>> = 
     'archive.removeConfirm': 'Убрать?',
     'archive.removeHint': 'Убрать из архива: запись, карточка и напоминания удалятся. Переписку хранит Claude',
     'archive.by': 'убрала {name}',
+    'archive.missing': 'Не показан архив с {names} (нет ответа)',
+    'archive.missingOld': 'Не показан архив с {names} (доска там старой версии)',
+    'archive.missingUnread': 'Не показан архив с {names} (не удалось прочитать)',
 
     'archive.tidy.menu': 'Убрать спящие в архив',
     'archive.tidy.days': ['Спят больше {n} дня', 'Спят больше {n} дней', 'Спят больше {n} дней'],

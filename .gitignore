@@ -1,4 +1,6 @@
 node_modules/
+# a new commit's files while an update builds its page (src/adapters/plugin-update.ts)
+.page-check/
 # local copies made before edits, from before this repo existed
 backups/
 *.log

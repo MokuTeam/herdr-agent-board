@@ -1,7 +1,8 @@
 // The session logs on disk (#1108, #1115, core/session-log.ts): a folder per log in the state
 // folder's session-logs/, made at a session's first move.
 //
-//   events.jsonl   one event per line, only ever added to
+//   events.jsonl   one event per line, only ever added to; a lost image read later takes its note's place,
+//                  and a summary gets what stood ahead of it
 //   blobs/<sha256> the bytes of an image an event names
 //   head.json      the native session that is the head, and the watermark of each native session
 //
@@ -15,6 +16,7 @@ import {
   isLogHead,
   isSessionEvent,
   type LogHead,
+  mendedBy,
   readEventLines,
   type SessionEvent,
 } from '../core/session-log.ts'
@@ -51,6 +53,15 @@ const readText = (path: string): string => {
   }
 }
 
+/** An event's line. What is written must read back as the same event: JSON drops an undefined, turns NaN into null. */
+function checkedLine(e: SessionEvent): string {
+  const line = isSessionEvent(e) ? eventLine(e) : ''
+  const back: unknown = line ? JSON.parse(line) : null
+  if (!isSessionEvent(back) || !Bun.deepEquals(back, e))
+    throw new Error(`not a session event as a line reads it back: ${String(JSON.stringify(e)).slice(0, 200)}`)
+  return line
+}
+
 /** A log's events in order (none when it has no file), and how many lines were not an event. */
 export const readSessionLog = (id: string): { events: SessionEvent[]; bad: number } =>
   readEventLines(readText(eventsFile(id)))
@@ -65,14 +76,7 @@ export const readSessionLog = (id: string): { events: SessionEvent[]; bad: numbe
  * line once logs are written often.
  */
 export function appendSessionLog(id: string, events: readonly SessionEvent[]): number {
-  // What is written must read back as the same event: JSON drops an undefined, turns NaN into null.
-  const written = events.map(e => {
-    const line = isSessionEvent(e) ? eventLine(e) : ''
-    const back: unknown = line ? JSON.parse(line) : null
-    if (!isSessionEvent(back) || !Bun.deepEquals(back, e))
-      throw new Error(`not a session event as a line reads it back: ${String(JSON.stringify(e)).slice(0, 200)}`)
-    return { id: e.id, line }
-  })
+  const written = events.map(e => ({ id: e.id, line: checkedLine(e) }))
   const path = join(made(sessionLogDir(id)), 'events.jsonl')
   return withLock(path, () => {
     const text = readText(path)
@@ -87,6 +91,29 @@ export function appendSessionLog(id: string, events: readonly SessionEvent[]): n
     const head = text && !text.endsWith('\n') ? `${text}\n` : text
     replaceFile(path, `${head}${lines.join('\n')}\n`, undefined, PRIVATE)
     return lines.length
+  })
+}
+
+/**
+ * Give the log's events what `again`, the same records read once more, has and they lack (mendedBy): the
+ * images where they hold a note of a lost one (#1491), what stood ahead of a summary (#1502). Each keeps
+ * its line and its id, so a log never holds a step twice and reads as any other; every other line stays as
+ * it is, one that is no event too.
+ */
+export function mendSessionLog(id: string, again: readonly SessionEvent[]): void {
+  const path = eventsFile(id)
+  const byId = new Map(again.map(e => [e.id, e]))
+  withLock(path, () => {
+    const text = readText(path)
+    const mended = text
+      .split('\n')
+      .map(line => {
+        const held = readEventLines(line).events[0]
+        const read = held && byId.get(held.id)
+        return read ? checkedLine(mendedBy(held, read)) : line
+      })
+      .join('\n')
+    if (mended !== text) replaceFile(path, mended, undefined, PRIVATE)
   })
 }
 

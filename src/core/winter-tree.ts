@@ -27,10 +27,18 @@ export interface TreeTask {
   at: number
 }
 
+/** What somebody made here by hand (#1495): a snowflake by its cuts, a letter by its words. */
+export interface MadeThing {
+  id: string
+  how: string
+  at: number
+}
+
 export interface Tree {
   won: WonToy[]
   hung: HungToy[]
   done: TreeTask[]
+  made: MadeThing[]
   /** How many tasks were open when somebody last looked. */
   seen: number
   /** When its star was pulled up; 0 while it has none. */
@@ -43,21 +51,31 @@ export type TreeOp =
   | { op: 'tree-done'; id: string; won: string[] }
   | { op: 'tree-hang'; id: string; x: number; y: number; from: TreeDevice }
   | { op: 'tree-off'; id: string }
+  /** `over`: what the hand saw under that name and replaces, '' for nothing. Left out, whatever is there goes. */
+  | { op: 'tree-made'; id: string; how: string; over?: string }
   | { op: 'tree-seen'; n: number }
   | { op: 'tree-star' }
   | { op: 'tree-later'; to: Tree['later'] }
 
 /** More of either than any tree has: a file that grew past it is not read further. */
 const MAX_NAMES = 100
+const MAX_MADE = 20
+/** A letter of a page or so. */
+export const MAX_HOW = 2_000
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 const isName = (v: unknown): v is string => typeof v === 'string' && /^[a-z0-9][a-z0-9-]{0,39}$/.test(v)
 const within = (v: unknown, lo: number, hi: number): v is number => typeof v === 'number' && v >= lo && v <= hi
+const isHow = (v: unknown): v is string => typeof v === 'string' && v.length <= MAX_HOW
 const timeOf = (v: unknown): number => (within(v, 0, Number.MAX_SAFE_INTEGER) ? v : 0)
 const laterOf = (v: unknown): Tree['later'] => (v === 'stay' || v === 'away' ? v : '')
 const deviceOf = (v: unknown): TreeDevice => (v === 'phone' || v === 'tablet' ? v : 'desktop')
 
-export const emptyTree = (): Tree => ({ won: [], hung: [], done: [], seen: 0, star: 0, later: '' })
+export const emptyTree = (): Tree => ({ won: [], hung: [], done: [], made: [], seen: 0, star: 0, later: '' })
+
+const baseOf = (id: string): string => id.replace(/-\d+$/, '')
+/** What was made under `name`, the last one at the end: `letter`, `letter-2`. */
+export const madeAs = (tree: Tree, name: string): MadeThing[] => tree.made.filter(m => baseOf(m.id) === name)
 
 /** The entries of `raw` that can be read, the first of each name. */
 function entries<T extends { id: string }>(raw: unknown, read: (one: Record<string, unknown>, id: string) => T | null) {
@@ -79,6 +97,7 @@ export function treeFrom(raw: unknown): Tree {
       within(o.x, 0, 1) && within(o.y, 0, 1) ? { id, x: o.x, y: o.y, at: timeOf(o.at), from: deviceOf(o.from) } : null,
     ),
     done: entries(raw.done, (o, id) => ({ id, at: timeOf(o.at) })),
+    made: entries(raw.made, (o, id) => (isHow(o.how) ? { id, how: o.how, at: timeOf(o.at) } : null)),
     seen: within(raw.seen, 0, 1000) ? Math.round(raw.seen) : 0,
     star: timeOf(raw.star),
     later: laterOf(raw.later),
@@ -96,6 +115,8 @@ export function treeOpOf(raw: Record<string, unknown>): TreeOp | null {
   const { id } = raw
   if (!isName(id)) return null
   if (raw.op === 'tree-off') return { op: 'tree-off', id }
+  if (raw.op === 'tree-made')
+    return isHow(raw.how) ? { op: 'tree-made', id, how: raw.how, ...(isHow(raw.over) && { over: raw.over }) } : null
   if (raw.op === 'tree-hang')
     return within(raw.x, 0, 1) && within(raw.y, 0, 1)
       ? { op: 'tree-hang', id, x: raw.x, y: raw.y, from: deviceOf(raw.from) }
@@ -114,6 +135,19 @@ export function applyTree(tree: Tree, op: TreeOp, now: number): Tree {
   if (op.op === 'tree-off') {
     const hung = tree.hung.filter(h => h.id !== op.id)
     return hung.length === tree.hung.length ? tree : { ...tree, hung }
+  }
+  if (op.op === 'tree-made') {
+    const before = tree.made.find(m => m.id === op.id)
+    if (before && before.how !== op.how && op.over !== undefined && op.over !== before.how) {
+      // Another device was here first with something this hand has not seen: both stay.
+      const name = baseOf(op.id)
+      if (madeAs(tree, name).some(m => m.how === op.how)) return tree
+      let n = 2
+      while (tree.made.some(m => m.id === `${name}-${n}`)) n++
+      return applyTree(tree, { op: 'tree-made', id: `${name}-${n}`, how: op.how }, now)
+    }
+    if (before?.how === op.how || (!before && tree.made.length >= MAX_MADE)) return tree
+    return { ...tree, made: [...tree.made.filter(m => m !== before), { id: op.id, how: op.how, at: now }] }
   }
   if (op.op === 'tree-hang') {
     // Not asked whether it was earned: the op that says so may be on its way from another device.

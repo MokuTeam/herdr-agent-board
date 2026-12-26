@@ -7,7 +7,7 @@ import { randomBytes } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { readCard, updateCard, writeCard } from '../adapters/cards.ts'
-import type { BoardDb } from '../adapters/db.ts'
+import { type BoardDb, sinceWritten } from '../adapters/db.ts'
 import {
   type AnsweredBy,
   closeDecision,
@@ -501,7 +501,7 @@ const LEFT_MS = 86_400_000
  * left as it is until its move ends: its row is under one key, the card that carries it under the other.
  */
 function settleLeftOvers(db: BoardDb, cards: ReadonlyMap<string, Card>, now: number): void {
-  for (const row of openDecisions(db)) {
+  for (const row of openNow(db)) {
     if (now - row.askedAt < SETTLE_MS || cardMoving(row.session)) continue
     const card = cards.get(row.session)
     // A card written a moment ago may be the hook's on its way to closing the row itself; one not
@@ -533,6 +533,9 @@ function settleLeftOvers(db: BoardDb, cards: ReadonlyMap<string, Card>, now: num
       }
       continue
     }
+    // Not on the word of cards that may miss the last write (adapters/cards.ts shownCards).
+    const saved = readCard(row.session)
+    if (saved?.ask && cardDecisionOf(saved.decision)?.id === row.id) continue
     try {
       closeDecision(db, row.id, { answer: null, answeredBy: 'withdrawn', via: 'cleared', at: now }, 'board')
       removeQuietly(fileSchedule, row.entry)
@@ -562,6 +565,7 @@ export function settleNodeDecisions(
     const askedAt = typeof card.askSince === 'number' ? card.askSince : 0
     const item = byKey.get(key)
     if (nodeDecisionState(item, cd.id, askedAt, now) !== 'gone' || answeringOf(card, now)) continue
+    if (answeringOf(readCard(key), now)) continue // since the cards were read
     const typed = decisionAnswerOf(item?.decisionAnswer)
     const owner = typed?.id === cd.id
     try {
@@ -616,14 +620,19 @@ function viewOf(key: string, who: string, card: Card | undefined, question: stri
 }
 
 const defaultedOf = (db: BoardDb, since: number): DefaultedView[] =>
-  closedDecisions(db, { by: 'default', since, limit: 20 }).map(r => ({
-    id: r.id,
-    key: r.session,
-    who: r.name || r.session.slice(0, 8),
-    question: r.question,
-    answer: r.answer ?? '',
-    at: r.answeredAt ?? 0,
-  }))
+  sinceWritten(db, `defaulted since ${since}`, () =>
+    closedDecisions(db, { by: 'default', since, limit: 20 }).map(r => ({
+      id: r.id,
+      key: r.session,
+      who: r.name || r.session.slice(0, 8),
+      question: r.question,
+      answer: r.answer ?? '',
+      at: r.answeredAt ?? 0,
+    })),
+  )
+
+/** The open rows, for the web board's refresh. */
+const openNow = (db: BoardDb): readonly DecisionRow[] => sinceWritten(db, 'open decisions', () => openDecisions(db))
 
 /**
  * Withdraws open decisions for `threadId` (optionally scoped to `o.session`), cancels their
@@ -701,8 +710,10 @@ export function settleStaleThreadDecisions(
   schedule: DecisionSchedule = fileSchedule,
 ): Set<string> {
   const settled = new Set<string>()
-  for (const row of openDecisions(db)) {
+  for (const row of openNow(db)) {
     if (!row.thread || cardMoving(row.session) || !threadAskSettled(db, row, cards.get(row.session), now)) continue
+    // The card may have been written since the cards were read: an answer on its way, another ask.
+    if (!threadAskSettled(db, row, readCard(row.session) ?? undefined, now)) continue
     try {
       closeCardDecision(
         db,

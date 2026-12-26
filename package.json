@@ -12,7 +12,8 @@
     "typecheck": "tsc --noEmit",
     "lint": "biome check src test web/src hub assistant-bridge",
     "format": "biome check --write src test web/src hub assistant-bridge",
-    "check": "bun run typecheck && bun run lint"
+    "page": "bun src/entrypoints/page-check.ts",
+    "check": "bun run typecheck && bun run lint && bun run page"
   },
   "engines": {
     "bun": ">=1.4.3"

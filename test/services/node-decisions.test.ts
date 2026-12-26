@@ -494,6 +494,20 @@ describe("the wire and the node's page", () => {
     expect(relayedDecisions('GET', url, undefined, 'server-1')?.url).toBe(url)
     expect(relayedDecisions('POST', url, { op: 'answer', key: 'a\u0000b', id: 'd1' }, 'server-1')).toBeNull()
   })
+
+  test("the master's own session, which the node's page has under the master's id, is read by its bare key (#1569)", () => {
+    for (const key of [ANNA, 'pane-w1:p2', 'C:\\Users\\Анна Мария 100%\\s.jsonl']) {
+      expect(relayedSessionKey(nodeKey('atlas', key), 'server-1', 'atlas')).toBe(key)
+      expect(relayedSessionKey(nodeKey('studio', key), 'server-1', 'atlas')).toBe(nodeKey('studio', key))
+      expect(relayedSessionKey(key, 'server-1', 'atlas')).toBe(nodeKey('server-1', key))
+    }
+    const url = new URL('http://master/api/decisions')
+    const body = { op: 'answer', key: nodeKey('atlas', ANNA), id: 'd1', option: 1 }
+    expect(relayedDecisions('POST', url, body, 'server-1', 'atlas')?.body).toEqual({ ...body, key: ANNA })
+    const asked = new URL(`http://master/api/decisions?session=${encodeURIComponent(nodeKey('atlas', ANNA))}`)
+    const get = relayedDecisions('GET', asked, undefined, 'server-1', 'atlas')
+    expect(get?.url.searchParams.get('session')).toBe(ANNA)
+  })
 })
 
 describe('a board without nodes is as before', () => {

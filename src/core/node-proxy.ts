@@ -31,13 +31,26 @@ function segment(raw: string): string | null {
   }
 }
 
-/** A request path (as it came) that names another device's key, or null for every other path. */
+/**
+ * A request path (as it came) that names another device's key, or null for every other path. The key
+ * under the prefix is a key of that device's own: one with a prefix again, or a dot segment, is none.
+ */
 export function keyedPath(rawPath: string): KeyedPath | null {
   const m = KEYED.exec(rawPath)
   if (!m) return null
   const key = segment(m[2] ?? '')
   const at = key === null ? null : parseNodeKey(key)
-  return at ? { area: m[1] as KeyedArea, device: at.device, key: at.key, rest: m[3] ?? '' } : null
+  if (!at || at.key === '.' || at.key === '..' || parseNodeKey(at.key)) return null
+  return { area: m[1] as KeyedArea, device: at.device, key: at.key, rest: m[3] ?? '' }
+}
+
+/** Whether a URL holds the path (no query) as it is written: a parser folds dot segments and rewrites `\`. */
+export function staysPath(raw: string): boolean {
+  try {
+    return new URL(`http://board.invalid${raw}`).pathname === raw
+  } catch {
+    return false
+  }
 }
 
 /** The same path for the node: its own key, one segment, percent-encoded. */

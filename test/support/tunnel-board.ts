@@ -150,7 +150,7 @@ export function routeTable(proc: Child): TableRoute[] {
 export const NODE_ONLY_ROUTES: TableRoute[] = [
   { method: 'ANY', path: '^\\/api\\/ns-sessions(?:\\/|$)' },
   { method: 'ANY', path: '^\\/api\\/master\\/team\\/confirm\\/' },
-  { method: 'ANY', path: '^\\/api\\/' },
+  { method: 'ANY', path: '^\\/(?:api|uploads)\\/' },
 ]
 
 /**

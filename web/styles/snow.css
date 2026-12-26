@@ -177,6 +177,7 @@
   background-size: min(100%, 480px) 24px, 0 0, 0 0, 0 0;
   background-repeat: repeat-x;
   box-shadow: none;
+  animation: snow-comes 900ms ease;
 }
 
 /* One-line sleeping cards in idle keep text sharp with thinner perimeter rime. */
@@ -184,6 +185,17 @@
   --snow-frost: idle-compact;
   opacity: 0.72;
   background-size: 100% 11px, 100% 11px, 18% auto, 18% auto;
+}
+
+/* The snow comes to a board that is on show already (#1460): the frost on its cards, and who stands
+   on the floor, fade in once. */
+:root[data-snow-comes] .card::before,
+:root[data-snow-comes] .snowman {
+  animation: snow-comes 900ms ease;
+}
+
+@keyframes snow-comes {
+  from { opacity: 0; }
 }
 
 /* Melt animations run faster (~2.2s) than freeze animations (~5.5-8s) across card remounts. */
@@ -309,11 +321,11 @@
 .snow-icicles { position: absolute; top: 0; left: 0; overflow: hidden; contain: strict; pointer-events: none; opacity: 1; transition: opacity 500ms ease; }
 .snow-icicles.away { opacity: 0; transition-duration: 140ms; }
 .snow-icicles > canvas { display: block; pointer-events: none; }
-.snow-canvas { position: fixed; inset: 0; width: 100%; height: 100%; }
+.snow-canvas { position: fixed; inset: 0; width: 100vw; height: 100%; }
 /* Frog-on-snowblower control (#1088): sits outside aria-hidden .snow-layer at the floor's bottom corner. */
 .snow-frog-stage { position: relative; z-index: 16; height: 0; pointer-events: none; user-select: none; }
 .snow-frog-track { position: absolute; top: 0; left: 0; overflow: hidden; pointer-events: none; }
-.snow-frog { position: absolute; bottom: 0; left: 0; width: 68px; height: 48px; padding: 0; border: 0; border-radius: 12px; background: transparent; cursor: pointer; pointer-events: auto; transform-origin: center bottom; outline: none; opacity: 0.96; transition: opacity 150ms ease; }
+.snow-frog { position: absolute; bottom: 0; left: 0; width: 68px; height: 48px; padding: 0; border: 0; border-radius: 12px; background: transparent; cursor: pointer; pointer-events: auto; transform-origin: center bottom; outline: none; opacity: 0.96; transition: opacity 150ms ease; animation: snow-comes 600ms ease; }
 .snow-frog[data-clearing="1"] { will-change: transform; }
 .snow-frog:hover { opacity: 1; }
 .snow-frog:focus-visible { box-shadow: 0 0 0 2px var(--accent); opacity: 1; }
@@ -358,6 +370,19 @@
 .snowman[data-hat="frog"] .snowman-hat { animation: snowman-hat-thrown 640ms linear both; }
 .snowman[data-hat="sky"] .snowman-hat { animation: snowman-hat-falls 1300ms linear both; }
 .snowman-knock[data-knock] { animation: snowman-knock 720ms ease-out; }
+/* Turned the other way while nobody looked (#1495); what is written on him stays readable. */
+[data-turned] .snowman-lean { scale: -1 1; }
+[data-turned] .snowman text { transform-box: fill-box; transform-origin: center; transform: scaleX(-1); }
+.snowman[data-sneeze] [data-thing="nose"] { animation: snowman-sneeze 2.4s linear both; }
+@keyframes snowman-sneeze {
+  0% { transform: none; animation-timing-function: ease-in; }
+  8% { transform: translate(-3px, -2px) scale(0.8); animation-timing-function: cubic-bezier(0.1, 0.8, 0.5, 1); }
+  26% { transform: translate(62px, -16px) rotate(420deg); animation-timing-function: cubic-bezier(0.5, 0, 0.9, 0.7); }
+  38% { transform: translate(88px, 46px) rotate(660deg); }
+  72% { transform: translate(88px, 46px) rotate(660deg); animation-timing-function: cubic-bezier(0.3, 0, 0.3, 1); }
+  92% { transform: translate(0, -3px) rotate(720deg); animation-timing-function: ease-out; }
+  100% { transform: rotate(720deg); }
+}
 @keyframes snowman-put {
   from { opacity: 0; transform: translateY(-9px) scale(0.3); }
   45% { opacity: 1; }
@@ -395,8 +420,10 @@
   to { opacity: 0; }
 }
 .snow-frog-lids { display: none; }
-.snow-frog[data-mood="sulk"] .snow-frog-lids { display: inline; }
-/* On a computer too slow for it the snow rests (models/snow.ts, tooSlow): no heaps and no frost
+.snow-frog[data-mood] .snow-frog-lids { display: inline; }
+/* A hand to and fro over her strokes her; up and down is the page's. */
+.snow-frog { touch-action: pan-y pinch-zoom; }
+/* On a computer too slow for it the snow rests (models/season-pace.ts, tooSlow): no heaps and no frost
    either, so the board is drawn as it is without snow (#1065). */
 :root[data-snow-rest] .snow-heaps { opacity: 0; }
 :root[data-snow-rest] .snow-icicles { opacity: 0; }
@@ -407,7 +434,8 @@
 @media (prefers-reduced-motion: reduce) {
   .snow-heaps { transition: none; }
   .snow-icicles { transition: none; }
-  .snow-frog { transition: opacity 120ms ease; }
+  .snow-layer[data-frost]::before, .snowman { animation: none !important; }
+  .snow-frog { transition: opacity 120ms ease; animation: none; }
   .snow-frog:active { opacity: 0.78; }
   .snow-frog-snowman, .snow-frog-beanie, .snowman-lean { transition: none; }
   .snowman *, .snow-say, .tree-small.rise i, .tree-small.rise em { animation: none !important; }
@@ -468,13 +496,16 @@
 
 /* The small New Year tree beside the frog (#1415, components/TreeCorner.tsx): behind the snow, which
    lies over its foot, and under whoever drives past. Its lights are three layers CSS fades. */
+:root { --tree-high: 136px; --tree-room: calc(var(--tree-high) * var(--tree-tall, 0) + 10px); }
 .tree-corner { position: relative; z-index: 14; height: 0; pointer-events: none; user-select: none; }
 .tree-small {
   position: absolute;
   right: 92px;
-  width: calc(136px * 0.6989);
-  height: 136px;
-  margin-top: -138px;
+  /* Its size gives it these (TreeCorner.tsx). */
+  --high: calc(var(--tree-high) * var(--tall));
+  width: calc(var(--high) * var(--wide));
+  height: var(--high);
+  margin-top: calc(-2px - var(--high));
   padding: 0;
   border: 0;
   background: none;
@@ -490,9 +521,9 @@
 .tree-small:focus-visible { outline: none; }
 .tree-small:focus-visible::after { content: ""; position: absolute; inset: -13% -5px -4px; border: 2px solid var(--accent); border-radius: 10px; }
 .tree-small canvas, .tree-small i { position: absolute; inset: 0; width: 100%; height: 100%; }
-/* Over the top by the room of its star (STAR_ROOM in models/tree.ts). */
-.tree-small canvas { top: auto; bottom: 0; height: 110.95%; }
-.tree-small em { position: absolute; left: 50%; top: -3.4%; width: 56px; height: 56px; margin: -28px; background: radial-gradient(circle, rgba(255, 226, 150, 0) 0 5px, rgba(255, 205, 110, 0.5) 11px, rgba(255, 205, 110, 0) 27px); pointer-events: none; }
+/* Over the top by the room of its star. */
+.tree-small canvas { top: auto; bottom: 0; height: var(--over); }
+.tree-small em { position: absolute; left: 50%; top: var(--star); width: 56px; height: 56px; margin: -28px; background: radial-gradient(circle, rgba(255, 226, 150, 0) 0 5px, rgba(255, 205, 110, 0.5) 11px, rgba(255, 205, 110, 0) 27px); pointer-events: none; }
 .tree-small i { pointer-events: none; transition: opacity 1.2s ease-in-out; }
 .tree-small i.dim { opacity: 0.35; }
 /* The star has gone up on the big one: dark while the window is open, then lit from the bottom up. */
@@ -512,16 +543,18 @@
 :root[data-tree-asks] .snow-frog-gift { display: block; left: 20px; top: -4px; width: 13px; height: 41px; background: var(--tree-broom) center / contain no-repeat; transform: rotate(9deg); }
 /* New Year's midnight (components/midnight.ts) */
 .midnight-sky { position: fixed; left: 0; right: 0; bottom: 0; z-index: 17; width: 100%; height: min(360px, 46vh); pointer-events: none; }
-/* Over the cards, under the tree, the snow and the frog, which glow in it. */
-.midnight-dusk { position: fixed; left: 0; right: 0; bottom: 0; z-index: 13; height: min(480px, 60vh); background: var(--midnight-dusk); pointer-events: none; opacity: 0; animation: midnight-dusk 10s ease-in-out; }
+/* Behind the cards, which are read as ever (#1495); what stands on the bare page gets its own ground for that long. */
+.midnight-dusk { position: fixed; left: 0; right: 0; bottom: 0; z-index: -1; height: min(480px, 60vh); background: var(--midnight-dusk); pointer-events: none; opacity: 0; animation: midnight-dusk 10s ease-in-out; }
 @keyframes midnight-dusk { 14%, 82% { opacity: 1; } }
+:root[data-dusk] :is(.lane-head, .sub-head) { background: var(--bg); }
 .midnight-say { position: fixed; z-index: 18; width: max-content; max-width: min(320px, calc(100vw - 16px)); text-wrap: pretty; animation-duration: 14s; }
 /* Above the frog's stage, whose strip takes the snow from under a finger: no tap would reach the tree. */
 @media (any-pointer: coarse) {
   .tree-corner { z-index: 17; }
 }
 @media (max-width: 760px) {
-  .tree-small { right: 84px; width: calc(108px * 0.6989); height: 108px; margin-top: -110px; }
+  :root { --tree-high: 108px; }
+  .tree-small { right: 84px; }
   /* Lower: here the cards go down to the floor. */
   .midnight-sky { height: 32vh; }
   .midnight-dusk { height: 46vh; }

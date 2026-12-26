@@ -38,7 +38,9 @@ const THREAD_WINDOWS = [2 << 20, 8 << 20]
 /** Root of a rollout located under sessions/YYYY/MM/DD. */
 export const codexHomeOf = (rollout: string): string => dirname(dirname(dirname(dirname(dirname(rollout)))))
 
-const codexRoot = (): string => process.env.CODEX_HOME?.trim() || join(homedir(), '.codex')
+/** The folder Codex uses unless its tab was given another CODEX_HOME. */
+export const codexRoot = (env: Record<string, string | undefined> = process.env, home = homedir()): string =>
+  env.CODEX_HOME?.trim() || join(home, '.codex')
 
 function readFirstLine(file: string): string {
   let fd: number | undefined

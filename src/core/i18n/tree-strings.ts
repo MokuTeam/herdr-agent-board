@@ -3,7 +3,9 @@
 // board's table; the few words of the page around it are in season-strings.ts. Both languages are
 // written on their own, not one from the other, as in winter-strings.ts.
 import type { Lang } from '../types.ts'
+import { JANUARY_STRINGS } from './january-strings.ts'
 import type { Entry } from './strings.ts'
+import { SUITCASE_STRINGS } from './suitcase-strings.ts'
 
 export const TREE_STRINGS: Record<Lang, Record<string, Entry>> = {
   en: {
@@ -11,7 +13,7 @@ export const TREE_STRINGS: Record<Lang, Record<string, Entry>> = {
     'tree.box.empty': 'Empty so far. The frog trades toys for finished tasks.',
     'tree.box.out': 'Everything is on the tree.',
     'tree.backlog': 'Backlog',
-    'tree.more': 'Something new every day until 31 December. No deadlines, we checked.',
+    'tree.more': 'Something new every day until 14 January. No deadlines, we checked.',
     'tree.tomorrow': 'The next one opens tomorrow. A sprint is a sprint.',
     'tree.all': 'The backlog is empty. Take a screenshot, nobody will believe you.',
     'tree.done': 'done',
@@ -32,6 +34,14 @@ export const TREE_STRINGS: Record<Lang, Record<string, Entry>> = {
     'tree.say.lit': 'It compiles.',
     'tree.say.unlit': 'And there it goes.',
     'tree.say.full': 'Everything is up. I would not touch it now.',
+    'tree.grow.hear': 'Hush. Hear that? It creaks.',
+    'tree.grow.out': 'Oh. There goes the top. Let me step back.',
+    'tree.grow.done': 'It ran out of branches, so it made some more. Next time at toy number {next}.',
+    'tree.grow.top': 'And that is as tall as it gets. Next comes the ceiling.',
+    'tree.log.grown-1': 'The tree grew. Nobody asked it to.',
+    'tree.log.grown-2': 'It grew again. We had to move the chair.',
+    'tree.log.grown-3': 'It grew once more. The clock is behind it now, so nobody is late.',
+    'tree.log.grown-4': 'It has reached the ceiling. We act as if that was the plan.',
 
     'tree.quest.permits': 'Permissions',
     'tree.quest.permits.note': 'The frog wants to hang a carrot. She needs a grown-up.',
@@ -450,6 +460,9 @@ export const TREE_STRINGS: Record<Lang, Record<string, Entry>> = {
     'tree.dry.stay.say': 'Until March, then. There is something for you in the box.',
     'tree.dry.away.say': 'Packed and labelled “production, do not turn over”. See you in December.',
 
+    ...SUITCASE_STRINGS.en,
+    ...JANUARY_STRINGS.en,
+
     'tree.shot': 'Picture',
     'tree.shot.title': 'A picture of the tree',
     'tree.shot.note': 'Drawn right here and sent nowhere. The bragging is manual.',
@@ -465,7 +478,7 @@ export const TREE_STRINGS: Record<Lang, Record<string, Entry>> = {
     'tree.box.empty': 'Пока пусто. Лягушка меняет игрушки на сделанные задачи.',
     'tree.box.out': 'Всё на ёлке.',
     'tree.backlog': 'Бэклог',
-    'tree.more': 'До 31 декабря каждый день что-то новое. Дедлайнов нет, мы проверили.',
+    'tree.more': 'До 14 января каждый день что-то новое. Дедлайнов нет, мы проверили.',
     'tree.tomorrow': 'Следующее откроется завтра. Спринт есть спринт.',
     'tree.all': 'Бэклог пуст. Сделай скриншот, иначе не поверят.',
     'tree.done': 'готово',
@@ -486,6 +499,14 @@ export const TREE_STRINGS: Record<Lang, Record<string, Entry>> = {
     'tree.say.lit': 'Собралось!',
     'tree.say.unlit': 'Ну вот. А ведь работало.',
     'tree.say.full': 'Всё висит. Теперь лучше не трогать.',
+    'tree.grow.hear': 'Тихо. Слышишь? Скрипит.',
+    'tree.grow.out': 'Ой. Верхушка ушла. Сейчас отойду подальше.',
+    'tree.grow.done': 'Веток не хватало, вот и отрастила. Ещё подрастёт, когда игрушек станет {next}.',
+    'tree.grow.top': 'Всё, выше не будет: дальше потолок.',
+    'tree.log.grown-1': 'Ёлка подросла. Никто не просил.',
+    'tree.log.grown-2': 'Опять подросла. Пришлось отодвинуть стул.',
+    'tree.log.grown-3': 'Ещё выше. Часов за ней теперь не видно, зато никто не опаздывает.',
+    'tree.log.grown-4': 'Упёрлась в потолок. Делаем вид, что так и задумано.',
 
     'tree.quest.permits': 'Разрешения',
     'tree.quest.permits.note': 'Лягушка хочет повесить морковку. Нужен взрослый.',
@@ -901,6 +922,9 @@ export const TREE_STRINGS: Record<Lang, Record<string, Entry>> = {
     'tree.dry.away': 'Убрать до декабря',
     'tree.dry.stay.say': 'Ладно, до марта. В коробке кое-что для тебя.',
     'tree.dry.away.say': 'Коробку подписала: «прод, не кантовать». До декабря.',
+
+    ...SUITCASE_STRINGS.ru,
+    ...JANUARY_STRINGS.ru,
 
     'tree.shot': 'Снимок',
     'tree.shot.title': 'Снимок ёлки',

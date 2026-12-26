@@ -1,8 +1,9 @@
 // A picture of the tree to show around (#1415): drawn here, on a canvas, from what the window shows.
 // Nothing is sent: it is copied or saved by whoever asked for it.
 import { winterOf } from '../../../../src/core/winter.ts'
-import { paintTree } from '../../components/tree-paint.ts'
-import { BULB_LAYERS, dryness, garlandHangs, garlandLit, STAR_ROOM, TOYS, TREE_ASPECT } from '../../models/tree.ts'
+import { bodyOf, paintTree, sheets } from '../../components/tree-paint.ts'
+import { BULB_LAYERS, dryness, garlandHangs, garlandLit, TOYS } from '../../models/tree.ts'
+import { frameOf, heightOf, placeOf, sizeOf, TREE_ASPECT } from '../../models/tree-size.ts'
 import { button, make } from './dom.ts'
 import type { Task, TaskHost } from './host.ts'
 import { paintGarland, paintGlow } from './lights.ts'
@@ -83,21 +84,23 @@ const WRITTEN: Record<string, { text: string; x: number; y: number; size: number
 }
 
 async function drawn(host: TaskHost): Promise<HTMLCanvasElement> {
-  const [body, toys, frog] = await Promise.all([
-    host.picture('tree-big.webp'),
-    host.picture('tree-toys.webp'),
+  const tree = host.tree()
+  const size = sizeOf(tree)
+  const [body, both, frog] = await Promise.all([
+    bodyOf(host.picture, size, dryness(Date.now())),
+    sheets(host.picture, tree.hung),
     frogPicture(host),
   ])
-  const tree = host.tree()
   const canvas = make('canvas', 'shot-picture', { width: String(W), height: String(H) })
   const ctx = canvas.getContext('2d')
   if (!ctx) throw new Error('no canvas')
   const lit = garlandLit(tree)
   evening(ctx, lit)
-  const high = (H * 0.945 - 60) / (1 + STAR_ROOM)
+  const frame = frameOf(size)
+  const high = Math.min((H * 0.945 - 60) / frame.h, (W * 0.96) / frame.w)
   const wide = high * TREE_ASPECT
   ctx.save()
-  ctx.translate((W - wide) / 2, H * 0.945 - high)
+  ctx.translate((W - wide) / 2, H * 0.945 - high * heightOf(size))
   if (tree.star) {
     const halo = ctx.createRadialGradient(wide / 2, -high * 0.04, 0, wide / 2, -high * 0.04, high * 0.34)
     halo.addColorStop(0, 'rgba(255, 226, 150, 0.85)')
@@ -107,25 +110,25 @@ async function drawn(host: TaskHost): Promise<HTMLCanvasElement> {
     ctx.fillRect(-wide, -high * 0.5, wide * 3, high)
   }
   const spot = (x: number, y: number) => ({ x: x * wide, y: y * high })
-  paintTree(ctx, body, toys, tree, wide, high, {
+  paintTree(ctx, body, both, tree, size, high, {
     larger: 1,
-    dry: dryness(Date.now()),
     garland() {
       if (!garlandHangs(tree)) return
-      paintGarland(ctx, spot, high, toys)
-      if (lit) for (let i = 0; i < BULB_LAYERS; i++) paintGlow(ctx, i, spot, high)
+      paintGarland(ctx, spot, high, both.toys, size)
+      if (lit) for (let i = 0; i < BULB_LAYERS; i++) paintGlow(ctx, i, spot, high, size)
     },
   })
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
-  for (const { id, x, y } of tree.hung) {
+  for (const { id, ...kept } of tree.hung) {
     const [line, toy] = [WRITTEN[id], TOYS[id]]
     if (!line || !toy) continue
-    const size = toy.size * high
+    const { x, y } = placeOf(kept)
+    const tall = toy.size * high
     ctx.save()
-    ctx.translate(x * wide + line.x * size, y * high + line.y * size)
+    ctx.translate(x * wide + line.x * tall, y * high + line.y * tall)
     ctx.rotate(line.turn ?? 0)
-    ctx.font = `700 ${line.size * size}px ui-monospace, Menlo, Consolas, monospace`
+    ctx.font = `700 ${line.size * tall}px ui-monospace, Menlo, Consolas, monospace`
     ctx.fillStyle = line.color
     ctx.fillText(line.text, 0, 0)
     ctx.restore()

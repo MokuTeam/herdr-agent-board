@@ -1,4 +1,4 @@
-// The list the setup note opens, anchored to it: what is set up and what is not, what each
+// The list the setup note opens, under the Status button: what is set up and what is not, what each
 // missing piece costs and how to fix it, commands to copy (hooks/useSetupNote.ts keeps its state).
 // Optional pieces that are off (herdr-wake, desktop notifications) are listed but never raise the note.
 // On a board with nodes the title and the rows name the computer checked: the page may be open on another (#761).

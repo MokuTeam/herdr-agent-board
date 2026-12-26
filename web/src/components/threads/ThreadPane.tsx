@@ -6,6 +6,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { sharingOf } from '../../../../src/core/work-threads.ts'
 import { ApiError, api, errorText } from '../../api/client.ts'
+import { useHoldReload } from '../../hooks/useHoldReload.ts'
 import { useTeamRoster } from '../../hooks/useTeamRoster.ts'
 import { useThreadFiles } from '../../hooks/useThreadFiles.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
@@ -139,6 +140,7 @@ export function ThreadPane({ view, onOpen, onBack }: ThreadPaneProps) {
   const [picking, setPicking] = useState(false)
   const files = useThreadFiles()
   const attached = files.of(head.key)
+  useHoldReload(draft.trim() !== '')
   const scroll = useRef<HTMLDivElement | null>(null)
   const feed = feedOf(head, view.entries, view.ask)
   // A close the agent proposed meanwhile is answered by Confirm or Keep open: the box adds a note.
