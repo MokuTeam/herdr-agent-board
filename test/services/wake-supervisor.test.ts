@@ -60,7 +60,7 @@ class FakeChild implements WakeChild {
 }
 
 /** A supervisor over fake children, a fake clock and a health check the test answers. */
-function supervised(health: () => boolean = () => true) {
+function supervised(health: () => boolean = () => true, tick = 0) {
   let now = 1_760_000_000_000
   let seq = 0
   const timers = new Map<number, { at: number; fn: () => void }>()
@@ -82,7 +82,8 @@ function supervised(health: () => boolean = () => true) {
       printed.push(text)
     },
     log: () => {},
-    now: () => now,
+    // `tick`: a clock that moves on with each reading.
+    now: () => (now += tick),
     setTimer: (fn, ms) => {
       seq++
       timers.set(seq, { at: now + ms, fn })
@@ -106,7 +107,7 @@ function supervised(health: () => boolean = () => true) {
       const first = due[0]
       if (!first) break
       timers.delete(first[0])
-      now = first[1].at
+      now = Math.max(now, first[1].at)
       first[1].fn()
       await settle()
     }
@@ -378,3 +379,32 @@ for (const error of [1, 3, 5]) {
     expect(s.children).toHaveLength(5)
   })
 }
+
+test('an error exit first of five stays parked with a clock that moves between readings (#1632)', async () => {
+  const s = supervised(() => false, 1)
+  s.supervisor.start()
+  s.child(1).exit(1)
+  while (s.statuses.at(-1)?.state !== 'crashed') await s.advance(1000)
+  expect(s.children).toHaveLength(5)
+  expect(s.statuses.at(-1)?.retryAt).toBeUndefined()
+})
+
+test('killed from outside with no error line counts as a missed check, in the series and in a try (#1632)', async () => {
+  const s = supervised()
+  s.supervisor.start()
+  for (let n = 1; n <= 5; n++) {
+    s.child(n).exit(null)
+    if (n < 5) await s.advance(30_000)
+  }
+  expect(s.statuses.at(-1)).toMatchObject({ state: 'crashed', retryAt: s.now() + PARKED_RETRY_MS })
+  await s.advance(PARKED_RETRY_MS)
+  s.child(6).exit(null)
+  expect(s.statuses.at(-1)).toMatchObject({ state: 'crashed', retryAt: s.now() + PARKED_RETRY_MS })
+  await s.advance(PARKED_RETRY_MS)
+  // With an error line it is an error: the last try.
+  s.child(7).stderr('TypeError: broken')
+  s.child(7).exit(null)
+  expect(s.statuses.at(-1)?.retryAt).toBeUndefined()
+  await s.advance(3 * PARKED_RETRY_MS)
+  expect(s.children).toHaveLength(7)
+})
