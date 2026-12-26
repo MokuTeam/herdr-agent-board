@@ -253,15 +253,22 @@ export function LiveText({ value }: { value: LiveSnapshot }) {
       {value.phase === 'interrupted' && <strong>{t('mokupilot.interrupted')}</strong>}
       {value.phase === 'paused' && <strong>{t('mokupilot.paused')}</strong>}
       {value.fault && <p role="alert">{t('mokupilot.fault')}</p>}
-      {(['mic', 'system'] as const).map(
-        k =>
-          value.phase === 'recording' &&
-          (value.quiet[k] ?? Infinity) <= now && (
-            <p key={k}>
-              {label(k)} · {t('mokupilot.silent')}
-            </p>
-          ),
-      )}
+      {(['mic', 'system'] as const).map(k => {
+        const warning = value.quiet[k]
+        if (value.phase !== 'recording' || warning === undefined || (typeof warning === 'number' && warning > now))
+          return null
+        const message =
+          warning === 'no_right'
+            ? t('mokupilot.noRight')
+            : warning === 'device_gone'
+              ? t('mokupilot.deviceGone')
+              : t('mokupilot.silent')
+        return (
+          <p key={k}>
+            {label(k)} · {message}
+          </p>
+        )
+      })}
       {value.lines.map(l => (
         <p key={l.id}>
           <bdi>{l.voice || label(l.source)}</bdi> · <bdi>{l.text}</bdi>

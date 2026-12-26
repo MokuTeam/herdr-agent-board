@@ -9,16 +9,27 @@ function source(v: unknown): v is Source {
 function invalid(): never {
   throw Error('Invalid core event')
 }
+function checkModel(v: unknown) {
+  if (record(v) && 'phase' in v && !['missing', 'downloading', 'loading', 'ready', 'error'].some(p => p === v.phase))
+    invalid()
+}
+function checkSource(v: unknown) {
+  if (record(v) && 'source' in v && !source(v.source)) invalid()
+}
+function checkSources(items: unknown) {
+  if (Array.isArray(items)) for (const item of items) checkSource(item)
+}
 export function liveCall() {
   let instance = '',
     seq = -1,
     id = '',
     phase: string | null = null
-  let fault = false
-  let quiet: Partial<Record<Source, number>> = {}
+  let fault: 'disk' | 'other' | null = null
+  let quiet: Partial<Record<Source, number | 'no_right' | 'device_gone'>> = {}
   function input(key: Source, health: unknown) {
-    if (health === 'unproven' || health === 'silent') quiet[key] ??= Date.now() + 10000
-    else if (['no_right', 'device_gone'].includes(String(health))) quiet[key] = 0
+    if (health === 'unproven' || health === 'silent') {
+      if (typeof quiet[key] !== 'number') quiet[key] = Date.now() + 10000
+    } else if (health === 'no_right' || health === 'device_gone') quiet[key] = health
     else delete quiet[key]
   }
   let partials: Partial<Record<Source, string>> = {}
@@ -48,19 +59,26 @@ export function liveCall() {
       if (v.rev === 1) delete partials[v.source]
     }
     revisions.set(v.id, v.rev)
+    if (fault === 'disk') fault = null
   }
   function call(v: unknown) {
-    if (v !== null && (!record(v) || typeof v.id !== 'string' || typeof v.phase !== 'string')) return invalid()
+    if (
+      v !== null &&
+      (!record(v) ||
+        typeof v.id !== 'string' ||
+        !['recording', 'ending', 'ended', 'interrupted'].some(p => p === v.phase))
+    )
+      return invalid()
     const next = v?.phase === 'ended' ? '' : String(v?.id ?? '')
     if (next !== id) {
       quiet = {}
-      fault = false
+      fault = null
       lines.clear()
       revisions.clear()
       partials = {}
     }
     id = next
-    phase = id ? (v?.paused ? 'paused' : String(v?.phase)) : null
+    phase = id ? (v?.phase === 'recording' && v.paused === true ? 'paused' : String(v?.phase)) : null
     if (phase !== 'recording') partials = {}
   }
   function apply(e: unknown) {
@@ -72,11 +90,14 @@ export function liveCall() {
     if (typeof e.seq !== 'number' || !Number.isSafeInteger(e.seq) || e.seq < 0) return invalid()
     if (e.type === 'state') {
       if (typeof e.instance !== 'string' || !e.instance || !Array.isArray(e.lines)) return invalid()
+      checkModel(e.model)
+      checkSources(e.lines)
+      checkSources(e.gaps)
       call(e.call)
       lines.clear()
       revisions.clear()
       partials = {}
-      fault = false
+      fault = null
       quiet = {}
       if (id && record(e.inputs))
         for (const k of ['mic', 'system'] as const) {
@@ -89,9 +110,19 @@ export function liveCall() {
       if (!instance) return invalid()
       // Replay omits partials and live streams filter blocks by reader.
       if (e.seq <= seq) return
+      // Check closed values even when the view filters out the call or revision.
+      if (e.type === 'model') checkModel(e)
+      if (e.type === 'partial' || e.type === 'input' || e.type === 'gap') checkSource(e)
+      if (e.type === 'line') checkSource(e.line)
+      if (e.type === 'block') {
+        checkSources(e.lines)
+        checkSources(e.corrections)
+      }
       if (e.type === 'call') call(e.call)
-      else if (e.type === 'error') fault = true
-      else if (id && (e.call === id || e.type === 'input')) {
+      else if (e.type === 'error') {
+        const code = record(e.error) ? e.error.code : null
+        if (code !== 'voices' && fault !== 'other') fault = code === 'disk' ? 'disk' : 'other'
+      } else if (id && (e.call === id || e.type === 'input')) {
         if (e.type === 'line') line(e.line)
         if (e.type === 'partial' && phase === 'recording') {
           if (!source(e.source) || typeof e.stable !== 'string' || typeof e.open !== 'string') return invalid()
@@ -109,7 +140,7 @@ export function liveCall() {
     cursor: () => (instance ? `?${new URLSearchParams({ instance, after: String(seq) })}` : ''),
     snapshot: () => ({
       phase,
-      fault,
+      fault: fault !== null,
       quiet: { ...quiet },
       partials: { ...partials },
       lines: [...lines.values()].sort(
