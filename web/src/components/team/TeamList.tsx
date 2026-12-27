@@ -7,7 +7,7 @@
 // or unread topics stay visible while older read topics (> 7 days) fold under one quiet "Older (N)"
 // row remembered in localStorage.
 
-import { useState } from 'react'
+import { useContext, useState } from 'react'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import {
   type AgentsView,
@@ -40,6 +40,7 @@ import { SearchIcon } from '../icons.tsx'
 import { PeerConditions } from '../LocalConditions.tsx'
 import { StatusDot, statusWord } from '../threads/bits.tsx'
 import { TeamDrafts } from './TeamDrafts.tsx'
+import { ShortAddresses } from './TeamMessage.tsx'
 import { WelcomeCard } from './TeamPeople.tsx'
 import { TeamWaiting } from './TeamWaiting.tsx'
 
@@ -376,10 +377,15 @@ function ThreadRow({ entry, mark, unread, active, onSelect, title, meta, sub, mu
   const muted = thread?.muted === true || mutedAbove === true
   const hasUnread = unread > 0 && !muted
   const last = thread?.last
+  const short = useContext(ShortAddresses)
   const person = mark.kind === 'person' ? mark.peer : null
   // A topic that is a shared thread (#394): its key and status on the row.
   const work = topicWork(thread)
-  const preview = thread ? lastLine(thread, t) : t('team.threadEmpty')
+  // The last message as the conversation shows it: its leading address short (#1685).
+  const read = last?.text ? short(last.text)?.text : undefined
+  const preview = thread
+    ? lastLine(read === undefined || !last ? thread : { ...thread, last: { ...last, text: read } }, t)
+    : t('team.threadEmpty')
   if (sub) {
     return (
       <button

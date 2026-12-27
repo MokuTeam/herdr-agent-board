@@ -22,7 +22,7 @@ import {
   threadRef,
   validLoop,
 } from '../core/team-agents.ts'
-import { leadingMention, mentionWord, peerOfWord } from '../core/team-directory.ts'
+import { leadingMention, mentionWord, peerOfWord, shortReader } from '../core/team-directory.ts'
 import { normalizeEmoji } from '../core/team-reactions.ts'
 
 export const AGENT_USAGE =
@@ -542,7 +542,8 @@ export async function teamAgents(op: string, args: string[], ctx: Ctx): Promise<
       throw new Error(`not marked read: the board answered ${marked.status}`)
     const markedInbox = marked !== null && !held
     if (json) return JSON.stringify(threadData(key, reply.thread, lines, who, markedInbox, ctx.hideFilePaths))
-    const framed = framedThread(key, reply.thread, lines, agents.reply, who, ctx.hideFilePaths)
+    const shown = await shortLines(ctx, lines, agents.reply)
+    const framed = framedThread(key, reply.thread, shown, agents.reply, who, ctx.hideFilePaths)
     if (!read) return framed
     return markedInbox
       ? `${framed}\n\n(marked read)`
@@ -674,6 +675,27 @@ export function draftsList(drafts: Record<string, unknown>[], threads: Record<st
     if (first) lines.push(`  | ${printable(first.length > 100 ? `${first.slice(0, 100)}...` : first)}`)
   }
   return lines.join('\n')
+}
+
+/**
+ * The lines as they read (#1685): a leading `@Name.handle` as `@alias` where this board sees one.
+ * Nothing more is asked of the board for a thread where no message starts with a mention.
+ */
+async function shortLines(
+  ctx: Ctx,
+  lines: Record<string, unknown>[],
+  agents: unknown,
+): Promise<Record<string, unknown>[]> {
+  if (!lines.some(l => typeof l.text === 'string' && leadingMention(l.text))) return lines
+  const [view, directory] = await Promise.all([
+    call(ctx.webPort, '/api/team'),
+    call(ctx.webPort, '/api/team/directory'),
+  ])
+  const me = isRecord(view.reply) && isRecord(view.reply.me) ? view.reply.me : undefined
+  const peers = isRecord(directory.reply) && Array.isArray(directory.reply.peers) ? directory.reply.peers : []
+  const own = isRecord(agents) && Array.isArray(agents.exposed) ? agents.exposed : []
+  const short = shortReader(peersOf(ctx.roster), me, peers, own)
+  return lines.map(l => (typeof l.text === 'string' ? { ...l, text: short(l.text)?.text ?? l.text } : l))
 }
 
 /**

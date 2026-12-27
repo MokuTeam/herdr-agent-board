@@ -357,6 +357,39 @@ export function expandAlias(text: string, aliases: () => ReadonlyMap<string, { c
   return m && hit ? `${m[1]}${hit.canonical}${text.slice(m[0].length)}` : text
 }
 
+/** A message as its reader sees it, its leading `@Name.handle` (`full`) shown as `@alias` (`short`). */
+export interface ShortAddress {
+  text: string
+  short: string
+  full: string
+}
+
+/**
+ * Reads a message's leading `@Name.handle` as `@alias` (#1685), for showing only: the alias that
+ * agent has in the lists the reader's board sees, its own agents (`own`) among them. Null where
+ * there is none to show: not seen, or a word two boards publish, or a member's name.
+ */
+export function shortReader(
+  roster: readonly MentionPeer[],
+  me: { peer?: string | null | undefined; name?: string | null | undefined } | undefined,
+  directories: readonly AliasDirectory[],
+  own: readonly DirectoryEntry[],
+): (text: string) => ShortAddress | null {
+  const self = me?.peer && me.name ? { peer: me.peer, name: me.name } : null
+  const all = self ? [...roster, self] : roster
+  const lists = self ? [...directories, { peer: self.peer, agents: own }] : directories
+  return text => {
+    const m = leadingMention(text)
+    const peer = m && peerOfWord(m.who, all)
+    if (!peer) return null
+    const hit = [...publishedAliases(all, lists).values()].find(a => a.peer === peer.peer && a.code === m.code)
+    if (!hit) return null
+    const full = `@${m.who}.${m.code}`
+    const short = `@${hit.alias}`
+    return { text: text.replace(full, () => short), short, full }
+  }
+}
+
 /**
  * What the composer completes at the caret: `@Na` (a name being written) or `@Name.co` (a code
  * name of that peer's), with where the mention starts. Null when the caret is in no mention.
