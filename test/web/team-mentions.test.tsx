@@ -7,6 +7,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { translator } from '../../src/core/i18n/translator.ts'
+import { shortReader } from '../../src/core/team-directory.ts'
 import type { TeamView } from '../../src/services/team-hub.ts'
 import { TeamComposer, type TeamComposerProps } from '../../web/src/components/team/TeamComposer.tsx'
 import { mentionMark, TeamMessage } from '../../web/src/components/team/TeamMessage.tsx'
@@ -42,6 +43,7 @@ const VIEW: TeamView = {
   hub: 'wss://hub.example.com',
   roster: [peer(ANA, 'Anna Lee'), peer(BOB, 'bob')],
 }
+type DirectoryList = NonNullable<TeamBodyProps['directory']>
 const DIRECTORY = [
   { peer: ANA, name: 'Anna Lee', agents: [{ code: 'helper', about: 'Answers' }, { code: 'ops' }], ts: '' },
   { peer: BOB, name: 'bob', agents: [{ code: 'reviewer' }], ts: '' },
@@ -430,5 +432,89 @@ describe("a message's leading mention, highlighted where it was written (#875)",
   test("the highlight is tinted in the accent, a little stronger in this board's own bubble", () => {
     expect(css).toMatch(/\.team-bubble \.team-at \{[^}]*color: var\(--accent\)/)
     expect(css).toMatch(/\.team-msg\.out \.team-bubble \.team-at \{/)
+  })
+})
+
+describe('a leading address read short (#1685)', () => {
+  const ME = VIEW.me.peer as string
+  const read = shortReader(
+    [...VIEW.roster, peer('C'.repeat(43), 'desk')],
+    VIEW.me,
+    [
+      {
+        peer: ANA,
+        agents: [
+          { code: 'helper', alias: 'Lead' },
+          { code: 'ops', alias: 'desk' },
+        ],
+      },
+      { peer: BOB, agents: [{ code: 'reviewer', alias: 'twice' }] },
+    ],
+    [
+      { code: 'mine', alias: 'here' },
+      { code: 'other', alias: 'twice' },
+    ],
+  )
+  test("the alias of that agent where it is seen, the board's own too; else nothing", () => {
+    expect(read('@AnnaLee.helper is it green?')).toEqual({
+      text: '@Lead is it green?',
+      short: '@Lead',
+      full: '@AnnaLee.helper',
+    })
+    expect(read('@me.mine, look')?.text).toBe('@here, look')
+    // No alias, a word two boards publish, a member's name, an unknown name, not at the start.
+    for (const text of ['@bob.nobody x', '@bob.reviewer x', '@me.other x', '@AnnaLee.ops x', '@Cleo.helper x'])
+      expect(read(text)).toBeNull()
+    expect(read('hi @AnnaLee.helper')).toBeNull()
+    expect(ME).toBeDefined()
+  })
+  test('the panel: the short address marked, the full one in its hint, in the list too; a quote of it', () => {
+    const html = (agents: DirectoryList) =>
+      renderInBoard(
+        <TeamBody
+          {...({
+            view: VIEW,
+            threads: [
+              {
+                key: `${ANA}/general`,
+                scope: ANA,
+                id: 'general',
+                title: null,
+                link: null,
+                unread: 0,
+                lastAt: 1,
+                muted: false,
+                handler: null,
+                peerName: 'Anna Lee',
+                last: { text: '@AnnaLee.helper green?', ts: '2026-11-26T10:00:00Z', dir: 'out' },
+              },
+            ],
+            selected: `${ANA}/general`,
+            thread: null,
+            lines: [
+              { id: 'a', dir: 'out', text: '@AnnaLee.helper green?', ts: '2026-11-26T10:00:00Z' },
+              { id: 'b', dir: 'in', from: ANA, who: 'Anna Lee', text: 'yes', replyTo: 'a', ts: '2026-11-26T10:01:00Z' },
+            ],
+            directory: agents,
+            draft: '',
+            disabled: false,
+            onSelect: () => {},
+          } as unknown as TeamBodyProps)}
+        />,
+        board(),
+      )
+    const short = html([{ peer: ANA, name: 'Anna Lee', agents: [{ code: 'helper', alias: 'Lead' }], ts: '' }])
+    const marks = (nodes: Node[]) => findAll(nodes, el => hasClass(el, 'team-at'))
+    expect(marks(short).map(n => [text([n]), n.kind === 'element' && n.attrs.get('title')])).toEqual([
+      ['@Lead', '@AnnaLee.helper'],
+    ])
+    // The bubble, the quote of it and the list's last line.
+    expect(text(short)).toContain('You: @Lead green?')
+    expect(text(short)).not.toContain('@AnnaLee.helper')
+    const full = html(DIRECTORY)
+    expect(marks(full).map(n => [text([n]), n.kind === 'element' && n.attrs.get('title')])).toEqual([
+      ['@AnnaLee.helper', undefined],
+    ])
+    expect(text(full)).not.toContain('@Lead')
   })
 })

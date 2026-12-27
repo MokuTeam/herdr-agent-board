@@ -5,15 +5,17 @@
 // on hover, and for this board's own how far it got. Hover or focus shows Reply; on a touch screen
 // a long press shows the full date with Reply.
 import {
+  createContext,
   memo,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
   type PointerEvent as ReactPointerEvent,
+  useContext,
   useEffect,
   useRef,
   useState,
 } from 'react'
-import { leadingMention } from '../../../../src/core/team-directory.ts'
+import { leadingMention, type ShortAddress } from '../../../../src/core/team-directory.ts'
 import { QUICK_REACTIONS } from '../../../../src/core/team-reactions.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import { esc } from '../../models/markdown.ts'
@@ -268,32 +270,39 @@ export function TeamMessage({
 
 /** A message's text, drawn again only when it changes: a key typed in the box leaves it alone. */
 const Text = memo(function Text({ text }: { text: string }) {
-  return <MessageText text={text} decorate={mentionMark(text)} />
+  const short = useContext(ShortAddresses)(text)
+  return <MessageText text={short?.text ?? text} decorate={mentionMark(text, short)} />
 })
+
+/** The Team panel's reader of short addresses (#1685); without one a message shows as written. */
+export const ShortAddresses = createContext<(text: string) => ShortAddress | null>(() => null)
 
 /**
  * A message that starts with `@Name.handle` (#875): that mention in its first paragraph wrapped in
  * `.team-at`, so whoever reads the chat sees whom it addressed. Only the tag is added, around the
  * words Markdown already escaped; when they are not there as written (Markdown changed them), the
- * text stays as it was. Undefined for a text with no mention.
+ * text stays as it was. Undefined for a text with no mention. With `short` the mention is that
+ * address, shown in the full one's place (#1685), which the span's title keeps.
  */
-export function mentionMark(text: string): ((html: string) => string) | undefined {
+export function mentionMark(text: string, short?: ShortAddress | null): ((html: string) => string) | undefined {
   const m = leadingMention(text)
   if (!m) return undefined
-  const word = esc(`@${m.who}.${m.code}`)
+  const word = esc(short?.short ?? `@${m.who}.${m.code}`)
+  const title = short ? ` title="${esc(short.full)}"` : ''
   const head = `<p>${word}`
   return html => {
     if (!html.startsWith(head)) return html
     const after = html.slice(head.length)
     // The mention ends there: the paragraph, a line break or a space follows, or punctuation.
     if (!/^(?:<\/p>|<br>|[\s,:;!?])/.test(after)) return html
-    return `<p><span class="team-at">${word}</span>${after}`
+    return `<p><span class="team-at"${title}>${word}</span>${after}`
   }
 }
 
 /** The message a reply answers: its sender and a line of it; a click goes there. Not found: said so, not a link. */
 export function QuoteView({ quote, onQuote }: { quote: Quote; onQuote(id: string): void }) {
   const t = useT()
+  const short = useContext(ShortAddresses)
   if (!quote.found)
     return (
       <div className="team-quote gone" data-quote={quote.id}>
@@ -309,7 +318,7 @@ export function QuoteView({ quote, onQuote }: { quote: Quote; onQuote(id: string
       onClick={() => onQuote(quote.id)}
     >
       <b>{quote.who}</b>
-      <span>{quote.text ?? t('team.heldText')}</span>
+      <span>{quote.text === null ? t('team.heldText') : (short(quote.text)?.text ?? quote.text)}</span>
     </button>
   )
 }
