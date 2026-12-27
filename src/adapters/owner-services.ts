@@ -67,6 +67,9 @@ const identityOf = (s: Stored): OwnerService => {
 }
 export const ownerServices = (): OwnerService[] => read().map(identityOf)
 
+/** The keys of the saved list, or null when it cannot be read: who is gone is told only by a list that reads. */
+export const savedOwnerServiceKeys = (): string[] | null => readJson(file(), stored)?.map(s => s.key) ?? null
+
 export function authenticateOwnerService(token: string): OwnerService | null {
   if (!tokenShape.test(token)) return null
   const digest = hash(token)

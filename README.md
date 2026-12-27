@@ -4105,7 +4105,8 @@ a letter or digit. Clear the field and save to withdraw it. Teammates who can al
 session can pick the alias after `@` or start a message with it. Their board expands it to
 `@YourName.handle`. It suppresses an alias when it matches a roster name or another published alias,
 ignoring case. The canonical address remains available and the owner's board still signs the
-agent's messages.
+agent's messages. A word another session holds cannot be saved as an alias; a session's word is
+free once it is archived, a service's once the service is removed from its list.
 
 `inbox` and `watch` never print a message's text, only a thread's ref (what `thread` takes) and who
 it is with. `inbox` adds a topic's title in quotes under a header (with `--json`, a note) that says

@@ -372,6 +372,26 @@ describe('the directories are asked only when a peer sent one', () => {
   })
 })
 
+describe('an alias that is held (#1662)', () => {
+  test('the toast says who holds it, not the code', async () => {
+    for (const [error, words] of [
+      ['alias_service', 'a service has that address: it is free once the service is removed from its list'],
+      ['alias_taken', 'another session has that address'],
+    ]) {
+      answers([409, { ok: false, error }])
+      const toasts: string[] = []
+      const source = teamSource({
+        t: () => t,
+        toast: m => void toasts.push(m),
+        visible: () => true,
+        remote: () => true,
+      })
+      await source.setAgents({ publishAlias: { key: 'k', name: 'juno' } })
+      expect(toasts).toEqual([words])
+    }
+  })
+})
+
 describe("a message's leading mention, highlighted where it was written (#875)", () => {
   const marked = (text: string): string => {
     const mark = mentionMark(text)
