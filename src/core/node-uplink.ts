@@ -182,6 +182,10 @@ const ARG_MAX = 64 * 1024
 /** The most lines of a result, and characters in one: the master cuts a longer one to these. */
 export const RESULT_LINES_MAX = 2000
 export const RESULT_LINE_MAX = 64 * 1024
+/** A result's lines past this many characters are cut, so its body stays within what the door takes. */
+export const RESULT_CHARS = 4 << 20
+/** A call's result: more than the board's usual 192 KB of JSON (a thread shown whole), and still bounded. */
+export const MAX_RESULT_BYTES = 8 * 1024 * 1024
 
 export const isCallId = (v: unknown): v is string => typeof v === 'string' && CALL_ID.test(v)
 
