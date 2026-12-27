@@ -542,13 +542,25 @@ export async function teamAgents(op: string, args: string[], ctx: Ctx): Promise<
     // Marked read only when asked, and only after the thread was read out. A thread with a message
     // held back (its key changed) is left for the owner, who alone can trust the key and read it.
     const held = lines.some(l => l.held === true)
-    const marked = read && !held ? await call(ctx, '/api/team/read', { thread: key, upTo: asked }) : null
+    const seen = read
+      ? lines.flatMap(line => (line.ownAddressed === true && isMessageId(line.id) ? [line.id] : []))
+      : []
+    const self = seen.length ? await ctx.self().catch(() => null) : null
+    const marked =
+      read && (!held || self)
+        ? await call(ctx, '/api/team/read', {
+            thread: key,
+            upTo: asked,
+            ...(self && { session: self.key, seen, ...(held && { seenOnly: true }) }),
+          })
+        : null
     if (marked && (!isRecord(marked.reply) || marked.reply.ok !== true))
       throw new Error(`not marked read: the board answered ${marked.status}`)
-    if (json) return JSON.stringify(threadData(key, reply.thread, lines, who, marked !== null, ctx.hideFilePaths))
+    const markedInbox = marked !== null && !held
+    if (json) return JSON.stringify(threadData(key, reply.thread, lines, who, markedInbox, ctx.hideFilePaths))
     const framed = framedThread(key, reply.thread, lines, agents.reply, who, ctx.hideFilePaths)
     if (!read) return framed
-    return marked
+    return markedInbox
       ? `${framed}\n\n(marked read)`
       : `${framed}\n\n(not marked read: a message is held back until the owner trusts the new key)`
   }
@@ -669,7 +681,10 @@ export function draftsList(drafts: Record<string, unknown>[], threads: Record<st
             : `general with ${who} (${threadRef(scope, 'general')})`
     const f = isRecord(d.file) ? d.file : null
     const file = f ? ` · file "${printable(String(f.name ?? ''))}", ${Number(f.size) || 0} bytes` : ''
-    const why = typeof d.reason === 'string' ? ` · held: ${heldWhy(d.reason, who)}` : ''
+    const why =
+      typeof d.reason === 'string'
+        ? ` · held: ${heldWhy(d.reason, who, typeof d.word === 'string' ? printable(d.word) : undefined)}`
+        : ''
     const by = typeof d.agent === 'string' ? ` · by ${printable(d.agent)}` : ''
     lines.push(`- ${String(d.id ?? '').slice(0, 8)} · ${localStamp(d.ts)} · ${where}${file}${why}${by}`)
     const first = String(d.text ?? '')
@@ -713,6 +728,7 @@ export function threadData(
         receipts: l.receipts.filter(isRecord).map(r => ({ name: str(r.name), state: r.state })),
       }),
       ...(l.dir === 'draft' && l.reason !== undefined && { reason: l.reason }),
+      ...(l.dir === 'draft' && typeof l.word === 'string' && { word: l.word }),
       ...(isRecord(l.file) && { file: fileData(l.file, hideFilePaths) }),
       ...(typeof l.replyTo === 'string' && { replyTo: l.replyTo }),
       ...(Array.isArray(l.reactions) &&
@@ -863,7 +879,9 @@ export function framedThread(
       const rx = reactionsLine(l)
       if (rx) out.push(rx)
     } else {
-      out.push(`[${when}] a draft waiting for the owner${l.reason ? ` (held: ${String(l.reason)})` : ''}:`)
+      out.push(
+        `[${when}] a draft waiting for the owner${l.reason ? ` (held: ${String(l.reason)}${typeof l.word === 'string' ? ` "${printable(l.word)}"` : ''})` : ''}:`,
+      )
       if (answer) out.push(answer)
       out.push(quoted(String(l.text ?? '')))
       const f = fileLine(l.file, hideFilePaths)

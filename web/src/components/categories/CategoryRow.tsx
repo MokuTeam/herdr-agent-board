@@ -49,6 +49,8 @@ export interface CategoryRowProps {
   profiles: { id: string; title: string }[] | null
   /** What its "+ folder" offers from while it is empty. */
   folders: FolderSources
+  /** While Team is on: the row offers to mark its name an everyday word (#1676). */
+  team?: boolean | undefined
   /** While sub-lanes are on (#1251): sessions in a sub-lane of it now; none given: no sub-lanes shown. */
   subCount?: ((sub: string) => number) | undefined
 }
@@ -142,6 +144,7 @@ export function CategoryRow({ category: c, count, edit, onPicked, folders, subCo
           void edit({ op: 'update', id: c.id, title: next })
         },
         profile: id => void edit({ op: 'update', id: c.id, profile: id }),
+        plainName: (word, on) => void edit({ op: 'plain-name', id: c.id, word, on }),
         folder: lane,
       }}
     />
@@ -159,6 +162,8 @@ export interface RowHandlers {
   titleBlur(e: FocusEvent<HTMLInputElement>): void
   /** A usual profile picked: its id, or '' for none. */
   profile(id: string): void
+  /** Its name marked an everyday word, or not (#1676). */
+  plainName(word: string, on: boolean): void
   /** Its "+ folder" (lane-folder.ts). */
   folder: FolderHandlers
 }
@@ -180,6 +185,7 @@ export interface CategoryRowViewProps {
   asking: string | null
   /** What its usual profile can be; null: no such field, as before profiles. */
   profiles: { id: string; title: string }[] | null
+  team?: boolean | undefined
   onSwatch?: () => void
   on?: RowHandlers
   rowRef?: Ref<HTMLDivElement>
@@ -323,6 +329,32 @@ export function CategoryRowView(props: CategoryRowViewProps) {
             ))}
           </select>
         </label>
+      )}
+      {props.team && c.configured && !c.nodeOnly && c.id !== 'personal' && c.id !== 'other' && (
+        // On a node's page too: its lanes are the main board's, whose Team reads the marks.
+        <>
+          <label className="cat-plain">
+            <input
+              type="checkbox"
+              checked={!!c.plainWords?.includes(c.title.trim().toLowerCase())}
+              disabled={disabled}
+              onChange={e => on?.plainName(c.title, e.currentTarget.checked)}
+            />
+            <span>
+              {t('cat.plainName')}
+              <small>{t('cat.plainNameHint')}</small>
+            </span>
+          </label>
+          {/* Marked from a draft (the id, say) or a title the lane had before: seen and taken off here. */}
+          {c.plainWords
+            ?.filter(w => w !== c.title.trim().toLowerCase())
+            .map(w => (
+              <label key={w} className="cat-plain cat-plain-word">
+                <input type="checkbox" checked disabled={disabled} onChange={() => on?.plainName(w, false)} />
+                <span>{t('cat.plainWord', { word: w })}</span>
+              </label>
+            ))}
+        </>
       )}
       {subs && c.configured && (
         <SubLaneList

@@ -43,7 +43,7 @@ import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { writeCard } from '../../adapters/cards.ts'
-import { editTeamServices } from '../../adapters/config-file.ts'
+import { editTeamServices, markLaneName } from '../../adapters/config-file.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { uploadsCheck } from '../../adapters/own-files.ts'
 import {
@@ -67,13 +67,16 @@ import {
 import { markWelcomed, readWelcomed } from '../../adapters/team-welcome.ts'
 import { categoryInfo } from '../../core/categories.ts'
 import { isMessageId, isPeerId, isThreadId, MAX_TEXT, type ReactionOp, validName } from '../../core/team.ts'
-import { agentLimits, splitKey, TEAM, threadKey, validLoop } from '../../core/team-agents.ts'
+import { agentLimits, plainWords, splitKey, TEAM, threadKey, validLoop } from '../../core/team-agents.ts'
 import { type OwnerAction, unlocks, widens } from '../../core/team-confirm.ts'
 import {
   type AddressTarget,
   addressTarget,
   expandAlias,
   leadingMention,
+  mentionWord,
+  type OwnAddress,
+  peerOfWord,
   publishedAliases,
   validAlias,
 } from '../../core/team-directory.ts'
@@ -157,6 +160,32 @@ function exposedView(team: TeamService, router: TeamRouter | undefined) {
   // A peer whose key changed gets no directory until the owner trusts it: not shown as reaching.
   const peers = (team.view()?.roster ?? []).filter(p => p.pin !== 'changed').map(p => p.peer)
   return router?.exposed(peers) ?? []
+}
+
+/**
+ * Resolve a panel mention against the directory teammates see, including this board. A duplicate
+ * name is plain text, even if the hub later considers only a channel's recipients.
+ */
+function ownerMention(team: TeamService, router: TeamRouter | undefined, text: string) {
+  const view = team.view()
+  if (!router || !view?.me.peer || !view.me.name || !text.trimStart().startsWith('@')) return null
+  const me = { peer: view.me.peer, name: view.me.name }
+  const agents = exposedView(team, router)
+  const roster = [...view.roster, me]
+  const expanded = expandAlias(text, () =>
+    publishedAliases(agents.length ? roster : view.roster, [...team.directories(), { peer: me.peer, agents }]),
+  )
+  const mention = leadingMention(expanded)
+  if (!mention) return {}
+  const peer = peerOfWord(mention.who, agents.length ? roster : view.roster)
+  if (peer?.peer === me.peer || (!agents.length && peerOfWord(mention.who, roster)?.peer === me.peer)) {
+    const target = agents.find(agent => agent.code === mention.code)
+    if (!target) return { error: 'agent' as const }
+    return { ownAddress: { code: target.code, session: target.session.key } satisfies OwnAddress }
+  }
+  if (agents.length && !peer && mention.who.toLowerCase() === mentionWord(me.name).toLowerCase())
+    return { ownAddress: null }
+  return expanded === text ? {} : { expanded }
 }
 
 /** The owner's agent switches as the panel shows them, with the lanes there are to share. */
@@ -393,6 +422,21 @@ export function teamRoutes(
     })
   }
 
+  /** A word of a lane's name marked everyday or not (#1676), and the drafts held for a name read again. */
+  function markLane(lane: string, word: string, on: boolean): { status: number; body: Record<string, unknown> } {
+    const r = markLaneName(lane, word, on)
+    if (!r.ok) return { status: 400, body: r }
+    // The board's config follows at once; the watcher reads the same back.
+    const found = lanes().categories.find(c => c.id === lane)
+    if (found) {
+      const others = plainWords(found).filter(w => w !== word.toLowerCase())
+      found.plainWords = on ? [...others, word.toLowerCase()] : others
+    }
+    router?.recheckDrafts()
+    audit('lane-word', null, { by: 'ui', lane, word, on })
+    return { status: 200, body: { ok: true } }
+  }
+
   /**
    * Service agents (#819) changed in config.json's `team.services` under its lock, checked again as
    * the list stands then: `{ add: { name, lane } }` or `{ remove: key }`. The board's config follows
@@ -430,13 +474,20 @@ export function teamRoutes(
     if (a.kind === 'send') {
       const file = a.file ? uploadNow(a.file) : undefined
       if (typeof file === 'string') return { status: 400, body: { ok: false, error: file } }
-      const r = await team.send(a.to, a.text, a.thread, a.replyTo, file)
+      if (
+        a.ownAddress &&
+        !exposedView(team, router).some(e => e.code === a.ownAddress?.code && e.session.key === a.ownAddress?.session)
+      )
+        return { status: 400, body: { ok: false, error: 'agent' } }
+      const r = await team.send(a.to, a.text, a.thread, a.replyTo, file, a.ownAddress)
+      if (r.ok && r.thread && a.ownAddress) router?.ownerAddressed(r.thread, r.id, a.ownAddress)
       return { status: r.ok ? 200 : 400, body: { ...r } }
     }
     if (a.kind === 'draft') {
       const r = await team.sendDraft(a.id)
       return { status: r.ok ? 200 : r.error === 'draft' ? 404 : 400, body: { ...r } }
     }
+    if (a.kind === 'lane-word') return markLane(a.lane, a.word, true)
     if (a.kind === 'trust')
       return team.trust(a.peer)
         ? { status: 200, body: { ok: true } }
@@ -556,6 +607,7 @@ export function teamRoutes(
         ...(d?.file && { file: d.file.name }),
       }
     }
+    if (a.kind === 'lane-word') return { kind: a.kind, lane: categoryInfo(lanes(), a.lane).title, word: a.word }
     if (a.kind === 'trust') {
       const p = team.view()?.roster.find(r => r.peer === a.peer)
       return { kind: a.kind, who: team.nameOf(a.peer), ...(p && { fingerprint: p.fingerprint }) }
@@ -696,19 +748,23 @@ export function teamRoutes(
         const file = uploadFrom(body.file)
         if (file === null) return json(400, { ok: false, error: 'file' })
         // What the send would refuse is refused before it waits for a passkey.
-        const text = expandedAlias(team, body.text)
+        const local = body.to === TEAM ? ownerMention(team, router, body.text) : null
+        if (local?.error) return json(400, { ok: false, error: local.error })
+        const text = local ? (local.expanded ?? body.text) : expandedAlias(team, body.text)
         const words = text.trim()
         if ((!words && !file) || words.length > MAX_TEXT) return json(400, { ok: false, error: 'text' })
         // A reply (#370): a line of the thread it goes to, by its id; the send finds it there.
         if (body.replyTo !== undefined && !isMessageId(body.replyTo)) return json(400, { ok: false, error: 'reply' })
         const replyTo = body.replyTo as string | undefined
         // `@Name.code` first (#832): a peer's agent, in its own topic when this thread is not theirs.
-        const a = addressed(team, words, { to: body.to, ...(thread && { thread }), ...(replyTo && { replyTo }) })
+        const target = { to: body.to, ...(thread && { thread }), ...(replyTo && { replyTo }) }
+        const a = local?.ownAddress !== undefined ? { ok: true as const, ...target } : addressed(team, words, target)
         if (!a.ok) return json(400, a)
         const action: OwnerAction = {
           kind: 'send',
           to: a.to,
           text,
+          ...(local?.ownAddress !== undefined && { ownAddress: local.ownAddress }),
           ...(a.thread && { thread: a.thread }),
           ...(a.replyTo && { replyTo: a.replyTo }),
           ...(file && { file }),
@@ -1029,6 +1085,29 @@ export function teamRoutes(
           if (wait) return wait
         }
         const r = editServices(body)
+        return json(r.status, r.body)
+      },
+    },
+    {
+      method: 'POST',
+      path: '/api/team/lane-word',
+      async handle(req, ctx) {
+        if (!team.view()) return undefined
+        const refused = ctx.refuse('board-header') ?? ctx.refuse('origin')
+        if (refused) return refused
+        const raw = await ctx.rawBody()
+        const body = isRecord(raw) ? raw : {}
+        const lane = lanes().categories.find(c => c.id === body.lane)?.id
+        const word = typeof body.word === 'string' ? body.word.trim() : ''
+        // personal and other are never looked for.
+        if (!lane || lane === 'personal' || lane === 'other' || !word || typeof body.on !== 'boolean')
+          return json(400, { ok: false, error: 'body' })
+        // Only a name the lane has now is marked; any marked word may be taken off.
+        const names = [lane, categoryInfo(lanes(), lane).title].map(n => n.trim().toLowerCase())
+        if (body.on && !names.includes(word.toLowerCase())) return json(400, { ok: false, error: 'body' })
+        const wait = body.on ? held(req, { kind: 'lane-word', lane, word }) : null
+        if (wait) return wait
+        const r = body.on ? await perform({ kind: 'lane-word', lane, word }) : markLane(lane, word, false)
         return json(r.status, r.body)
       },
     },

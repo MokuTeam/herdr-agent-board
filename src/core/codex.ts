@@ -362,6 +362,25 @@ function toolDetail(item: Rec): string {
   return clip(firstLine(str(item.input)), 160)
 }
 
+/**
+ * What Codex tells the user with a tool of its own while the turn goes on (#1672): a message, or questions with
+ * their options. '' for any other call.
+ */
+function toldByTool(item: Rec): string {
+  const input = toolInput(item)
+  if (item.name === 'send_message_to_user_async') return str(input?.message).trim()
+  const questions = item.name === 'request_user_input_async' ? input?.questions : null
+  if (!Array.isArray(questions)) return ''
+  return questions
+    .map(rec)
+    .map(q => {
+      const options = Array.isArray(q?.options) ? q.options.map(str).filter(o => o.trim()) : []
+      return [str(q?.title).trim(), ...options.map(o => `- ${o.trim()}`)].filter(Boolean).join('\n')
+    })
+    .filter(Boolean)
+    .join('\n\n')
+}
+
 interface Rollout {
   conversation: ConversationTurn[]
   tool: ToolCall | null
@@ -445,6 +464,11 @@ function readRollout(lines: readonly string[]): Rollout {
       conversation.push(notice ? { role: 'notice', ...notice, at } : { role, text, at })
     } else if (item.type === 'function_call' || item.type === 'custom_tool_call') {
       lostAccess = undefined
+      const told = toldByTool(item)
+      if (told) {
+        conversation.push({ role: 'assistant', text: told, at })
+        continue
+      }
       const id = str(item.call_id)
       const name = str(item.name)
       const detail = toolDetail(item)

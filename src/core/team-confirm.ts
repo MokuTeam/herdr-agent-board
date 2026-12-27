@@ -16,6 +16,7 @@
 // confirmed with a passkey there: off so that an agent cannot, on so that the passkey is shown to
 // sign on this computer before anything waits for it.
 
+import type { OwnAddress } from './team-directory.ts'
 import type { ReactionOp } from './team-wire.ts'
 
 /** A pending action waits this long for its confirmation, and a challenge for its one use. */
@@ -47,12 +48,15 @@ export type OwnerAction =
       kind: 'send'
       to: string
       text: string
+      ownAddress?: OwnAddress | null
       thread?: SendThread
       replyTo?: string
       file?: { path: string; name: string }
     }
   | { kind: 'draft'; id: string }
   | { kind: 'trust'; peer: string }
+  /** A word of a lane's name marked an everyday one (#1676): alone it holds no post then. Unmarking is free. */
+  | { kind: 'lane-word'; lane: string; word: string }
   | { kind: 'agents'; change: Record<string, unknown> }
   /** A new member's welcome (#355): their switches and the channels they join, in one go. */
   | { kind: 'welcome'; peer: string; on?: boolean; lanes?: string[]; allLanes?: boolean; channels: string[] }

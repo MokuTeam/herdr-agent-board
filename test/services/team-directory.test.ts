@@ -29,6 +29,8 @@ import {
 import { addressTarget } from '../../src/core/team-directory.ts'
 import { MAX_DIRECTORY } from '../../src/core/team-wire.ts'
 import { backoffMs } from '../../src/core/tunnel.ts'
+import { dispatch } from '../../src/server/http.ts'
+import { teamRoutes } from '../../src/server/routes/team.ts'
 import {
   createTeamRouter,
   type NoticeEntry,
@@ -761,6 +763,54 @@ describe('the router and an addressed message', () => {
   })
 })
 
+test("only the owner's team or channel post schedules a notice for their pane", async () => {
+  const w = await world()
+  shareWithAnna(w)
+  await w.router.syncDirectory()
+  const routes = teamRoutes(w.s.svc, w.router)
+  const post = (path: string, body: unknown) => {
+    const url = new URL(path, 'http://127.0.0.1:8000')
+    const req = new Request(url, { method: 'POST', headers: { 'x-board': '1' }, body: JSON.stringify(body) })
+    return dispatch(routes, req, url, path, { port: 8000, token: '', stale: () => false })
+  }
+  const text = '@me.acme-work check this'
+  const sentByOwner = await post('/api/team/send', {
+    to: 'team',
+    thread: { title: 'Review', members: [w.P.pub] },
+    text,
+  })
+  expect(sentByOwner.status).toBe(200)
+  const { thread, id } = (await sentByOwner.json()) as { thread: string; id: string }
+  expect(w.schedule.entries).toEqual([expect.objectContaining({ key: 'sess-acme', teamThread: thread, teamCount: 1 })])
+  expect(w.schedule.entries[0]?.text).toContain(`me wrote to you as @acme-work`)
+  expect(w.schedule.entries[0]?.text).toContain(id.slice(0, 8))
+  expect(sent(w.ws).at(-1)?.body).toMatchObject({ text: `[Review] ${text}` })
+  expect(sent(w.ws).at(-1)?.body).not.toHaveProperty('at')
+
+  const rebuilt = createTeamRouter({
+    team: w.s.svc,
+    cfg: { ...w.s.cfg, categories: LANES } as never,
+    items: () => w.items,
+    schedule: w.schedule,
+  })
+  expect(rebuilt.addressedUnread(null)[thread]).toEqual([{ key: 'sess-acme', message: id, own: true }])
+  rebuilt.readOwnerAddresses(thread, { key: 'sess-acme' }, [id])
+  expect(w.router.addressedUnread(null)[thread]).toBeUndefined()
+  changeAgents(x => {
+    x.peers.team = { on: true, lanes: ['globex', 'acme'] }
+  })
+  const agentPost = await post('/api/team/post', { to: 'team', text, session: { key: 'sess-globex' } })
+  expect(await agentPost.json()).toMatchObject({ ok: true, sent: true })
+  expect(sent(w.ws).at(-1)?.body).toMatchObject({ text, via: 'agent' })
+  expect(w.schedule.entries).toHaveLength(1)
+  expect(w.router.addressedUnread(null)).toEqual({})
+  expect((await post('/api/team/send', { to: w.P.pub, text })).status).toBe(200)
+  expect(w.schedule.entries).toHaveLength(1)
+  expect((await post('/api/team/send', { to: 'team', text: '@me just text' })).status).toBe(200)
+  archive('sess-acme')
+  expect(await (await post('/api/team/send', { to: 'team', text })).json()).toEqual({ ok: false, error: 'agent' })
+})
+
 describe('addressedUnread (#880)', () => {
   async function ready(w: World): Promise<void> {
     shareWithAnna(w)
@@ -936,7 +986,8 @@ describe("a published address of this board's agent is no lane's name (#1653)", 
     return w
   }
   const session = { key: 'sess-own' }
-  const HELD = { ok: true, sent: false, reason: 'lane_name', detail: 'globex' }
+  // The detail is the word as the text has it (#1676).
+  const HELD = { ok: true, sent: false, reason: 'lane_name', detail: expect.stringMatching(/^globex$/i) }
 
   test('a reply that repeats it goes as written; the name anywhere else is still held', async () => {
     const w = await own()
@@ -1307,6 +1358,62 @@ describe('the word an alias took is still listed as a handle (#1656)', () => {
     expect(codes(w)).toHaveLength(MAX_DIRECTORY)
     expect(codes(w)).toContain('globex-work')
     expect(codes(w)).not.toContain('acme-work')
+  })
+})
+
+describe('a lane whose name the owner marked an everyday word (#1676)', () => {
+  test('the word alone goes; a reference waits, and the draft keeps the word as written', async () => {
+    const w = await world()
+    shareWithAnna(w)
+    const post = (text: string) => w.router.agentPost({ to: w.P.pub, text, session: { key: 'sess-acme' } })
+    expect(await post('a Globex of news')).toMatchObject({ sent: false, reason: 'lane_name', detail: 'Globex' })
+    expect(w.s.svc.drafts()).toMatchObject([{ reason: 'lane_name', word: 'Globex' }])
+    const lane = LANES.find(l => l.id === 'globex') as { plainWords?: string[] }
+    lane.plainWords = ['globex']
+    try {
+      expect(await post('one more Globex of news')).toMatchObject({ sent: true })
+      expect(await post('in the GLOBEX lane')).toMatchObject({ sent: false, detail: 'GLOBEX' })
+      expect(w.s.svc.drafts().map(d => d.word)).toEqual(['Globex', 'GLOBEX'])
+    } finally {
+      delete lane.plainWords
+    }
+  })
+})
+
+describe('the drafts after a lane’s name is marked from one of them (#1676)', () => {
+  test('a draft offers the lane by its title; what else holds it stays and shows', async () => {
+    const w = await world()
+    shareWithAnna(w, [])
+    const post = (text: string) => w.router.agentPost({ to: w.P.pub, text, session: { key: 'sess-listener' } })
+    const token = ['ghp', 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'].join('_')
+    await post('news of acme')
+    await post('news of acme and globex')
+    await post('news in the acme lane')
+    await post(`acme ${token}`)
+    const acme = { lane: 'acme', title: 'Acme Corp', word: 'acme' }
+    expect(w.s.svc.drafts().map(d => [d.reason, d.word, d.offer])).toEqual([
+      ['lane_name', 'acme', acme],
+      ['lane_name', 'acme', acme],
+      ['lane_name', 'acme', acme],
+      ['secret', undefined, undefined],
+    ])
+    const lane = LANES.find(l => l.id === 'acme') as { plainWords?: string[] }
+    lane.plainWords = ['acme']
+    try {
+      w.router.recheckDrafts()
+      expect(w.s.svc.drafts().map(d => [d.reason, d.word, d.offer])).toEqual([
+        // Nothing holds it any more: it still waits for the owner, unsent.
+        [undefined, undefined, undefined],
+        // The other lane it names holds it, and is the one offered now.
+        ['lane_name', 'globex', { lane: 'globex', title: 'Globex', word: 'globex' }],
+        // A reference to the marked lane holds as before; there is nothing left to mark.
+        ['lane_name', 'acme', undefined],
+        ['secret', undefined, undefined],
+      ])
+      expect(sent(w.ws)).toEqual([])
+    } finally {
+      delete lane.plainWords
+    }
   })
 })
 

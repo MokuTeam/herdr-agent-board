@@ -103,6 +103,8 @@ export interface TeamSource {
   trust(peer: string): Promise<void>
   /** Sends an agent's draft (it goes marked as an agent request); false: refused, and toasted. */
   sendDraft(id: string): Promise<boolean>
+  /** A lane's name marked an everyday word, from a draft held for it (#1676). */
+  markWord(lane: string, word: string): Promise<void>
   discardDraft(id: string): Promise<void>
   /** Mutes a thread or lets it be heard again. */
   mute(key: string, muted: boolean): Promise<void>
@@ -315,6 +317,7 @@ export function teamSource(deps: TeamDeps): TeamSource {
       return true
     },
     trust: peer => change('/api/team/trust', { peer }),
+    markWord: (lane, word) => change('/api/team/lane-word', { lane, word, on: true }),
     async sendDraft(id) {
       try {
         await ownerPost(`/api/team/draft/${encodeURIComponent(id)}/send`, {})
@@ -425,6 +428,7 @@ export function useTeam(open: boolean): TeamNow & Omit<TeamSource, 'now' | 'sync
     react: source.react,
     trust: source.trust,
     sendDraft: source.sendDraft,
+    markWord: source.markWord,
     discardDraft: source.discardDraft,
     mute: source.mute,
     setAgents: source.setAgents,

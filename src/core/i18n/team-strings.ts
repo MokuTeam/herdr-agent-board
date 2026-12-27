@@ -99,6 +99,7 @@ export const TEAM_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'team.why.lane': 'held: that session’s lane is not shared with them',
     'team.why.secret': 'held: it looks like it carries a secret',
     'team.why.lane_name': 'held: it names a lane not shared with them',
+    'team.why.lane_word': 'held: “{word}” names a lane not shared with them',
     'team.why.loop': 'held: too many agent messages in the loop window',
     'team.why.file': 'held: it carries a file, which you send',
     'team.file.pending': 'coming…',
@@ -151,6 +152,8 @@ export const TEAM_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'team.confirm.send': 'Send to {who}',
     'team.confirm.sendTeam': 'Send to the team',
     'team.confirm.thread': 'In the thread “{title}”.',
+    'team.markWord': '“{word}” is an everyday word, stop holding it (lane “{lane}”)',
+    'team.confirm.laneWord': 'Stop holding the everyday word “{word}” (lane “{lane}”)',
     'team.confirm.draft': 'Send the agent’s draft to {who}',
     'team.confirm.draftTeam': 'Send the agent’s draft to the team',
     'team.confirm.unlocks': 'Your sends from that board page then go without asking for 30 minutes.',
@@ -192,6 +195,19 @@ export const TEAM_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'ownerServices.answersRemoveConfirms': 'Your confirmations through it stop too.',
     'ownerServices.confirmsTrust':
       'Your answer through this service will confirm a release, a login or access, a deletion or a spend, once and only for what the question names. The board trusts the service to check that it is you. Passwords, keys and secret forms never go through it.',
+    'ownerServices.answersWhat':
+      'Answers: only to a question its author marked as simple. It confirms no release, access, deletion or spend.',
+    'ownerServices.confirmsWhat':
+      'Confirmations: your choice on one release, login or access, deletion or spend named in the question. It holds once, and is not typed if the session cannot take it within 10 minutes. Never a password or a key.',
+    'ownerServices.allowed': 'Allowed',
+    'ownerServices.notAllowed': 'Not allowed',
+    'ownerServices.afterAnswers': 'Allow the answers first',
+    'ownerServices.open': 'Owner services in Settings',
+    'ownerServices.openOnMain': 'Owner services of the main board',
+    'ownerServices.atComputer':
+      'On the board’s computer: Settings → Integrations → Owner services. It cannot be done from this device.',
+    'ownerServices.answersGiven': '{name}: answers are already allowed',
+    'ownerServices.confirmsGiven': '{name}: confirmations are already allowed',
     'ownerServices.answersAllow': 'Allow bringing my answers',
     'ownerServices.answersStop': 'Stop bringing answers',
     'ownerServices.answersGrant': 'Allow {name} to answer open questions for you',
@@ -407,6 +423,7 @@ export const TEAM_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'team.why.lane': 'удержано: категория этой сессии им не открыта',
     'team.why.secret': 'удержано: похоже, внутри секрет',
     'team.why.lane_name': 'удержано: упомянута категория, которая им не открыта',
+    'team.why.lane_word': 'удержано: слово «{word}» называет категорию, которая им не открыта',
     'team.why.loop': 'удержано: слишком много сообщений агентов за окно паузы',
     'team.why.file': 'удержано: внутри файл, отправляете вы',
     'team.file.pending': 'приходит…',
@@ -459,6 +476,8 @@ export const TEAM_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'team.confirm.send': 'Отправить: {who}',
     'team.confirm.sendTeam': 'Отправить всей команде',
     'team.confirm.thread': 'В теме «{title}».',
+    'team.markWord': '«{word}» — обычное слово, больше не удерживать (категория «{lane}»)',
+    'team.confirm.laneWord': 'Больше не удерживать обычное слово «{word}» (категория «{lane}»)',
     'team.confirm.draft': 'Отправить черновик агента: {who}',
     'team.confirm.draftTeam': 'Отправить черновик агента всей команде',
     'team.confirm.unlocks': 'После этого отправка с этой страницы доски 30 минут идёт без вопросов.',
@@ -501,6 +520,19 @@ export const TEAM_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'ownerServices.answersRemoveConfirms': 'Вместе с этим он перестанет передавать и ваши подтверждения.',
     'ownerServices.confirmsTrust':
       'Ваш ответ через этот сервис будет подтверждать выпуск, вход или доступ, удаление или трату: один раз и только то, что названо в вопросе. Борда доверяет сервису проверить, что это вы. Пароли, ключи и секретные формы через него не идут никогда.',
+    'ownerServices.answersWhat':
+      'Ответы: только на вопрос, который автор пометил как простой. Выпуск, доступ, удаление и трату они не подтверждают.',
+    'ownerServices.confirmsWhat':
+      'Подтверждения: ваш выбор по одному выпуску, входу или доступу, удалению или трате, названным в вопросе. Действует один раз и не печатается, если сессия не приняла его за 10 минут. Пароли и ключи не идут никогда.',
+    'ownerServices.allowed': 'Разрешено',
+    'ownerServices.notAllowed': 'Не разрешено',
+    'ownerServices.afterAnswers': 'Сначала разрешите ответы',
+    'ownerServices.open': 'Сервисы владельца в Настройках',
+    'ownerServices.openOnMain': 'Сервисы владельца на главной Борде',
+    'ownerServices.atComputer':
+      'На компьютере Борды: Настройки → Интеграции → Сервисы владельца. С этого устройства это не сделать.',
+    'ownerServices.answersGiven': '{name}: ответы уже разрешены',
+    'ownerServices.confirmsGiven': '{name}: подтверждения уже разрешены',
     'ownerServices.answersAllow': 'Разрешить передавать мои ответы',
     'ownerServices.answersStop': 'Запретить передавать ответы',
     'ownerServices.answersGrant': 'Разрешить сервису {name} отвечать за вас на открытые вопросы',

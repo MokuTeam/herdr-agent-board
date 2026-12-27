@@ -13,6 +13,7 @@ import { createEdgeLog, type EdgeLog } from '../adapters/edge-log.ts'
 import { FILE_TOKEN } from '../adapters/files.ts'
 import { notify } from '../adapters/herdr.ts'
 import { createLinks } from '../adapters/links.ts'
+import { ownerServices } from '../adapters/owner-services.ts'
 import { usageFileFor } from '../adapters/paths.ts'
 import { forgetProfilePanes } from '../adapters/profile-panes.ts'
 import { listEntries, listWatches, readLog, watchesDir } from '../adapters/schedule-store.ts'
@@ -74,6 +75,7 @@ import type { StartWait } from '../core/start-gate.ts'
 import { subLanesOn } from '../core/sub-lanes.ts'
 import { type ItemSwitchEnd, SWITCH_END_MS } from '../core/switch-block.ts'
 import { teamConfig } from '../core/team.ts'
+import { plainWords } from '../core/team-agents.ts'
 import { todosConfig } from '../core/todos.ts'
 import { turnResumeConfig } from '../core/turn-resume.ts'
 import type { Item } from '../core/types.ts'
@@ -340,6 +342,19 @@ function calendarOf(calendar: Options['calendar']): { calendar?: CalendarPayload
   return line ? { calendar: line } : {}
 }
 
+const grantServices = (): Pick<BoardPayload, 'ownerServices'> => {
+  const list = ownerServices()
+  if (!list.length) return {}
+  return {
+    ownerServices: list.map(s => ({
+      key: s.key,
+      name: s.name,
+      answers: s.answersSince !== undefined,
+      confirms: s.confirmsSince !== undefined,
+    })),
+  }
+}
+
 const queueOf = (line: DecisionsPayload | null): { decisions?: DecisionsPayload } => (line ? { decisions: line } : {})
 
 function decisionsOf(decisions: Options['decisions'], items: readonly Item[]): { decisions?: DecisionsPayload } {
@@ -485,6 +500,7 @@ export function createBoardState({
           fallback: id === 'other',
           // The lane's usual profile, when the config gives it one.
           ...(typeof c.profile === 'string' && c.profile !== '' ? { profile: c.profile } : {}),
+          ...(plainWords(c).length > 0 && { plainWords: plainWords(c) }),
           ...(subsOn && subLanesView(cfg, id, colorHex(c.color), shown)),
         }
       })
@@ -620,7 +636,7 @@ export function createBoardState({
           ...(others?.devices ?? [])
             .filter(d => d.id !== LOCAL && !d.revoked && !heldThere(d.status, known?.[d.id]?.profiles ?? {}, p.id))
             .map(d => d.id),
-          ...(master && !master.closedRule ? [master.master] : []),
+          ...(master && (!master.closedRule || master.closedOpen?.includes(p.id)) ? [master.master] : []),
         ]
         if (notYet.length) p.notYet = notYet
       }
@@ -765,6 +781,8 @@ export function createBoardState({
       ...threadsOf(threads),
       // journal: only while config.json turns it on (#489)
       ...journalOf(journal),
+      // ownerServices: only where there are any (#1668)
+      ...grantServices(),
       // decisions: only while config.json turns them on (#487)
       // A node's sessions' too (#781): their questions with options are this board's.
       // On a node, the queue as its master holds it (#784).

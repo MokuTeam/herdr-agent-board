@@ -134,7 +134,7 @@ describe('sendUrgent (#1126)', () => {
         expect(JSON.parse(out.stdout)).toMatchObject({
           ok: false,
           unsupported: true,
-          why: `${kind} does not support mid-turn delivery`,
+          why: `${kind} does not support --now`,
         })
         expect(wakes).toBe(0)
         expect(box.calls()).toEqual([])

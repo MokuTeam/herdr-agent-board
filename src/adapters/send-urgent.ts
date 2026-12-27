@@ -38,7 +38,7 @@ export async function deliverUrgent(o: {
   if (o.target.day || (!o.target.pane && !o.target.sleeping))
     return { ok: false, queue: true, why: 'session has no pane' }
   if (o.target.agent !== null && !canSendNowAgent(o.target.agent))
-    return { ok: false, queue: true, why: `${o.target.agent} does not support mid-turn delivery` }
+    return { ok: false, queue: true, why: `${o.target.agent} does not support --now` }
   if (o.target.sleeping) return { ok: false, queue: true, why: 'session is asleep' }
   if (o.target.device !== null && o.offline?.has(o.target.device))
     return { ok: false, queue: true, why: `node ${o.target.device} is offline` }

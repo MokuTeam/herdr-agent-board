@@ -110,6 +110,46 @@ test('custom tools and notices: output is completion, and a board reminder does 
   expect(parseCodexConversation(lines)[1]).toMatchObject({ detail: '*** Begin Patch', done: true })
 })
 
+test('what Codex tells the user with a tool during a turn is a message, not a tool call (#1672)', () => {
+  const tool = (id: string, name: string, input: unknown) =>
+    row('response_item', { type: 'function_call', call_id: id, name, arguments: JSON.stringify(input) })
+  const text = `The limit is **32**, my mistake.\n\n${'I raise it now. '.repeat(30)}\n\nShall I rebuild?`
+  const lines = [
+    message('user', 'why does it stop?'),
+    call('t1'),
+    result('t1'),
+    tool('m1', 'send_message_to_user_async', { message: text }),
+    result('m1'),
+    tool('t2', 'send_message', { message: 'for another agent' }),
+  ]
+  expect(parseCodexConversation(lines).map(t => ('text' in t ? `${t.role}: ${t.text}` : t.role))).toEqual([
+    'user: why does it stop?',
+    'tool',
+    `assistant: ${text}`,
+    'tool',
+  ])
+  expect(parseCodexConversation(lines, 40, true).map(t => t.role)).toEqual(['user', 'assistant'])
+  expect(parseCodexTail(lines)).toMatchObject({ lastText: text, question: 'Shall I rebuild?', replied: false })
+  // The card's current tool stays the last real one.
+  expect(parseCodexTail(lines.slice(0, 5)).tool).toMatchObject({ id: 't1', pending: false })
+
+  const asked = tool('q1', 'request_user_input_async', {
+    questions: [{ title: 'Which build?', options: ['Debug', 'Release'] }, { title: 'Any deadline?' }],
+  })
+  expect(parseCodexConversation([asked])).toMatchObject([
+    { role: 'assistant', text: 'Which build?\n- Debug\n- Release\n\nAny deadline?' },
+  ])
+
+  // Nothing to show: the call stays a call.
+  for (const [name, input] of [
+    ['send_message_to_user_async', {}],
+    ['send_message_to_user_async', { message: ' ' }],
+    ['request_user_input_async', { questions: 'x' }],
+    ['request_user_input_async', { questions: [{}, null] }],
+  ] as const)
+    expect(parseCodexConversation([tool('e1', name, input)]).map(t => t.role)).toEqual(['tool'])
+})
+
 test('unknown message metadata and context combined with a user prompt preserve the prompt', () => {
   const lines = [
     message('user', '<environment_context>cwd</environment_context>\nfix it', {

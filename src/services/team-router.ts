@@ -21,12 +21,15 @@ import {
   audit,
   changeAgents,
   changeDirectoryState,
+  changeOutbox,
+  type Draft,
   type InboxItem,
   type OutboxItem,
   readAgents,
   readAllInbox,
   readAllOutbox,
   readDirectoryState,
+  readDrafts,
   readThreads,
   type SessionRef,
 } from '../adapters/team-store.ts'
@@ -52,6 +55,7 @@ import {
   loopRun,
   noticeText,
   pausedText,
+  plainWords,
   safeName,
   secretHit,
   sharesAnyLane,
@@ -69,6 +73,7 @@ import {
   type HandleSession,
   mentionWord,
   numbered,
+  type OwnAddress,
   type ReachWorld,
   reach,
   sharesHandleLane,
@@ -99,13 +104,15 @@ export interface NoticeEntry {
   teamThread?: unknown
   teamCount?: unknown
   claim?: unknown
+  /** When it goes out. */
+  next?: number
 }
 
 export interface NoticeSchedule {
   list(): NoticeEntry[]
   add(entry: { key: string; name?: string; text: string; next: number; teamThread: string; teamCount: number }): void
-  /** Changes a pending notice's text and count; false when it is gone or on its way. */
-  update(id: string, text: string, count: number): boolean
+  /** Changes a pending notice's text and count, and when it goes with `next`; false when it is gone or on its way. */
+  update(id: string, text: string, count: number, next?: number): boolean
 }
 
 export type AgentPostResult =
@@ -192,6 +199,7 @@ export function boardOwnFile(path: string): boolean {
 export interface AddressedEntry {
   key: string
   message: string
+  own?: true
 }
 
 export interface TeamRouter {
@@ -221,6 +229,8 @@ export interface TeamRouter {
   }): Promise<ReactResult>
   /** The hub client kept a message: a notice for the session that handles its thread, or the listener. */
   inbound(e: InboundEvent): void
+  ownerAddressed(thread: string, id: string, address: OwnAddress): void
+  readOwnerAddresses(thread: string, session: SessionRef, ids: string[]): void
   /** Hands a thread to a session (a lane shared with the peer, or the listener), or back (null). */
   assign(key: string, session: SessionRef | null): { ok: true } | { ok: false; error: string }
   /**
@@ -260,6 +270,8 @@ export interface TeamRouter {
    * sent while no peer has Agents on and none ever got a list. Resolves how many went.
    */
   syncDirectory(): Promise<number>
+  /** The lane_name drafts read again, after a lane's name was marked an everyday word (#1676). */
+  recheckDrafts(): void
   /**
    * Unread messages that addressed a live session by its handle (#880), by thread key: each
    * session whose handle still reaches it for the sender (Agents on, lane shared, not archived)
@@ -457,6 +469,36 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
   }
 
   /**
+   * Whether a channel's message is for `session`, which handles it (#1674): it has an address of this board or of
+   * an agent of it anywhere in it, or answers what that session wrote. True when its text is not to be found.
+   */
+  function meantFor(session: string, e: InboundEvent): boolean {
+    const said = readAllInbox()[e.from]?.find(i => i.id === e.id)
+    if (e.at || !said) return true
+    const words = [mentionWord(team.view()?.me.name ?? ''), ...Object.values(readDirectoryState().aliases)]
+    if (addressesIn(said.text).some(a => words.some(w => w.toLowerCase() === a.who))) return true
+    const { replyTo } = said
+    return (
+      !!replyTo &&
+      Object.values(readAllOutbox())
+        .flat()
+        .some(o => (o.post ?? o.msg.id) === replyTo && !!o.session && resolveRef(o.session).key === session)
+    )
+  }
+
+  function tellAddressed(
+    session: SessionRef,
+    thread: string,
+    addr: Omit<Parameters<typeof addressedText>[0], 'count'>,
+    t: number,
+    known: RouterItem[],
+  ) {
+    // Service agents have no pane. They discover addressed threads through wait.
+    if (!known.some(item => item.key === session.key && item.service))
+      notify(session, thread, count => addressedText({ ...addr, count }), t, true)
+  }
+
+  /**
    * Who named a session in a team thread's message (#875): the sender of that line of `key`, when
    * its copy carried a handle that reaches this session for them now (Agents on for them, the lane
    * shared, not archived); else null.
@@ -546,6 +588,16 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
       return named(i, from, () => world(s), channel)?.hit ? shortOf(i.text) : null
     }
     return null
+  }
+
+  /** What a draft held by `hit` keeps: the word, what was read, and the lane while its word is not marked. */
+  function laneHold(
+    hit: { lane: string; word: string },
+    check: { text: string; lanes: string[] },
+  ): Pick<Draft, 'word' | 'offer' | 'check'> {
+    const marked = plainWords(cfg.categories.find(c => c.id === hit.lane) ?? {}).includes(hit.word.toLowerCase())
+    const offer = { lane: hit.lane, title: categoryInfo(cfg, hit.lane).title, word: hit.word }
+    return { word: hit.word, check, ...(!marked && { offer }) }
   }
 
   function nameOf(key: string): string | null {
@@ -640,6 +692,7 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
       const listener = resolveListener(s)?.key === session.key
       let reason: string | null = null
       let detail: string | undefined
+      let laneFields: Pick<Draft, 'word' | 'offer' | 'check'> | undefined
       // A new thread's title and link go out as well as the text: they are checked with it, and a
       // file's name too.
       // A shared thread's entry (#394): its fields go out as well, in `work`, and are checked with it.
@@ -688,7 +741,7 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
               !sharesLane(peer, c.id) ||
               (!!asker && !!key && !everyoneShares(key, asker, sw => sharesLane(sw, c.id), s)),
           )
-          .map(c => ({ id: c.id, title: categoryInfo(cfg, c.id).title }))
+          .map(c => ({ id: c.id, title: categoryInfo(cfg, c.id).title, plainWords: c.plainWords }))
         const members = thread?.members ?? (key ? readThreads()[key]?.members : undefined)
         // A reply names a message that came in or went out, not held: only one that came in counts.
         const answered = key ? team.threadLines(key).find(l => l.id === replyTo && l.dir === 'in') : undefined
@@ -696,8 +749,11 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
         const read = withoutPublished(text, to, members, answered, arrived)
         const lane = secret ? null : laneHit([read, ...rest].join('\n'), others)
         if (secret) [reason, detail] = ['secret', secret]
-        else if (lane) [reason, detail] = ['lane_name', lane]
-        else if (key) {
+        // The word as the text has it: it says why without telling a lane's id (a closed session's).
+        else if (lane) {
+          ;[reason, detail] = ['lane_name', lane.word]
+          laneFields = laneHold(lane, { text: [read, ...rest].join('\n'), lanes: others.map(l => l.id) })
+        } else if (key) {
           // What the owner sent from a draft is a person's step: it breaks a run as a person's message does.
           const lines = team
             .threadLines(key)
@@ -713,6 +769,7 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
         const d = team.draft(to, text, {
           ...(thread && { thread }),
           reason,
+          ...laneFields,
           session,
           ...(replyTo && { replyTo }),
           ...(file && name && { file: { path: file.path, name } }),
@@ -857,9 +914,7 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
             team.setThread(e.thread, { handler: session })
             audit('assigned', isTeam ? null : e.from, { thread: e.thread, session: session.key, why: 'addressed' })
           }
-          // A service agent (#819) finds handled or addressed threads through the MCP's wait (#880): nothing in the schedule.
-          if (!known.some(i => i.key === session.key && i.service))
-            notify(session, e.thread, (count: number) => addressedText({ ...addr, count }), t, true)
+          tellAddressed(session, e.thread, addr, t, known)
           return
         }
         audit('unreachable', isTeam ? null : e.from, { thread: e.thread, code: said.word })
@@ -872,7 +927,56 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
       // the MCP (`team` wait), which finds them by their unread count. Nothing goes in the schedule.
       if (known.some(i => i.key === target.key && i.service)) return
       const base = { who, agent: e.via === 'agent', ref, team: isTeam, route: !handler }
-      notify(target, e.thread, (count: number) => noticeText({ ...base, count }), t)
+      const later = limits().channelGapMin
+      const waits = later > 0 && !!handler && (rec?.members?.length ?? 0) > 2 && !meantFor(target.key, e)
+      notify(target, e.thread, (count: number) => noticeText({ ...base, count }), t, false, waits ? later : 0)
+    },
+
+    recheckDrafts() {
+      for (const d of readDrafts()) {
+        if (d.reason !== 'lane_name' || !d.check) continue
+        const lanes = cfg.categories
+          .filter(c => d.check?.lanes.includes(c.id))
+          .map(c => ({ id: c.id, title: categoryInfo(cfg, c.id).title, plainWords: c.plainWords }))
+        const hit = laneHit(d.check.text, lanes)
+        team.redraft(d.id, hit ? { reason: 'lane_name', ...laneHold(hit, d.check) } : {})
+      }
+    },
+
+    ownerAddressed(thread, id, address) {
+      const parts = splitKey(thread)
+      if (!parts) return
+      const rec = readThreads()[thread]
+      const s = readAgents()
+      if (globalOff(s.off) || rec?.muted || rec?.archived || (!rec?.members && s.peers[TEAM]?.muted)) return
+      const name = nameOf(address.session)
+      const me = team.view()?.me
+      const who = safeName(me?.name ?? 'The owner', me?.peer ?? '')
+      tellAddressed(
+        { key: address.session, ...(name && { name }) },
+        thread,
+        {
+          who,
+          agent: false,
+          ref: threadRef(parts.scope, parts.id),
+          team: true,
+          code: address.code,
+          message: id.slice(0, 8),
+        },
+        now(),
+        items(),
+      )
+    },
+
+    readOwnerAddresses(thread, session, ids) {
+      const key = resolveRef(session).key
+      const seen = new Set(ids)
+      const matches = (o: OutboxItem) =>
+        o.thread === thread && o.ownAddress?.session === key && seen.has(o.post ?? o.msg.id)
+      if (!Object.values(readAllOutbox()).some(list => list.some(matches))) return
+      changeOutbox(peers => {
+        for (const list of Object.values(peers)) for (const o of list) if (matches(o)) delete o.ownAddress
+      })
     },
 
     assign(key, session) {
@@ -1005,9 +1109,12 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
           hits.push({ thread: key, from, said: i, id: i.id, receivedAt: i.receivedAt })
         }
       }
-      if (!hits.length) return {}
+      const own = Object.values(readAllOutbox())
+        .flat()
+        .filter(o => o.ownAddress && o.thread)
+      if (!hits.length && !own.length) return {}
       const w = world(s)
-      const latest = new Map<string, { thread: string; key: string; message: string; receivedAt: number }>()
+      const latest = new Map<string, AddressedEntry & { thread: string; receivedAt: number }>()
       for (const h of hits) {
         const channel = threads[h.thread]?.members ? h.thread : undefined
         const target = named(h.said, h.from, () => w, channel)?.hit
@@ -1017,10 +1124,27 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
         if (!prev || h.receivedAt >= prev.receivedAt)
           latest.set(slot, { thread: h.thread, key: target.key, message: h.id, receivedAt: h.receivedAt })
       }
+      if (own.length) {
+        const peers = (team.view()?.roster ?? []).filter(p => p.pin !== 'changed')
+        for (const o of own) {
+          const thread = o.thread
+          const address = o.ownAddress
+          if (!thread || !address) continue
+          const rec = threads[thread]
+          if (rec?.muted || rec?.archived || (teamMuted && !rec?.members)) continue
+          if (!peers.some(p => reach(address.code, p.peer, w)?.key === address.session)) continue
+          const slot = `${thread}\n${address.session}`
+          const receivedAt = Date.parse(o.msg.ts)
+          const prev = latest.get(slot)
+          if (!prev || receivedAt >= prev.receivedAt) {
+            latest.set(slot, { thread, key: address.session, message: o.post ?? o.msg.id, receivedAt, own: true })
+          }
+        }
+      }
       const out: Record<string, AddressedEntry[]> = {}
       for (const v of latest.values()) {
         const list = out[v.thread]
-        const entry = { key: v.key, message: v.message }
+        const entry = { key: v.key, message: v.message, ...(v.own && { own: v.own }) }
         if (list) list.push(entry)
         else out[v.thread] = [entry]
       }
@@ -1050,7 +1174,8 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
    * One notice per session and thread at a time: a pending one counts the new message instead,
    * and the next waits out the gap after the last. `text` is given the count. An addressed notice
    * (`named`, #875) keeps its words while it waits: a plain message after it only adds to its count,
-   * so the message to answer is not lost.
+   * so the message to answer is not lost. With `later` (#1674) a new one goes out that many minutes from now;
+   * a message that does not wait takes a pending one along, at the time it would have gone itself.
    */
   function notify(
     target: SessionRef,
@@ -1058,6 +1183,7 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
     text: string | ((count: number) => string),
     t: number,
     named = false,
+    later = 0,
   ): void {
     target = resolveRef(target)
     const mark = `${target.key}\n${thread}`
@@ -1072,9 +1198,14 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
         mine.find(e => e.teamThread === thread && e.key === target.key) ?? mine.find(e => e.teamThread === thread)
       const said = named ? undefined : namedNotice.get(mark)
       const words = (n: number): string => (said ? said(n) : typeof text === 'string' ? text : text(n))
+      const next = Math.max(t, (lastNotice.get(mark) ?? 0) + limits().noticeGapMin * 60_000)
       if (pending) {
         const n = (typeof pending.teamCount === 'number' ? pending.teamCount : 1) + 1
-        if (schedule.update(pending.id, words(n), n)) return
+        const sooner = limits().channelGapMin > 0 && !later && (pending.next ?? 0) > next
+        if (schedule.update(pending.id, words(n), n, sooner ? next : undefined)) {
+          if (sooner) lastNotice.set(mark, next)
+          return
+        }
       }
       // A new notice: a plain one says only what it says.
       if (!named) namedNotice.delete(mark)
@@ -1085,14 +1216,12 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
         audit('notice_dropped', null, { thread, session: target.key })
         return
       }
-      const gap = limits().noticeGapMin * 60_000
-      const next = Math.max(t, (lastNotice.get(mark) ?? 0) + gap)
-      lastNotice.set(mark, next)
+      if (!later) lastNotice.set(mark, next)
       schedule.add({
         key: target.key,
         ...(target.name && { name: target.name }),
         text: plain(1),
-        next,
+        next: later ? t + later * 60_000 : next,
         teamThread: thread,
         teamCount: 1,
       })
@@ -1122,6 +1251,8 @@ export const noticeSchedule: NoticeSchedule = {
       teamThread: e.teamThread,
       teamCount: e.teamCount,
     }),
-  update: (id, text, count) =>
-    !!updateEntry(id, entry => (entry.claim ? undefined : { ...entry, text, teamCount: count })),
+  update: (id, text, count, next) =>
+    !!updateEntry(id, entry =>
+      entry.claim ? undefined : { ...entry, text, teamCount: count, ...(next !== undefined && { at: next, next }) },
+    ),
 }

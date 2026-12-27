@@ -54,6 +54,7 @@ import { modelCheck, modelsConfig } from '../core/model-check.ts'
 import { MAX_DAY_FROM } from '../core/mokupilot-day.ts'
 import { heldMove } from '../core/move-device.ts'
 import { nodeConfig } from '../core/nodes.ts'
+import { type AskGrant, askGrantOf } from '../core/owner-grants.ts'
 import { ownerServiceBy } from '../core/owner-services.ts'
 import { isPiItem, isPiSessionFile, PI_AGENT, piSessionId } from '../core/pi.ts'
 import type { Profile } from '../core/profiles.ts'
@@ -104,6 +105,11 @@ const daySessionHere = dayGate()
 const decisionAnswerField = (card: Card): { decisionAnswer?: DecisionAnswer } => {
   const decisionAnswer = decisionAnswerOf(card.decisionAnswer)
   return decisionAnswer ? { decisionAnswer } : {}
+}
+
+const grantField = (card: Card): { grant?: AskGrant } => {
+  const grant = card.ask && card.askGrant?.since === card.askSince ? askGrantOf(card.askGrant) : null
+  return grant ? { grant } : {}
 }
 
 /** A card's open decision (#487), only while config.json turns decisions on and the card still asks. */
@@ -1013,6 +1019,8 @@ export async function collect(
       ...(compact && { compact }), // its auto-compact (#378), when there is any
       ...secretsField(cfg, card), // what it asks the user to fill in (#273), when it does
       ...decisionField(cfg, card), // its open question's options and default (#487), while decisions are on
+      // the grant its open question named (#1668)
+      ...(attention === 'ask' && grantField(card)),
       ...(card.decisionAnswer !== undefined && decisionAnswerField(card)), // a node card's typed answer (#784)
       helpers: own, // its subagents, forks, workflow agents and teammates in short, or null
       // a fork's card says whose fork it is, and when it started; a call agent's file says it

@@ -81,6 +81,8 @@ const TEAM_OPEN = [
   // main's Team panel since (#832, #819, #854): the directories, service agents, a channel deleted, left or back
   '/api/team/directory',
   '/api/team/services',
+  // an everyday word in a lane's name (#1676)
+  '/api/team/lane-word',
   `/api/team/threads/team/${CHANNEL}/delete`,
   `/api/team/threads/team/${CHANNEL}/leave`,
   `/api/team/threads/team/${CHANNEL}/restore`,

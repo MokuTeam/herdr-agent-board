@@ -34,7 +34,7 @@ import {
   type WorkPost,
 } from '../core/team.ts'
 import { type BoxKeyPair, generateBoxKey } from '../core/team-box.ts'
-import { readDirectory, validAlias, validCode } from '../core/team-directory.ts'
+import { type OwnAddress, readDirectory, validAlias, validCode } from '../core/team-directory.ts'
 import type { DirectoryEntry } from '../core/team-wire.ts'
 import type { Alg } from '../core/webauthn.ts'
 import { isRecord, readJson, updateJson } from './json-store.ts'
@@ -213,6 +213,8 @@ export interface OutboxItem {
   post?: string
   /** Who sent it here: a session through `board team post` (agent), or the Team panel (ui) (#216). */
   by?: 'ui' | 'agent'
+  /** The owner addressed this board's session, pending its explicit read. Local only. */
+  ownAddress?: OwnAddress
   /** by agent: the session, as the board resolved it (with --session, the caller's own word). */
   session?: SessionRef
   /** An agent's draft the owner sent: a person's step, outside the agents' limits and loop count. */
@@ -570,6 +572,12 @@ export interface Draft {
   thread?: { id?: string; title?: string; link?: string }
   /** Why the board held it instead of sending it (#216): off, lane, lane_name, secret, loop. */
   reason?: string
+  /** For lane_name (#1676): the word of the text that reads as a lane's name. */
+  word?: string
+  /** For lane_name: the lane the owner may mark from the draft, while it is not marked. */
+  offer?: { lane: string; title: string; word: string }
+  /** For lane_name: what was read and the lanes it was read for, to read again after a mark. */
+  check?: { text: string; lanes: string[] }
   /** The session that wrote it. */
   session?: SessionRef
   /** The line of its thread it answers (#373), as `board team reply --to` named it. */

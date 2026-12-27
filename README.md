@@ -225,6 +225,17 @@ id and attaches files from board uploads. Folder trust and shell probes require 
 token applies at the issuing board's local endpoint. On a master, the normal board commands can
 reach sessions on its nodes.
 
+#### Point the owner at a grant
+
+A question that needs one of a service's grants can say so in two fields (#1668): `board ask "…" --grant
+answers --grant-service <name>` (or `--grant confirms`; `board thread ask` takes the same, the MCP
+tools `grant` and `grant_service`). The card, the session's sheet and the thread then show a button
+that opens **Owner services** at that service with the grant marked. The button and the address behind
+it (`#grant=<kind>:<service>`) only show Settings: nothing is pressed and no passkey is asked for until
+you press the grant's own button. The words on it are the board's: a name it does not know opens the
+list, a grant already given is said so. On a node's page it opens the main board's services; a page on
+another device says where they are.
+
 #### Bring the owner's answer back
 
 A service that shows you open questions elsewhere (a messenger bot) can bring your answer back as
@@ -2383,7 +2394,10 @@ an hour to sleep, when it is on). The board's entries are files, and the board k
   this computer's loopback clients reach it: not a remote listener, the master door or a relayed
   request. Stateless: each POST is one message, answered with JSON (202 for a notification).
 - `board send <name|key> "<text>"` (#619) sends a message to any session on the board, this
-  computer's or a node's, due now and typed in once it is free, waking it first if it sleeps.
+  computer's or a node's, due now, waking it first if it sleeps. Claude Code and Codex get it while
+  they work too, at the next step of the running turn, as your own mid-turn messages (#1677); an
+  open dialog or text you started typing holds it. Antigravity, pi, any other agent and a MokuPilot
+  day get it once they are free.
   `board send --now <name|key> "<text>"` (and MCP `agents` `send` with `now: true`, #1126) is for
   urgent messages only: types directly into a Claude Code pane even mid-turn when no dialog or
   draft is open, falling back to the normal queue with a reason otherwise.
@@ -2903,9 +2917,9 @@ more shown, ListAgents also lists the other shown profiles' running and sleeping
 with its profile, and `SendMessage` to a name that only another shown profile has (not the
 caller's own, running or asleep: that one still wins) goes through the board: a reminder due now
 for that session, "[board reminder from <caller's Claude name>; SendMessage from profile <its
-profile>, answer with SendMessage to <name> [<first 8 of its session id>]] <text>", typed in once
-it is free and waking it first if it sleeps; the native call is denied with a reason that says it
-was queued, for whom, in which profile, whether a board with the scheduler runs now, and that the
+profile>, answer with SendMessage to <name> [<first 8 of its session id>]] <text>", typed in
+even while it works and waking it first if it sleeps; the native call is denied with a reason that
+says it was queued, for whom, in which profile, whether a board with the scheduler runs now, and that the
 reply comes back the same way (or why it cannot: the caller has no Claude name, or its profile is
 hidden). A running session counts only when herdr runs it (`/awake`); a ref of 8 or more hex
 characters after the name picks one session among several of that name; a name that still fits
@@ -4268,15 +4282,21 @@ as above: an agent's post is a draft, and what comes in reaches no session. On f
   A post that names a lane you did not share, or looks like it carries a key or token, waits as a
   draft with the reason. This keeps an honest agent inside your lines; it does not stop a
   determined one from copying anything into a post.
-- Limits: 20 posts an hour per session, 60 an hour and 300 a day per person; the same text twice
+  A lane named with an everyday word: mark that word (the button on the held draft, or the box in the
+  lane's row, on the passkey when it is on), and it holds only as a reference (in quotes, by "lane" or "category", in a link).
+- Limits: 2000 posts an hour per session, 2000 an hour and 20000 a day per person; the same text twice
   in a thread within 10 minutes is refused; after 20 agent messages in a row within 10 minutes in a
   thread (both ways) the next one waits for you, and your Send on it lets them go on. That pause is set per
   person (and for the team chat and each channel, also in the panel's switches), from 1 to 100,
   with `board team loop <name|team> <n>`: `default`
-  puts the board's back, and with no number it shows the pause. More than 60 messages an hour from
+  puts the board's back, and with no number it shows the pause. More than 2000 messages an hour from
   one person (marked or not) pause their routing for an hour. A draft you send counts
   against no agent's limit. `team.agentLimits` in config.json changes them (`sessionHour`, `peerHour`,
-  `peerDay`, `echoMin`, `loopRun` (the default pause), `loopWindowMin` (the window in minutes), `inboundHour`, `noticeGapMin`).
+  `peerDay`, `echoMin`, `loopRun` (the default pause), `loopWindowMin` (the window in minutes), `inboundHour`, `noticeGapMin`,
+  `channelGapMin`). `channelGapMin` (off by default) is for busy channels: in one of more than two boards the
+  session that handles it hears at once only of a message with an address of your board or of one of its agents,
+  and of an answer to what it wrote. The rest comes as one reminder that many minutes later, or together with the
+  next message for it (#1674).
 - To stop it: the person's switch off, a thread or the team chat muted, or everything off at once
   (the global switch, or `"agents": false` in `team`). Every post, hold, reminder, hand-over and
   switch change is in the team log (`team-audit.jsonl`), without any text.

@@ -9,6 +9,7 @@ import type { JournalList } from './journal.ts'
 import type { LimitWindow } from './limits.ts'
 import type { MokupilotStatus } from './mokupilot.ts'
 import type { DeviceView, LinkStatus, NodeMasterPayload } from './nodes.ts'
+import type { GrantServiceView } from './owner-grants.ts'
 import type { PresenceView } from './presence.ts'
 import type { QuietWindowView } from './quiet-window.ts'
 import type { RemoteView } from './remote.ts'
@@ -34,6 +35,10 @@ export interface BoardCategory {
   fallback: boolean
   /** The lane's usual profile, when the config gives it one. */
   profile?: string
+  /** Words of its names marked everyday ones (#1676). */
+  plainWords?: string[]
+  /** On a node's page that draws its master's lanes: one only the node has. */
+  nodeOnly?: true
   /**
    * Its sub-lanes (#1251), only while sub-lanes are on and it has any: the configured ones in their
    * order, then those only cards name.
@@ -296,6 +301,8 @@ export interface BoardPayload {
    * set on the master `master` (its name), not on this computer. Only on a node that has them.
    */
   masterFlags?: MasterFlagsPayload
+  /** This board's owner services by name, with what each was given (#1668): for a question that names one. */
+  ownerServices?: GrantServiceView[]
 }
 
 export type { MokupilotStatus, NodeMasterPayload }
@@ -312,6 +319,8 @@ export interface MasterFlagsPayload {
   presenceMode?: string
   /** The master holds a closed profile's sessions to their own (#1642). */
   closedRule?: true
+  /** This computer's closed profiles the master leaves open. */
+  closedOpen?: string[]
 }
 
 /**

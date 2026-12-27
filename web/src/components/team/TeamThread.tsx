@@ -49,6 +49,7 @@ import { StatusDot, statusWord } from '../threads/bits.tsx'
 import { AttachButton } from './AttachButton.tsx'
 import { Switch } from './Switch.tsx'
 import { TeamComposer } from './TeamComposer.tsx'
+import { MarkWord } from './TeamDrafts.tsx'
 import { TeamFile } from './TeamFile.tsx'
 import { QuoteView, TeamMessage } from './TeamMessage.tsx'
 
@@ -75,6 +76,7 @@ export interface TeamThreadProps {
   onBack(): void
   onTrust(peer: string): void
   onSendDraft(id: string): void
+  onMarkWord?(lane: string, word: string): void
   onDiscardDraft(id: string): void
   onDraft(text: string): void
   onTopic(topic: NewTopic | null): void
@@ -211,6 +213,7 @@ export function TeamThread(props: TeamThreadProps) {
                 changed={changed}
                 onSend={props.onSendDraft}
                 onDiscard={props.onDiscardDraft}
+                onMark={(lane, word) => props.onMarkWord?.(lane, word)}
                 quote={d.replyTo ? quoteOf(d.replyTo, messages, t) : null}
                 onQuote={scroll.jumpTo}
               />
@@ -484,6 +487,7 @@ function AgentDraft({
   changed,
   onSend,
   onDiscard,
+  onMark,
   quote,
   onQuote,
 }: {
@@ -492,6 +496,7 @@ function AgentDraft({
   changed: boolean
   onSend(id: string): void
   onDiscard(id: string): void
+  onMark(lane: string, word: string): void
   quote: Quote | null
   onQuote(id: string): void
 }) {
@@ -502,7 +507,7 @@ function AgentDraft({
       <div className="team-agent-mark">
         <span>{t('team.draftFromAgent')}</span>
         {line.agent && <code>{line.agent}</code>}
-        {line.reason && <span>{draftWhy(line.reason, t)}</span>}
+        {line.reason && <span>{draftWhy(line.reason, t, line.word)}</span>}
         {/* When the agent wrote it (#415, #465): two drafts of one file are told apart by it. */}
         <span className="team-draft-when" title={fullWhen(line.ts, t)}>
           {draftWhen(line.ts, t, now)}
@@ -511,6 +516,7 @@ function AgentDraft({
       {quote && <QuoteView quote={quote} onQuote={onQuote} />}
       {(line.text !== '' || !line.file) && <MessageText text={line.text ?? ''} />}
       {line.file && <TeamFile file={line.file} />}
+      <MarkWord offer={line.offer} disabled={disabled} onMark={onMark} />
       <div className="team-draft-actions">
         <button type="button" className="mini" disabled={disabled} onClick={() => onDiscard(line.id)}>
           {t('team.discard')}

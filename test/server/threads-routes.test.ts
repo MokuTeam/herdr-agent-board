@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { stateDir, uploadsDir } from '../../src/adapters/paths.ts'
-import { listEntries } from '../../src/adapters/schedule-store.ts'
+import { listEntries, logRun, removeEntry } from '../../src/adapters/schedule-store.ts'
 import { threadByKey } from '../../src/adapters/work-thread-store.ts'
 import {
   type Party,
@@ -586,4 +586,54 @@ test('thread attachment bytes are resolved by thread and opaque attachment id', 
   }
   assert.equal(remoteRefusal(path, path)?.status, 403)
   assert.equal(remoteRefusal(path, path, { owner: true }), null)
+})
+
+test('a repeat of a message with its request number writes nothing more, for a note and an answer (#1680)', async () => {
+  const { call, cli, told } = setUp()
+  await cli(master, ['new', 'Import mapping'])
+  const requestId = '7f0c2a9e-0000-4000-8000-000000000001'
+  const post = () => call('POST', '/api/threads/atlas-1', { op: 'post', text: 'check row 3', requestId })
+  const first = (await post()).body as { entry: { id: string; seq: number }; wake: string }
+  const again = (await post()).body as { entry: { id: string }; replayed: boolean }
+  assert.equal(first.entry.id, requestId)
+  assert.equal(again.entry.id, requestId)
+  assert.equal(again.replayed, true)
+  await cli(master, ['ask', 'atlas-1', 'Which list wins?'])
+  const answerId = '7f0c2a9e-0000-4000-8000-000000000002'
+  const answer = () => call('POST', '/api/threads/atlas-1', { op: 'answer', text: 'the new one', requestId: answerId })
+  assert.equal((await answer()).status, 200)
+  // The question is gone by now: without the number the repeat would be refused.
+  assert.equal((await answer()).status, 200)
+  assert.equal(told.length, 1)
+  const view = (await call('GET', '/api/threads/atlas-1?full=1')).body as ThreadView
+  assert.equal(view.entries.filter(e => e.author.kind === 'owner').length, 2)
+  // Not a UUID: an entry of the board's own numbering, as before.
+  const other = (await call('POST', '/api/threads/atlas-1', { op: 'post', text: 'x', requestId: 'mine' })).body as {
+    entry: { id: string }
+  }
+  assert.notEqual(other.entry.id, 'mine')
+})
+
+test("the owner's message says whether it reached the agent: waiting in the schedule, then what the log says (#1680)", async () => {
+  const { call, cli } = setUp()
+  await cli(master, ['new', '--to', 'atlas-mapper', 'Map the price columns'])
+  const posted = (await call('POST', '/api/threads/atlas-1', { op: 'post', text: 'check row 3' })).body as {
+    wake: string
+    entry: { seq: number; thread: string }
+  }
+  assert.equal(posted.wake, 'queued')
+  const delivery = async () =>
+    ((await call('GET', '/api/threads/atlas-1?full=1')).body as ThreadView).entries.at(-1)?.delivery
+  assert.equal(await delivery(), 'waiting')
+  const line = listEntries().find(e => e.ownerPosts?.length)
+  assert.ok(line)
+  removeEntry(line.id)
+  assert.equal(await delivery(), undefined)
+  const ownerPosts = [{ thread: posted.entry.thread, seq: posted.entry.seq }]
+  logRun({ id: line.id, result: 'sent', ownerPosts })
+  assert.equal(await delivery(), 'delivered')
+  logRun({ id: line.id, result: 'missed', why: 'gone', ownerPosts })
+  assert.equal(await delivery(), 'failed')
+  logRun({ id: line.id, result: 'sent', why: 'typed, Enter not confirmed', ownerPosts })
+  assert.equal(await delivery(), 'unknown')
 })

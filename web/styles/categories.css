@@ -22,6 +22,9 @@
    its size, as the Profiles panel's start command sits under its folder; no wider than it is, so
    only the label and the select take a click. */
 .cat-row > .cat-profile { display: flex; width: fit-content; max-width: calc(100% - 58px); margin: 6px 0 0 58px; font-size: 12px; }
+.cat-row > .cat-plain { display: flex; gap: 6px; align-items: flex-start; width: fit-content; max-width: calc(100% - 58px); margin: 6px 0 0 58px; font-size: 12px; }
+.cat-plain input { margin: 2px 0 0; }
+.cat-plain small { display: block; color: var(--muted); font-size: 11px; }
 
 /* ---------------------------------------------------------------- sub-lanes (#1251) */
 /* One grid per band (#1308) shares --cols with the column heads. Its tallest cell sets the

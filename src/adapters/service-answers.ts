@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ServiceMark } from '../core/decisions.ts'
+import { type AskGrant, askGrantOf } from '../core/owner-grants.ts'
 import { isRecord, readJson, updateJson } from './json-store.ts'
 import { anyAnswerGrant } from './owner-services.ts'
 import { stateDir } from './paths.ts'
@@ -43,6 +44,8 @@ interface Stored {
   asks: Record<string, number>
   confirms?: Record<string, number>
   done: Record<string, ServiceAnswer>
+  /** The grant a thread's question named (#1668), by its entry id. */
+  grants?: Record<string, AskGrant>
 }
 
 // shortcut: the newest 2000 of each are kept, raise it if questions stay open past 2000 later ones
@@ -60,7 +63,12 @@ function change(fn: (s: Stored) => void): void {
     current => {
       const s = current ?? { asks: {}, done: {} }
       fn(s)
-      return { asks: last(s.asks), ...(s.confirms && { confirms: last(s.confirms) }), done: last(s.done) }
+      return {
+        asks: last(s.asks),
+        ...(s.confirms && { confirms: last(s.confirms) }),
+        done: last(s.done),
+        ...(s.grants && { grants: last(s.grants) }),
+      }
     },
     stored,
     { mode: 0o600 },
@@ -80,6 +88,19 @@ export function noteAsk(ids: readonly (string | undefined)[], mark: ServiceMark 
       for (const id of ids) if (id) into[id] = now
     })
   return true
+}
+
+export function noteGrant(entry: string, grant: AskGrant): void {
+  change(s => {
+    s.grants ??= {}
+    s.grants[entry] = grant
+  })
+}
+
+/** The grants threads' questions named, by entry id. */
+export function askedGrants(): (entry: string) => AskGrant | null {
+  const grants = read().grants
+  return entry => askGrantOf(grants?.[entry])
 }
 
 /** The question's mark and when it was asked, if it has one. */

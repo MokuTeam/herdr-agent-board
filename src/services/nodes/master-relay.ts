@@ -69,7 +69,7 @@ export interface MasterRelayRunnerOptions {
    * This board's feature flags for its nodes (#775, services/nodes/master-flags.ts): posted to a
    * node's door when its stream opens, and again when they change.
    */
-  flags?(): unknown
+  flags?(device: string): unknown
 }
 
 interface Recorded {
@@ -249,7 +249,7 @@ export function createMasterRelayRunner(o: MasterRelayRunnerOptions): MasterRela
 
   /** The flags to a node's door (#775); `again`: even when they are the ones it was sent last. */
   async function sendFlags(id: string, link: Link, signal: AbortSignal, again: boolean): Promise<void> {
-    const flags = o.flags?.()
+    const flags = o.flags?.(id)
     if (flags === undefined) return
     const text = JSON.stringify(flags)
     if (!again && sentFlags.get(id) === text) return

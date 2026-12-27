@@ -290,11 +290,12 @@ export function withNodeLanes(slices: BoardSlices, categories: readonly BoardCat
 
 /**
  * The lanes a node's page draws (#923): the master's, in its order with its titles and colours, then
- * those of the node's own (`own`, from its config and its cards) the master does not have.
+ * those of the node's own (`own`, from its config and its cards) the master does not have, marked
+ * `nodeOnly` (#1676: what only the master's lanes can be asked of is not offered for them).
  */
 export function lanesWithMaster(master: readonly BoardCategory[], own: readonly BoardCategory[]): BoardCategory[] {
   const ids = new Set(master.map(c => c.id))
-  return [...master, ...own.filter(c => !ids.has(c.id))]
+  return [...master, ...own.filter(c => !ids.has(c.id)).map(c => ({ ...c, nodeOnly: true as const }))]
 }
 
 /**

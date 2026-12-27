@@ -168,6 +168,7 @@ export function TeamPanel({ open, onClose, back, focus, onFocused }: TeamPanelPr
         onTrust={peer => void team.trust(peer)}
         onSendDraft={id => void team.sendDraft(id)}
         onDiscardDraft={id => void team.discardDraft(id)}
+        onMarkWord={(lane, word) => void team.markWord(lane, word)}
         onDraft={text => drafts.setText(key, text)}
         onReply={id => drafts.setReply(key, id)}
         onReact={(id, emoji, remove) => void team.react(id, emoji, remove)}
@@ -245,6 +246,7 @@ export interface TeamBodyProps {
   onTrust(peer: string): void
   /** Press Send on an agent's draft: it goes out marked as an agent request. */
   onSendDraft(id: string): void
+  onMarkWord?(lane: string, word: string): void
   onDiscardDraft(id: string): void
   onDraft(text: string): void
   /** Reply to a line of the thread on show, or let go of the reply (null). */
@@ -302,6 +304,7 @@ export function TeamBody(props: TeamBodyProps) {
         {...(props.onConfirmWaiting && { onConfirmWaiting: props.onConfirmWaiting })}
         onSendDraft={props.onSendDraft}
         onDiscardDraft={props.onDiscardDraft}
+        {...(props.onMarkWord && { onMarkWord: props.onMarkWord })}
         {...(props.onWelcome && { onWelcome: props.onWelcome })}
         {...(props.onNewChannel && { onNewChannel: props.onNewChannel })}
       />
@@ -323,6 +326,7 @@ export function TeamBody(props: TeamBodyProps) {
             onTrust={props.onTrust}
             onSendDraft={props.onSendDraft}
             onDiscardDraft={props.onDiscardDraft}
+            {...(props.onMarkWord && { onMarkWord: props.onMarkWord })}
             onDraft={props.onDraft}
             onTopic={props.onTopic}
             onSend={props.onSend}
@@ -336,7 +340,14 @@ export function TeamBody(props: TeamBodyProps) {
             {...(props.files && { files: props.files })}
             {...(props.onAddFiles && { onAddFiles: props.onAddFiles })}
             {...(props.onRemoveFile && { onRemoveFile: props.onRemoveFile })}
-            {...(view.roster.length > 0 && { mentions: mentionPeople(props.directory ?? [], view.roster) })}
+            {...((view.roster.length > 0 || props.agents?.exposed?.length) && {
+              mentions: mentionPeople(
+                props.directory ?? [],
+                view.roster,
+                view.me,
+                selected.startsWith('team/') ? props.agents?.exposed : undefined,
+              ),
+            })}
             work={topicWork(props.threads.find(x => x.key === selected))}
           />
         ) : people ? (

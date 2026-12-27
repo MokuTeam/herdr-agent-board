@@ -211,12 +211,13 @@ export const ownServerSettings = (path: string): boolean => /^\/api\/(backup|tim
  * member's welcome (/api/team/welcome), accepting a changed key (/api/team/trust), a channel's more
  * members, deleting, leaving or bringing back a channel (/api/team/threads/team/<id>/members,
  * delete, leave, restore: #854), the peers' agent directories (/api/team/directory, #832) and the
- * board's service agents (/api/team/services, #819). Not the passkeys or their confirmation window
+ * board's service agents (/api/team/services, #819), and an everyday word in a lane's name
+ * (/api/team/lane-word, #1676). Not the passkeys or their confirmation window
  * (on localhost), a notification's click (focus), nor an agent's own calls (draft, post, listen,
  * assign, release), which come from the board command on the machine.
  */
 const OWN_SERVER_TEAM =
-  /^\/api\/team\/(?:agents|welcome|trust|directory|services|threads\/team\/[^/]+\/(?:members|delete|leave|restore))$/
+  /^\/api\/team\/(?:agents|lane-word|welcome|trust|directory|services|threads\/team\/[^/]+\/(?:members|delete|leave|restore))$/
 
 export const ownServerTeam = (path: string): boolean => OWN_SERVER_TEAM.test(path)
 

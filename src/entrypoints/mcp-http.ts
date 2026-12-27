@@ -116,6 +116,8 @@ export const HTTP_TOOLS = [
           description:
             'ask with options: the owner may confirm through a service one release, login or access, deletion or spend, named exactly in the question; its answer holds once. Never for a password, key or secret',
         },
+        grant: { type: 'string', enum: ['answers', 'confirms'], description: 'ask: a service grant you need' },
+        grant_service: { type: 'string', description: 'ask with grant: the owner service, by name' },
         probe: { type: 'string', description: 'wait: the command' },
         every: { type: 'string', description: 'wait with probe: 10m' },
         timeout: { type: 'string', description: 'wait with probe: 20s' },
@@ -146,7 +148,7 @@ export const HTTP_TOOLS = [
   {
     name: 'agents',
     description:
-      'The sessions on the board (every agent kind, running and sleeping, on every device): list, tail (card status and last turns; use tail to see what a session is doing or waiting on before messaging it), or send one a message, typed in once it is free; the reply comes back as a board reminder. Set now: true on send for urgent messages only (types mid-turn into Claude Code, falls back to the queue otherwise).',
+      'The sessions on the board (every agent kind, running and sleeping, on every device): list, tail (card status and last turns; use tail to see what a session is doing or waiting on before messaging it), or send one a message, typed in even while it works (Antigravity and pi: once free); the reply comes back as a board reminder. Set now: true on send for urgent messages only (types mid-turn into Claude Code, falls back to the queue otherwise).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -323,8 +325,12 @@ function cardArgv(a: Record<string, unknown>): string[] {
     if (recommend !== undefined && (typeof recommend !== 'number' || !Number.isSafeInteger(recommend) || recommend < 1))
       throw new Bad('recommend must be the number of an option')
     const after = flagValue(a.default_after, 'default_after')
+    const grant = flagValue(a.grant, 'grant')
+    const service = flagValue(a.grant_service, 'grant_service')
     return [
       'ask',
+      ...(grant ? ['--grant', grant] : []),
+      ...(service ? ['--grant-service', service] : []),
       ...labels.flatMap(l => ['--option', l]),
       ...(recommend !== undefined ? ['--recommend', String(recommend)] : []),
       ...(after ? ['--default-after', after] : []),

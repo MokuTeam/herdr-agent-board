@@ -16,6 +16,7 @@ import { join } from 'node:path'
 import { openDb } from '../../src/adapters/db.ts'
 import type { NewEntry } from '../../src/adapters/schedule-store.ts'
 import { getThread } from '../../src/adapters/work-thread-store.ts'
+import { messageEntry, targetsOf } from '../../src/core/agent-send.ts'
 import { projectFolderName } from '../../src/core/resume.ts'
 import { clockIn, localZone } from '../../src/core/time.ts'
 import { type Party, type ThreadHead, type ThreadsConfig, threadsConfig } from '../../src/core/work-threads.ts'
@@ -311,6 +312,18 @@ describe('startScheduler', () => {
     await until(() => read(draft, 'cdcd03')?.why === 'draft')
     await sleep(400)
     assert.deepEqual([...prompts(dialog), ...prompts(draft)], [])
+  })
+
+  test('#1677 a message from another session goes into the running turn as a plain reminder does', async () => {
+    const box = await sandbox()
+    herdrWith(box, 'working')
+    const [target] = targetsOf([{ key: 's1', name: 'Test', agent: 'claude', status: 'working', pane: 'p1' }])
+    assert.ok(target)
+    const said = messageEntry(target, 'the build is red', { key: 'pane-m', name: 'atlas' }, Date.now())
+    put(box, { id: 'cdcd04', ...said })
+    await scheduler(box)
+    await until(() => prompts(box).length === 1)
+    assert.match(prompts(box)[0] ?? '', /^\[board reminder from atlas; answer with board send .*\] the build is red$/)
   })
 
   test("a Codex session: a reminder is not typed over a draft in its composer; Claude's screen read stays Claude's", async () => {

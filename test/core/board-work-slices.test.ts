@@ -204,9 +204,12 @@ test("the buttons of another machine's start go up the relay; any other launch p
     `/api/launch/${id}/dismiss`,
     '/api/todos',
     '/api/secret/0123456789ab',
+    // A thread write (#1680), so a node's page shows it at once.
+    '/api/threads',
+    '/api/threads/atlas-1',
   ])
     expect(relayedChange(path)).toBe(true)
-  for (const path of ['/api/threads', '/api/launches', '/api/session/x/message'])
+  for (const path of ['/api/threads-settings', '/api/launches', '/api/session/x/message'])
     expect(relayedChange(path)).toBe(false)
 })
 

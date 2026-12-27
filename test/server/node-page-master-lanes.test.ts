@@ -105,6 +105,8 @@ test('the lanes in the answer to a node, how the node reads them, and how its pa
     ['other', 'Other'],
     ['mine', 'Mine'],
   ])
+  // Which are the node's alone is said (#1676).
+  expect(lanesWithMaster(master, own).map(c => !!c.nodeOnly)).toEqual([false, false, false, true])
   expect(withNodeLanes({}, master).categories).toEqual(master)
   expect(withNodeLanes({}, [])).toEqual({})
 

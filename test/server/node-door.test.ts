@@ -357,6 +357,7 @@ const CLASSIFIED: Record<string, [method: string, raw: string, door: 'door' | 'r
   'POST /api/team/agents': [['POST', '/api/team/agents', 'refused']],
   'POST /api/team/services': [['POST', '/api/team/services', 'refused']],
   'POST /api/team/draft': [['POST', '/api/team/draft', 'refused']],
+  'POST /api/team/lane-word': [['POST', '/api/team/lane-word', 'refused']],
   'POST ^\\/api\\/team\\/draft\\/([^/]+)\\/(send|discard)$': [['POST', '/api/team/draft/d1/send', 'refused']],
   'POST /api/team/trust': [['POST', '/api/team/trust', 'refused']],
   'POST ^\\/api\\/team\\/threads\\/team\\/([^/]+)\\/members$': [

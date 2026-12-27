@@ -7,8 +7,10 @@
 // within REVEAL_MS is told as it connects (one in a minimized window has no stream).
 // While `team` is not on each answers undefined, as routes/team.ts's do: the request goes on as if
 // the route were not there (404 for the GET, 405 for a POST), and the POSTs' guards are not asked.
+import { isMessageId } from '../../core/team.ts'
 import { isThreadKey } from '../../core/team-unread.ts'
 import type { TeamNotify } from '../../services/team-notify.ts'
+import type { TeamRouter } from '../../services/team-router.ts'
 import { json, type Route } from '../http.ts'
 import { type Broadcaster, namedEvent } from '../sse.ts'
 import { REVEAL_MS } from './reveal.ts'
@@ -40,6 +42,7 @@ export interface TeamNotifyRoutes {
   shown: Pick<TeamReveal, 'asked'>
   /** The count changed: the board is published again. */
   changed: () => void
+  router?: Pick<TeamRouter, 'readOwnerAddresses'>
 }
 
 export function teamNotifyRoutes(o: TeamNotifyRoutes): Route[] {
@@ -69,7 +72,18 @@ export function teamNotifyRoutes(o: TeamNotifyRoutes): Route[] {
         const upTo = body.upTo
         if (upTo !== undefined && !(typeof upTo === 'number' && Number.isFinite(upTo) && upTo > 0))
           return json(400, { ok: false, error: 'upTo' })
-        notify.read(thread, upTo)
+        const session = body.session
+        const seen = body.seen
+        if (
+          typeof session === 'string' &&
+          session.length > 0 &&
+          session.length <= 200 &&
+          Array.isArray(seen) &&
+          seen.length &&
+          seen.every(isMessageId)
+        )
+          o.router?.readOwnerAddresses(thread, { key: session }, seen)
+        if (body.seenOnly !== true) notify.read(thread, upTo)
         o.changed()
         return json(200, { ok: true, unread: notify.unread() })
       },

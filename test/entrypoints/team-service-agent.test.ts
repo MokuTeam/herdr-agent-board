@@ -390,6 +390,58 @@ test('a published alias reaches the exposed service over the hub and is withdraw
   }
 })
 
+test("the owner's addressed post wakes its service until that service reads the thread", async () => {
+  const owner = await generateKey()
+  const peer = await generateKey()
+  ;(await hub.join(owner, 'Owner Desk', undefined, ['threads', 'replies'])).close()
+  const peerClient = await hub.join(peer, 'Teammate', undefined, ['threads', 'replies'])
+  try {
+    const url = await teamBoard(await sandbox(), owner, 'Owner Desk')
+    const view = await waitFor(
+      async () => (await (await fetch(`${url}/api/team`)).json()) as { roster: { peer: string }[] },
+      v => v.roster.some(p => p.peer === peer.pub),
+      'teammate in roster',
+    )
+    expect((await post(url, '/api/team/agents', { peer: peer.pub, on: true, lanes: ['home'] })).status).toBe(200)
+    expect((await post(url, '/api/team/services', { add: { name: 'Juno', lane: 'home' } })).status).toBe(200)
+    await waitFor(
+      async () => (await (await fetch(`${url}/api/team/agents`)).json()) as { exposed?: { code: string }[] },
+      v => v.exposed?.some(a => a.code === 'juno') === true,
+      'Juno exposed',
+    )
+    expect(
+      (await post(url, '/api/team/agents', { publishAlias: { key: 'service-juno', name: 'Reports' } })).status,
+    ).toBe(200)
+    const text = '@Reports check the report'
+    const ownerPost = await post(url, '/api/team/send', { to: 'team', text })
+    expect(ownerPost.status).toBe(200)
+    const { id } = (await ownerPost.json()) as { id: string }
+    const delivery = await waitFor(
+      async () => msgOf((await peerClient.take('deliver')).env),
+      m => m.body.text === text,
+      'the owner post on the peer board',
+    )
+    expect(delivery.body.at).toBeUndefined()
+    const ctx = (key: string) => ({
+      webPort: Number(new URL(url).port),
+      roster: view.roster,
+      self: async () => ({ key }),
+      find: () => Promise.reject(new Error('not asked')),
+    })
+    const juno = ctx('service-juno')
+    const wait = async () =>
+      JSON.parse(await teamWait(juno, { json: true, timeoutMs: 200, self: juno.self, everyMs: 25 }))
+    expect((await wait()).threads).toEqual([expect.objectContaining({ key: 'team/general', addressed: id, unread: 0 })])
+    await teamAgents('thread', ['--read', '--', 'team'], ctx('other'))
+    expect((await wait()).threads).toHaveLength(1)
+    await teamAgents('thread', ['--read', '--', 'team'], juno)
+    expect((await wait()).threads).toEqual([])
+    expect((await post(url, '/api/team/send', { to: 'team', text: '@OwnerDesk.hidden check' })).status).toBe(400)
+  } finally {
+    peerClient.close()
+  }
+})
+
 test('an owner service uses each peer’s shared lanes even when its card is in another lane', async () => {
   const box = await sandbox()
   const me = await generateKey()

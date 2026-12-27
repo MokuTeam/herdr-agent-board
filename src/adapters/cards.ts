@@ -3,6 +3,7 @@
 // sessions writing at the same time never clobber each other. Keyed by the Claude session id,
 // which survives sleep and resume; agents without one are keyed by their pane. How a key's file is
 // called: key-files.ts.
+import type { AskGrant } from '../core/owner-grants.ts'
 import { applyTodo, type Todo, type TodoOp, todosOf } from '../core/todos.ts'
 import type { Card } from '../core/types.ts'
 import { readClearMove } from './claude-clear-moves.ts'
@@ -91,6 +92,12 @@ export function changeTodos(
  * A change to a card read and written under its lock (secret requests, #273): `change` gets the
  * card as saved (null: none) and returns it changed, or undefined to leave it as it is.
  */
+/** The grant the card's open question names (#1668), tied to that ask: a later one is not marked by it. */
+export function noteCardGrant(key: string, grant: AskGrant): void {
+  const since = readCard(key)?.askSince
+  if (typeof since === 'number') writeCard(key, { askGrant: { ...grant, since } })
+}
+
 export function updateCard(key: string, change: (saved: Card | null) => Card | undefined): Card | null | undefined {
   return files.update(key, (saved): Card | undefined => {
     const next = change(saved)

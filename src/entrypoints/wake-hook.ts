@@ -169,8 +169,8 @@ function othersContext(sleeping: Entry[], running: Entry[] | null, others: Profi
   if (!rows.length) return null
   return (
     `Sessions of the other Claude profiles on this machine (not listed above: Claude Code knows only this ` +
-    `profile's). SendMessage to one by name goes through the board: it types the message in once the session ` +
-    `is free, waking it first if it sleeps, and the reply comes back the same way. A name this profile has too ` +
+    `profile's). SendMessage to one by name goes through the board: it types the message in, even while the ` +
+    `session works, waking it first if it sleeps, and the reply comes back the same way. A name this profile has too ` +
     `goes to this profile's session.\n${rows.join('\n')}`
   )
 }
@@ -361,6 +361,8 @@ interface Fit {
   profile: Profile
   pane?: string
   cwd?: string
+  /** MokuPilot's day session: it gets a message once it is free. */
+  day?: true
 }
 
 /**
@@ -369,8 +371,8 @@ interface Fit {
  *
  * SendMessage to `to` (lower case; `ref`, the hex after it, picks a session by the start of its id
  * when it has 8 or more), not a session of the caller's profile: when exactly one session of another
- * shown profile has the name, the board takes it (a reminder due now, typed in once the session is
- * free, signed with the caller's Claude name and a ref to answer to) and the native call is denied
+ * shown profile has the name, the board takes it (a reminder due now, typed in even while the session
+ * works, signed with the caller's Claude name and a ref to answer to) and the native call is denied
  * saying so; two or more are refused, listed; none: left to Claude Code. The caller's own running
  * sessions are Claude Code's, as its sleepers were the wake's. A running one counts only when herdr
  * runs it (GET /awake), so the board can type into it, or when it is MokuPilot's day session (#331),
@@ -407,7 +409,8 @@ async function sendElsewhere(
       if (!panes.length) {
         // Or MokuPilot's day session (#331), which herdr does not name: the board puts it in its inbox.
         day ??= raw?.mokupilot === false || !existsSync(join(homedir(), '.meeting-copilot')) ? null : await daySession()
-        if (day === s.sessionId) fits.set(s.sessionId, { name: s.name, profile, ...(s.cwd && { cwd: s.cwd }) })
+        if (day === s.sessionId)
+          fits.set(s.sessionId, { name: s.name, profile, day: true, ...(s.cwd && { cwd: s.cwd }) })
         continue
       }
       const pane = panes.length === 1 && typeof panes[0]?.pane === 'string' ? panes[0].pane : ''
@@ -439,10 +442,12 @@ async function queueElsewhere(
   set: NonNullable<ReturnType<typeof otherProfiles>>,
   own: { sessionId: string; name?: string }[],
 ): Promise<void> {
-  const [{ addEntry, schedulerRuns }, { cleanName, cleanText, MAX_TEXT }] = await Promise.all([
-    import('../adapters/schedule-store.ts'),
-    import('../core/schedule-rules.ts'),
-  ])
+  const [{ addEntry, schedulerRuns }, { cleanName, cleanText, MAX_TEXT }, { typedWhen, waitsUntilFree }] =
+    await Promise.all([
+      import('../adapters/schedule-store.ts'),
+      import('../core/schedule-rules.ts'),
+      import('../core/agent-send.ts'),
+    ])
   const text = cleanText(message, Number.POSITIVE_INFINITY)
   if (!text.trim()) return
   if (text.length > MAX_TEXT)
@@ -468,6 +473,7 @@ async function queueElsewhere(
   const ownProfile = profileForDir(set.list, set.ownDir)
   const replyTo = name && ownProfile && !ownProfile.hidden ? cleanText(`${name} [${sid.slice(0, 8)}]`) : ''
   const now = Date.now()
+  const there = { agent: 'claude', day: f.day }
   try {
     addEntry({
       key,
@@ -477,7 +483,7 @@ async function queueElsewhere(
       text,
       at: now,
       next: now,
-      idle: true,
+      ...(waitsUntilFree(there) && { idle: true }),
       by: 'agent',
       from: { key: sid, name },
       fromProfile: cleanName(ownProfile?.title ?? set.ownDir),
@@ -507,7 +513,7 @@ async function queueElsewhere(
   deny(
     `Queued for ${f.name} in profile ${f.profile.title} through the board (Claude Code reaches only this ` +
       `profile's sessions, so it did not send it): the board types it in as a board reminder from ` +
-      `${name || sid.slice(0, 8)} once ${f.name} is free, waking it first if it sleeps.${down} Do not send it ` +
+      `${name || sid.slice(0, 8)} ${typedWhen(there, f.name)}, waking it first if it sleeps.${down} Do not send it ` +
       `again. ${reply}`,
   )
 }
@@ -549,9 +555,9 @@ async function localOtherAgentsContext(payload: Record<string, unknown> | null):
     )
   return (
     `Other agent sessions on this machine (not listed above: Claude Code knows only Claude sessions). ` +
-    `SendMessage to one by name goes through the board: it types the message in once the session is free, waking ` +
-    `it first if it sleeps, and the reply comes back as a board reminder. Two with one name: add the ref in ` +
-    `brackets, as listed. \`board send "<name>" "<text>"\` does the same from a shell.\n${rows.join('\n')}`
+    `SendMessage to one by name goes through the board: it types the message in, for Claude Code and Codex ` +
+    `even while they work and for others once they are free, waking it first if it sleeps, and the reply ` +
+    `comes back as a board reminder. Two with one name: add the ref in brackets, as listed. \`board send "<name>" "<text>"\` does the same from a shell.\n${rows.join('\n')}`
   )
 }
 
@@ -578,9 +584,9 @@ async function nodesContext(
   if (!rows.length) return null
   return (
     `Sessions on the board's nodes, other computers (not listed above: Claude Code knows only this computer's). ` +
-    `SendMessage to one by name goes through the board: it types the message in once the session is free, waking ` +
-    `it first if it sleeps, and the reply comes back as a board reminder. Two with one name: add the ref in ` +
-    `brackets, as listed. \`board send "<name>" "<text>"\` does the same from a shell.\n${rows.join('\n')}`
+    `SendMessage to one by name goes through the board: it types the message in, for Claude Code and Codex ` +
+    `even while they work and for others once they are free, waking it first if it sleeps, and the reply ` +
+    `comes back as a board reminder. Two with one name: add the ref in brackets, as listed. \`board send "<name>" "<text>"\` does the same from a shell.\n${rows.join('\n')}`
   )
 }
 
@@ -658,7 +664,7 @@ async function sendToBoardTarget(named: string, input: Record<string, unknown>, 
     return deny(
       `Queued for ${localTarget.name} (${localTarget.agent}) through the board (Claude Code reaches only Claude ` +
         `sessions, so it did not send it): the board types it in as a board reminder from ` +
-        `${name || sid.slice(0, 8)} once ${localTarget.name} is free, waking it first if it sleeps.${down} Do not send it ` +
+        `${name || sid.slice(0, 8)} ${A.typedWhen(localTarget, localTarget.name)}, waking it first if it sleeps.${down} Do not send it ` +
         `again. The reply comes back the same way, as a board reminder from ${localTarget.name}.`,
     )
   }
@@ -702,7 +708,7 @@ async function sendToBoardTarget(named: string, input: Record<string, unknown>, 
   deny(
     `Queued for ${target.name} on node ${target.device} through the board (Claude Code reaches only this ` +
       `computer's sessions, so it did not send it): the board types it in as a board reminder from ` +
-      `${name || sid.slice(0, 8)} once ${target.name} is free, waking it first if it sleeps.${down} Do not send it ` +
+      `${name || sid.slice(0, 8)} ${A.typedWhen(target, target.name)}, waking it first if it sleeps.${down} Do not send it ` +
       `again. The reply comes back the same way, as a board reminder from ${target.name}.`,
   )
 }

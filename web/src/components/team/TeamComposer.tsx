@@ -3,7 +3,16 @@
 // the box: a new topic's fields (`header`), the message it answers, and `attachments` (#371: the
 // files that go with it); beside Send: `actions` (#371's attach button, New topic). Whether Send
 // is on is the parent's word (`canSend`), so a message of files alone can turn it on.
-import { type ReactNode, type Ref, useId, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  type Ref,
+  useId,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react'
 import { mentionAt } from '../../../../src/core/team-directory.ts'
 import { useMediaQuery } from '../../hooks/useMediaQuery.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
@@ -20,8 +29,13 @@ export interface TeamComposerProps {
   disabled: boolean
   /** Send is on: there is something to send and nothing in the way. */
   canSend: boolean
-  onChange(text: string): void
+  /** `box`: the textarea, when the words were typed into it. */
+  onChange(text: string, box?: HTMLTextAreaElement): void
   onSend(): void
+  /** A key in the box, before anything else does with it: true takes it. */
+  onBoxKey?(e: KeyboardEvent<HTMLTextAreaElement>): boolean
+  /** Between the box and Send: voice typing (#1680). */
+  tail?: ReactNode
   /** A word for Send other than the arrow (Start the topic): drawn as a button with that text. */
   sendLabel?: string
   sendTitle?: string
@@ -60,6 +74,8 @@ export function TeamComposer({
   attachments,
   actions,
   inputRef,
+  onBoxKey,
+  tail,
   mentions = [],
 }: TeamComposerProps) {
   const t = useT()
@@ -187,12 +203,13 @@ export function TeamComposer({
           {...(fits.length > 0 && { 'aria-controls': listId, 'aria-expanded': true })}
           {...(current >= 0 && { 'aria-activedescendant': `${listId}-${current}` })}
           onChange={e => {
-            onChange(e.target.value)
+            onChange(e.target.value, e.target)
             follow(e.target)
             setActive(0)
           }}
           onSelect={e => follow(e.currentTarget)}
           onKeyDown={e => {
+            if (onBoxKey?.(e)) return
             // The list after `@` (#832) takes Enter, Tab and Esc while it shows, and the arrows while it
             // holds something to pick.
             if (fits.length > 0 && !e.nativeEvent.isComposing) {
@@ -233,6 +250,7 @@ export function TeamComposer({
             if (ready) onSend()
           }}
         />
+        {tail}
         {sendLabel ? (
           <button
             type="button"
