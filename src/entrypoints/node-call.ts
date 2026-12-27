@@ -222,6 +222,13 @@ export async function forwardNodeCall(opts: ForwardNodeCallOptions): Promise<num
   }
   if (!answer) return fail('board', 'the board does not run on this computer: nothing was sent')
   if (answer.state === 'answered') {
+    if (opts.cmd === 'team' && opts.argv[0] === 'thread' && answer.code !== 0) {
+      const end = opts.argv.indexOf('--')
+      const flags = opts.argv.slice(1, end < 0 ? undefined : end)
+      const option = flags.find(a => a === '--last' || a === '--since') ?? (flags.includes('--mcp') ? 'MCP' : null)
+      if (option && answer.err.some(line => line.includes('board team thread <thread> [--json] [--read]')))
+        return fail('master_outdated', `board team thread ${option} needs a newer board: update the master board`)
+    }
     if (answer.code === UPLINK_REFUSED && answer.err.some(l => /is not taken from a node/i.test(l)))
       return fail(
         'master_outdated',

@@ -37,15 +37,29 @@ describe('team (#819)', () => {
     expect(argv({ op: 'roster' })).toEqual(['team', 'roster'])
     expect(argv({ op: 'inbox' })).toEqual(['team', 'inbox'])
     expect(argv({ op: 'inbox', unread: true, json: true })).toEqual(['team', 'inbox', '--unread', '--json'])
-    expect(argv({ op: 'thread', thread: '1a2b3c4d' })).toEqual(['team', 'thread', '--', '1a2b3c4d'])
+    expect(argv({ op: 'thread', thread: '1a2b3c4d' })).toEqual(['team', 'thread', '--mcp', '--', '1a2b3c4d'])
     expect(argv({ op: 'thread', thread: 'general:anna', read: true, json: true })).toEqual([
       'team',
       'thread',
+      '--mcp',
       '--json',
       '--read',
       '--',
       'general:anna',
     ])
+    expect(argv({ op: 'thread', thread: 'team', last: 2, since: '1234abcd' })).toEqual([
+      'team',
+      'thread',
+      '--mcp',
+      '--last',
+      '2',
+      '--since',
+      '1234abcd',
+      '--',
+      'team',
+    ])
+    expect(bad({ op: 'thread', thread: 'team', since: '--read' })).toContain('since')
+    expect(bad({ op: 'thread', thread: 'team', last: -1 })).toContain('last')
     expect(argv({ op: 'wait' })).toEqual(['team', 'wait'])
     // #832: the agents other boards let this one address; one person's after the --.
     expect(argv({ op: 'agents' })).toEqual(['team', 'agents'])

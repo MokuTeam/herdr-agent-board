@@ -34,7 +34,9 @@ import { answerForOwner, auditAnswer, type ServiceAnswersApp, serviceQuestions }
 import type { readTeamAttachment, TeamAttachmentRequest } from '../services/team-attachment-read.ts'
 import {
   Bad,
+  count,
   jsonRpcServer,
+  OUT_MAX,
   readArgv,
   str,
   TOOLS as THREAD_TOOLS,
@@ -215,7 +217,12 @@ export const HTTP_TOOLS = [
         message: { type: 'string', description: 'react: a message ref' },
         emoji: { type: 'string', description: 'react: the emoji' },
         remove: { type: 'boolean', description: 'react: take it back' },
-        read: { type: 'boolean', description: 'thread: mark it read' },
+        read: {
+          type: 'boolean',
+          description: 'thread: mark read unless held or automatically trimmed past unread messages',
+        },
+        last: { type: 'integer', minimum: 0, description: 'thread: the last n messages' },
+        since: { type: 'string', description: 'thread: messages after this message ref (takes precedence over last)' },
         unread: { type: 'boolean', description: 'inbox: only threads with unread messages' },
         json: { type: 'boolean', description: 'inbox, thread, wait: as JSON' },
         timeout: { type: 'integer', minimum: 1, maximum: TEAM_WAIT_MAX, description: 'wait: seconds, 50 by default' },
@@ -423,7 +430,23 @@ function teamArgv(a: Record<string, unknown>): string[] {
     return ['team', 'agents', ...(who ? ['--', who] : [])]
   }
   const thread = (): string => need(targetWord(a.thread, 'thread'), `${String(op)} needs thread: a ref from inbox`)
-  if (op === 'thread') return ['team', 'thread', ...json, ...(a.read === true ? ['--read'] : []), '--', thread()]
+  if (op === 'thread') {
+    const last = count(a.last, 'last')
+    const since = word(a.since, 'since')
+    if (a.since !== undefined && !since) throw new Bad('since needs a message ref')
+    // Carry the child runner's smaller limit through a node to the board that renders the thread.
+    return [
+      'team',
+      'thread',
+      '--mcp',
+      ...json,
+      ...(a.read === true ? ['--read'] : []),
+      ...(last ? ['--last', last] : []),
+      ...(since ? ['--since', since] : []),
+      '--',
+      thread(),
+    ]
+  }
   if (op === 'post') {
     const to = need(targetWord(a.to, 'to'), 'post needs to: a name, peer id or team')
     const title = flagValue(a.title, 'title')
@@ -793,8 +816,6 @@ export function callerEnv(
 const PROGRAM_FILE = { board: 'cli.ts', 'spawn-agent': 'spawn-agent.ts' } as const
 /** How long a call may run: spawn-agent waits for its session up to 120 s on its own. */
 const RUN_MS = { board: 120_000, 'spawn-agent': 180_000 } as const
-/** The most of a child's output kept, per stream. */
-const OUT_MAX = 256 * 1024
 
 const linesOf = (text: string): string[] => {
   const t = text.length > OUT_MAX ? `${text.slice(0, OUT_MAX)}\n(cut at ${OUT_MAX} characters)` : text
