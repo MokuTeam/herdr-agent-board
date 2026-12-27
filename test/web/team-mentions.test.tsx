@@ -436,7 +436,6 @@ describe("a message's leading mention, highlighted where it was written (#875)",
 })
 
 describe('a leading address read short (#1685)', () => {
-  const ME = VIEW.me.peer as string
   const read = shortReader(
     [...VIEW.roster, peer('C'.repeat(43), 'desk')],
     VIEW.me,
@@ -466,7 +465,6 @@ describe('a leading address read short (#1685)', () => {
     for (const text of ['@bob.nobody x', '@bob.reviewer x', '@me.other x', '@AnnaLee.ops x', '@Cleo.helper x'])
       expect(read(text)).toBeNull()
     expect(read('hi @AnnaLee.helper')).toBeNull()
-    expect(ME).toBeDefined()
   })
   test('the panel: the short address marked, the full one in its hint, in the list too; a quote of it', () => {
     const html = (agents: DirectoryList) =>
