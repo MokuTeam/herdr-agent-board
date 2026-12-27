@@ -776,17 +776,6 @@ export function joinTeam(team: { hub: string; name: string }): EditResult {
 }
 
 /**
- * The keys `team.services` of config.json names now (#1662), every entry's, also one the board takes
- * no card from; null when the file or the list cannot be read.
- */
-export function savedServiceKeys(): string[] | null {
-  const state = inspectConfigFile()
-  if (state.kind !== 'ok' || !isRecord(state.raw.team)) return null
-  const list = state.raw.team.services ?? []
-  return Array.isArray(list) ? list.flatMap(s => (isRecord(s) && typeof s.key === 'string' ? [s.key] : [])) : null
-}
-
-/**
  * Service agents (#819, core/team-services.ts): `change` gets the list as config.json has it and
  * gives the new one, written into `team.services` under the lock (dropped when empty). Refused when
  * the team is off: a service agent is one of the team's.
