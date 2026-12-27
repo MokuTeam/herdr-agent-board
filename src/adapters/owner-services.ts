@@ -14,7 +14,7 @@ import {
 import { validName } from '../core/team.ts'
 import { MAX_SERVICES } from '../core/team-services.ts'
 import { isRecord, readJson, updateJson } from './json-store.ts'
-import { stateDir } from './paths.ts'
+import { configDir, stateDir } from './paths.ts'
 import { audit } from './team-store.ts'
 
 interface Stored
@@ -66,6 +66,20 @@ const identityOf = (s: Stored): OwnerService => {
   }
 }
 export const ownerServices = (): OwnerService[] => read().map(identityOf)
+
+/** The keys of the saved list, or null when it cannot be read: who is gone is told only by a list that reads. */
+export const savedOwnerServiceKeys = (): string[] | null => readJson(file(), stored)?.map(s => s.key) ?? null
+
+/**
+ * The same for the team's service agents (#1662): every key `team.services` of config.json names,
+ * also one the board takes no card from; null when the file or the list cannot be read.
+ */
+export function savedServiceKeys(): string[] | null {
+  const team = readJson(join(configDir(), 'config.json'), isRecord)?.team
+  if (!isRecord(team)) return null
+  const list = team.services ?? []
+  return Array.isArray(list) ? list.flatMap(s => (isRecord(s) && typeof s.key === 'string' ? [s.key] : [])) : null
+}
 
 export function authenticateOwnerService(token: string): OwnerService | null {
   if (!tokenShape.test(token)) return null

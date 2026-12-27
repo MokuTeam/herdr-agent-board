@@ -13,7 +13,7 @@ import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, stat
 import { basename, join, sep } from 'node:path'
 import { archivedFiles, isArchived } from '../adapters/archive-store.ts'
 import { readCard } from '../adapters/cards.ts'
-import { ownerServices } from '../adapters/owner-services.ts'
+import { ownerServices, savedOwnerServiceKeys, savedServiceKeys } from '../adapters/owner-services.ts'
 import { configDir, stateDir, uploadsDir } from '../adapters/paths.ts'
 import { addEntry, listEntries, updateEntry } from '../adapters/schedule-store.ts'
 import { peekReads } from '../adapters/team-reads.ts'
@@ -81,6 +81,7 @@ import {
   withoutAddresses,
 } from '../core/team-directory.ts'
 import { validEmoji } from '../core/team-reactions.ts'
+import { isServiceKey } from '../core/team-services.ts'
 import type { Reads } from '../core/team-unread.ts'
 import type { DirectoryEntry } from '../core/team-wire.ts'
 import type { Config } from '../core/types.ts'
@@ -263,7 +264,7 @@ export interface TeamRouter {
    * that is not archived has the word as its handle or alias (#1656); an archived one's handle
    * gets a number, so it does not come back to it.
    */
-  publishAlias(key: string, name: string | null): { ok: true } | { ok: false; error: 'alias_taken' }
+  publishAlias(key: string, name: string | null): { ok: true } | { ok: false; error: 'alias_taken' | 'alias_service' }
   /**
    * Sends each peer its directory where it changed (#832): to every peer with a session it can
    * reach, and once more to one that had a list before (an empty list takes it back). Nothing is
@@ -598,6 +599,22 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
     const marked = plainWords(cfg.categories.find(c => c.id === hit.lane) ?? {}).includes(hit.word.toLowerCase())
     const offer = { lane: hit.lane, title: categoryInfo(cfg, hit.lane).title, word: hit.word }
     return { word: hit.word, check, ...(!marked && { offer }) }
+  }
+
+  const isService = (key: string): boolean => isServiceKey(key) || isOwnerServiceKey(key)
+
+  /**
+   * Whose words are free for an alias: an archived session, and a service no saved list names any
+   * more (#1662), which has no pane to archive. A list that cannot be read keeps its services.
+   */
+  function goneSessions(): (key: string) => boolean {
+    const archived = archivedFiles()
+    const team = savedServiceKeys()
+    const owner = savedOwnerServiceKeys()
+    return key => {
+      const saved = isServiceKey(key) ? team : isOwnerServiceKey(key) ? owner : null
+      return isArchived(archived, key) || (!!saved && !saved.includes(key))
+    }
   }
 
   function nameOf(key: string): string | null {
@@ -1048,11 +1065,11 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
 
     publishAlias(key, name) {
       const word = name?.toLowerCase()
-      const archived = archivedFiles()
+      const gone = goneSessions()
       const state = readDirectoryState()
       const others = [...Object.entries(state.handles), ...Object.entries(state.aliases)]
-      if (word && others.some(([k, v]) => k !== key && v.toLowerCase() === word && !isArchived(archived, k)))
-        return { ok: false, error: 'alias_taken' }
+      const holder = word && others.find(([k, v]) => k !== key && v.toLowerCase() === word && !gone(k))?.[0]
+      if (holder) return { ok: false, error: isService(holder) ? 'alias_service' : 'alias_taken' }
       changeDirectoryState(d => {
         const former = d.former ?? {}
         d.former = former
