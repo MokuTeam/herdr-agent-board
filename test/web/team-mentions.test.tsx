@@ -377,7 +377,7 @@ describe('an alias that is held (#1662)', () => {
     for (const [error, words] of [
       ['alias_service', 'a service has that address: it is free once the service is removed from its list'],
       ['alias_taken', 'another session has that address'],
-    ]) {
+    ] as const) {
       answers([409, { ok: false, error }])
       const toasts: string[] = []
       const source = teamSource({
