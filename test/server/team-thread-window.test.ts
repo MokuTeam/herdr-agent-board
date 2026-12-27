@@ -9,11 +9,12 @@ import { stateFolder } from '../support/tunnel-board.ts'
 
 const id = (n: number) => `${String(n).padStart(8, '0')}-0000-4000-8000-000000000001`
 const latest = '最後 · 100% C:\\two words\\файл'
-const key = 'team/general'
 
-async function setup(size = 120) {
+async function setup(size = 120, topic?: string) {
   const team = { hub: 'ws://127.0.0.1:1', name: 'Board fixture' }
   const peer = 'B'.repeat(43)
+  const scope = topic ? peer : 'team'
+  const key = `${scope}/${topic ?? 'general'}`
   const pair = await nodePair({
     masterCfg: { team },
     masterSetup(box) {
@@ -21,7 +22,11 @@ async function setup(size = 120) {
       mkdirSync(dir, { recursive: true })
       const put = (name: string, data: object) =>
         writeFileSync(join(dir, `team-${name}.json`), JSON.stringify({ v: 1, ...data }))
-      put('threads', { threads: { [key]: { scope: 'team', id: 'general', lastAt: 12345 } } })
+      put('threads', { threads: { [key]: { scope, id: topic ?? 'general', lastAt: 12345 } } })
+      if (topic) {
+        const draft = { id: id(500), to: peer, thread: { id: topic }, text: 'waiting', createdAt: 900 }
+        put('drafts', { drafts: { [draft.id]: draft } })
+      }
       put('reads', { since: 10, threads: {} })
       const block = `${'б'.repeat(145)}\n`.repeat(22)
       const messages = Array.from({ length: size }, (_, i) => ({
@@ -39,16 +44,40 @@ async function setup(size = 120) {
   await pair.waitDevice(node.id, d => d.link?.state === 'online', 10_000)
   boardConfig(node.box, node.url, { node: { id: node.id, port: node.doorPort, workRoot: node.box.dir } })
   boardConfig(pair.master.box, pair.master.url, { team })
-  const cli = async (board: typeof pair.master, ...args: string[]) => {
+  const run = async (board: typeof pair.master, ...args: string[]) => {
     const r = await board.box.run('cli', {
-      args: ['team', 'thread', 'team', ...args],
+      args,
       env: { CLAUDE_CODE_SESSION_ID: 's-server-1' },
     }).exited
     expect(r.code, r.stderr).toBe(0)
     return r.stdout
   }
-  return { node, master: pair.master, cli }
+  const cli = (board: typeof pair.master, ...args: string[]) =>
+    run(board, 'team', 'thread', topic ? key : 'team', ...args)
+  return { node, master: pair.master, cli, run }
 }
+
+test('#1687 --last keeps the newest message before an older waiting draft and more reopens the topic', async () => {
+  const { node, master, cli, run } = await setup(2, id(300))
+  const tail = JSON.parse(await cli(node, '--last', '1', '--json'))
+  expect(tail.lines.map((l: { text: string }) => l.text)).toEqual([latest, 'waiting'])
+  expect(tail.omitted).toBe(1)
+  const inbox = JSON.parse(await run(node, 'team', 'inbox', '--json'))
+  const ref = inbox.threads[0].ref
+  expect(ref).toBe('00000300')
+  expect(tail.more).toBe(`board team thread --json ${ref}`)
+  const full = JSON.parse(await run(master, ...tail.more.split(' ').slice(1)))
+  expect(full.key).toBe(tail.key)
+  expect(full.lines.map((l: { dir: string }) => l.dir)).toEqual(['in', 'in', 'draft'])
+  expect(full.lines.slice(1)).toEqual(tail.lines)
+  const mcp = await tool(node.url, 'team', { op: 'thread', thread: ref, last: 1, json: true }, { 'x-board-pane': 'p1' })
+  expect(mcp.error, mcp.text).toBe(false)
+  expect(JSON.parse(mcp.text)).toEqual(tail)
+  const text = await cli(node, '--last', '1')
+  expect(text.split('\n')[0]).toContain(`board team thread ${ref})`)
+  expect(text).toContain(latest)
+  expect(text.indexOf('waiting')).toBeGreaterThan(text.indexOf(latest))
+}, 30000)
 
 test('#1687 a short thread on a node prints exactly as on the main board', async () => {
   const { node, master, cli } = await setup(2)

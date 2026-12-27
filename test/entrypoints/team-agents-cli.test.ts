@@ -619,6 +619,13 @@ test('#1687 --since follows position, with only shown addresses seen and held me
     lines.push({ dir: 'out', id: Q, text: 'end', ts: '2026-02-01', ownAddressed: true })
     await expect(run('--since', Q)).rejects.toThrow('more than one')
     expect(marks).toHaveLength(1)
+    lines.splice(3, 1, { dir: 'draft', text: 'pending', ts: '2026-01-01' })
+    const last = JSON.parse(await run('--last', '1', '--json'))
+    expect(last).toMatchObject({ omitted: 2, lines: [{ dir: 'out', id: M }, { dir: 'draft' }] })
+    expect(JSON.parse(await run('--last', '0', '--json'))).toMatchObject({ omitted: 3, lines: [{ dir: 'draft' }] })
+    // Even when the link also drops a draft, only the three messages count as omitted.
+    lines.splice(3, 0, { dir: 'draft', text: 'a\n'.repeat(1998) })
+    expect((await run()).split('\n')[0]).toContain('3 earlier messages left out')
     lines.splice(0, lines.length, {
       dir: 'out',
       id: M,

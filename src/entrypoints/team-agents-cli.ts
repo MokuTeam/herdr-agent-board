@@ -538,7 +538,9 @@ export async function teamAgents(op: string, args: string[], ctx: Ctx): Promise<
     const words = [...flags.filter(a => a !== '--json' && a !== '--read' && a !== '--mcp'), ...after]
     if (words.length !== 1) throw new Error(`usage: ${AGENT_USAGE}`)
     const key = await threadKeyOf(ctx, words[0] ?? '')
-    if (ctx.canRead && !ctx.canRead(splitKey(key)?.scope ?? '', key))
+    const thread = splitKey(key)
+    if (!thread) throw new Error('no such thread')
+    if (ctx.canRead && !ctx.canRead(thread.scope, key))
       throw new Error('This Team thread has no lane shared with the owner service')
     // Read up to when the lines were asked for: what lands after is not marked unseen.
     const asked = Date.now()
@@ -555,24 +557,27 @@ export async function teamAgents(op: string, args: string[], ctx: Ctx): Promise<
           .filter(p => members.includes(p.peer))
           .map(p => printable(p.name))
           .join(', ')})`
-      : whoOf(ctx, splitKey(key)?.scope ?? '')
+      : whoOf(ctx, thread.scope)
     const lines = reply.lines.filter(isRecord)
+    // threadLines appends waiting drafts after all incoming and outgoing messages.
+    const messageCount = lines.findLastIndex(l => l.dir === 'in' || l.dir === 'out') + 1
     // As in thread show, --since wins. The displayed order need not be the order of arrival.
     const start =
       since !== undefined
         ? lines.indexOf(messageIn(lines, messageWord(since))) + 1
-        : Math.max(0, lines.length - (last ?? lines.length))
+        : Math.max(0, messageCount - (last ?? messageCount))
     const explicit = since !== undefined || last !== undefined
     const held = lines.some(l => l.held === true)
     const data = json ? threadData(key, reply.thread, lines, who, false, ctx.hideFilePaths) : null
     const parts = data
       ? null
       : framedParts(key, reply.thread, await shortLines(ctx, lines, agents.reply), agents.reply, who, ctx.hideFilePaths)
-    const ref = key === 'team/general' ? TEAM : key
-    const more = `board team thread ${json ? '--json ' : ''}${ref.startsWith('-') ? '-- ' : ''}${ref}`
+    const ref = threadRef(thread.scope, thread.id)
+    const more = `board team thread ${json ? '--json ' : ''}${ref}`
     // Read marks use this board's receipt time, never the time printed next to a message.
     let mark: number | undefined
     const render = (skip: number) => {
+      const omitted = Math.min(skip, messageCount)
       if (skip && read && mark === undefined) {
         const reads = peekReads()
         mark = reads && !storeMutes()(key) ? Math.max(reads.since, reads.threads[key] ?? 0) : Infinity
@@ -595,7 +600,7 @@ export async function teamAgents(op: string, args: string[], ctx: Ctx): Promise<
         const meta = {
           ...head,
           read: marked,
-          ...(skip && { omitted: skip, more, ...(read && { unreadOmitted: unread }) }),
+          ...(skip && { omitted, more, ...(read && { unreadOmitted: unread }) }),
           ...(read && skip && reason && { notRead: reason }),
         }
         const lines = all.slice(skip)
@@ -609,7 +614,7 @@ export async function teamAgents(op: string, args: string[], ctx: Ctx): Promise<
       }
       const body = parts?.messages.slice(skip) ?? []
       const notice = skip
-        ? `(${skip} earlier messages left out${read ? `, ${unread} unread` : ''}. Read all on the main board: ${more})\n`
+        ? `(${omitted} earlier messages left out${read ? `, ${unread} unread` : ''}. Read all on the main board: ${more})\n`
         : ''
       const suffix = !read ? '' : marked ? '\n\n(marked read)' : `\n\n(not marked read: ${reason})`
       return { text: notice + [parts?.header, ...body].join('\n') + suffix, marked }

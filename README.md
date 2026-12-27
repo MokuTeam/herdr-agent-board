@@ -4079,6 +4079,7 @@ board team agents [<name>]                # the agents teammates let you address
 Use `--last 10` for the last ten messages or `--since 9f8e7d6c` for those after a message in the
 thread. The ref is the one next to the time. If you give both, `--since` wins. An unknown or
 ambiguous ref is an error. The MCP `team` tool takes `last` and `since` on `thread` too.
+Waiting drafts follow the messages and count toward neither `--last` nor the number left out.
 
 On a node or through MCP, a long thread starts with the number of earlier messages left out and
 the command for reading them in the main board's terminal. JSON stays one document (`omitted` and
