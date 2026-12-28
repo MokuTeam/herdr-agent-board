@@ -2,11 +2,12 @@
 // which session is open, the usage popover, the toasts, cards the user moved, sessions busy and
 // the page's edits to the board until the next one comes in; sessions on their way to the
 // archive, and those back from it.
+import type { BoardCategory } from '../../../src/core/payload.ts'
 import type { ColumnId, Item, LaunchView } from '../../../src/core/types.ts'
 import { type AttentionItem, recordView, type Seen } from '../models/attention.ts'
 import { type BoardEdit, type BoardEdits, NO_EDITS, withEdit } from '../models/board-edits.ts'
 import { NO_MOVES, type PendingMoves, settleMoves, withMove, withoutMove } from '../models/board-view.ts'
-import { type LanePicks, onlyLane, parseLanes, toggledLane, withLane } from '../models/lane-picks.ts'
+import { groupPicks, type LanePicks, onlyLane, parseLanes, toggledLane, withLane } from '../models/lane-picks.ts'
 import { keepsLocal } from '../models/launch.ts'
 
 /** A toast's button (Return, after an archive), which also closes it. */
@@ -96,7 +97,8 @@ export interface BoardUi {
 export type BoardAction =
   /** That lane alone ('all': every lane): "Show only", a digit key. */
   | { type: 'filter'; id: string }
-  /** A click on the lanes control: the lane joins those on show or leaves them ('all': every lane). */
+  | { type: 'pickGroup'; group: string; categories: BoardCategory[] }
+  /** Select a member alone from a group, otherwise toggle it ('all': every lane). */
   | { type: 'toggleLane'; id: string }
   /** The lane joins those on show unless it is on show already (a session started there). */
   | { type: 'showLane'; id: string }
@@ -114,7 +116,7 @@ export type BoardAction =
   | { type: 'toastHide'; token: number }
   | { type: 'move'; key: string; cat: string | null; column: ColumnId | null; sub?: string | null; at: number }
   | { type: 'unmove'; key: string }
-  | { type: 'settle'; items: Item[]; launches?: LaunchView[]; now: number }
+  | { type: 'settle'; categories?: BoardCategory[]; items: Item[]; launches?: LaunchView[]; now: number }
   | { type: 'busy'; key: string; label: string | null }
   | { type: 'edit'; edit: BoardEdit }
   | { type: 'launched'; launch: LaunchView }
@@ -170,6 +172,8 @@ export function boardUi(state: BoardUi, action: BoardAction): BoardUi {
   switch (action.type) {
     case 'filter':
       return { ...state, filter: onlyLane(action.id) }
+    case 'pickGroup':
+      return { ...state, filter: groupPicks(action.group, action.categories) }
     case 'toggleLane':
       return { ...state, filter: toggledLane(state.filter, action.id) }
     case 'showLane': {
@@ -232,17 +236,20 @@ export function boardUi(state: BoardUi, action: BoardAction): BoardUi {
       // its own launches once the board has them (or they waited too long for it); a session gone
       // from the board (in the archive), or there still long after (the server said no), and a
       // card back from the archive that never came.
+      const filter =
+        state.filter.group && action.categories ? groupPicks(state.filter.group, action.categories) : state.filter
       const moves = settleMoves(state.moves, action.items, action.now)
       const launched = settledLaunches(state.launched, action.launches, action.now)
       const archiving = settledArchiving(state.archiving, action.items, action.now)
       const flyBack = keptSince(state.flyBack, action.now, FLY_BACK_MS)
-      return moves === state.moves &&
+      return filter === state.filter &&
+        moves === state.moves &&
         state.edits === NO_EDITS &&
         launched === state.launched &&
         archiving === state.archiving &&
         flyBack === state.flyBack
         ? state
-        : { ...state, moves, edits: NO_EDITS, launched, archiving, flyBack }
+        : { ...state, filter, moves, edits: NO_EDITS, launched, archiving, flyBack }
     }
     case 'busy':
       return { ...state, busy: withBusy(state.busy, action.key, action.label) }

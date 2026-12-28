@@ -144,12 +144,13 @@ const rowOf = (nodes: Node[], id: string): Element =>
 
 /**
  * The lanes without their "+ folder", on both sides: the old page's bare field (`.path-add`), and
- * the React row's, the new-session window's folder field with its note and its columns, which the
+ * the React row's group and the new-session window's folder field with its note and its columns, which the
  * old page never had (its tests, at the end, run the React row alone).
  */
 function withoutFolderField(nodes: Node[]): Node[] {
   const field = (n: Node) =>
-    n.kind === 'element' && ['path-add', 'cat-folder', 'field-note', 'folder-cols'].some(c => hasClass(n, c))
+    n.kind === 'element' &&
+    ['cat-group', 'path-add', 'cat-folder', 'field-note', 'folder-cols'].some(c => hasClass(n, c))
   return nodes
     .filter(n => !field(n))
     .map(n => (n.kind === 'element' ? { ...n, children: withoutFolderField(n.children) } : n))
@@ -556,8 +557,24 @@ function liveRow(category: BoardCategory, profiles: { id: string; title: string 
   )
   const select = el.querySelector('.cat-profile select')
   if (!select) throw new Error('no usual profile')
-  return { world, select, posts }
+  return { world, select, posts, el }
 }
+
+test('a configured lane saves and clears its group on blur', async () => {
+  const { world, el, posts } = liveRow(proj, profileChoices(PROFILES))
+  const input = el.querySelector('.cat-group input')
+  if (!input) throw new Error('no group field')
+  input.value = '  Garden  '
+  await world.fire(input, 'focusout')
+  expect(posts).toEqual([{ op: 'update', id: proj.id, group: 'Garden' }])
+  const saved = liveRow({ ...proj, group: 'Garden' }, profileChoices(PROFILES))
+  const field = saved.el.querySelector('.cat-group input')
+  if (!field) throw new Error('no group field')
+  expect(field.value).toBe('Garden')
+  field.value = ''
+  await saved.world.fire(field, 'focusout')
+  expect(saved.posts).toEqual([{ op: 'update', id: proj.id, group: '' }])
+})
 
 describe('a lane’s usual profile', () => {
   test('two shown profiles: a configured lane offers its usual profile; a pick saves it', async () => {
@@ -581,6 +598,7 @@ describe('a lane’s usual profile', () => {
       'cat-sub',
       'field-note',
       'folder-cols',
+      'cat-group',
       'cat-profile',
       'palette',
     ])
@@ -712,6 +730,9 @@ const NO_ROW: Omit<RowHandlers, 'folder'> = {
   titleKey() {},
   titleBlur() {},
   profile() {},
+  async group() {
+    return true
+  },
   plainName() {},
 }
 
@@ -888,6 +909,7 @@ describe('a lane’s "+ folder": the new-session window’s folder field', () =>
       'cat-sub',
       'field-note',
       'folder-cols',
+      'cat-group',
       'palette',
     ])
     expect(canonical(elementsIn(row).slice(2, 4))).toBe(

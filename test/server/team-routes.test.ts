@@ -714,6 +714,7 @@ describe('#367 the switch "Confirm with a passkey", off by default', () => {
       categories: [
         { id: 'other', title: 'Other', color: 'gray' },
         { id: 'video', title: 'Clips', color: 'red' },
+        { id: 'fern', title: 'Fern', color: 'green', group: 'Garden' },
       ],
       team: { hub: hub.url.replace(/\/v1$/, ''), name: 'me' },
     }))
@@ -726,6 +727,12 @@ describe('#367 the switch "Confirm with a passkey", off by default', () => {
     }
   })
   afterAll(() => hub.stop())
+
+  test('Team sees lane ids and titles without their groups', async () => {
+    const agents = (await (await fetch(`${url}/api/team/agents`)).json()) as { lanes: { id: string; title: string }[] }
+    expect(agents.lanes.find(c => c.id === 'fern')).toEqual({ id: 'fern', title: 'Fern' })
+    expect(JSON.stringify(agents)).not.toContain('Garden')
+  })
 
   test('off: Send, a held draft, trust and every widening go at once, as before #224 (no 403, no 428)', async () => {
     expect(await answer(fetch(`${url}/api/team/passkeys`))).toEqual([200, { passkeys: [], required: false }])

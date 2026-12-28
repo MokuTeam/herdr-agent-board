@@ -2473,6 +2473,15 @@ an hour to sleep, when it is on). The board's entries are files, and the board k
   So is a sleep once the session is free (`board sleep --when-free`): see
   [Several to sleep at once](#several-to-sleep-at-once).
 
+## Lane groups
+
+In Categories, give several lanes the same **Group** name (up to 40 characters), or clear the
+field to take a lane out. In `config.json` this is an optional `"group": "Garden"` on each lane.
+The web board shows the group where its first lane was. Its badge counts cards waiting for you,
+even while you have another group selected. Pick a group to show its lanes, then a lane to narrow
+the view, or All to clear it. The pick follows the name as lanes join or leave. When the last
+lane leaves or the name disappears, the board shows All. Groups do not change Team sharing.
+
 ## Sub-lanes
 
 Off unless you turn them on (#1251), in Settings → Sub-lanes on the computer's own page, or with

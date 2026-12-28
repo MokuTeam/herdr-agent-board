@@ -148,6 +148,9 @@ export function categoryInfo(cfg: Pick<Config, 'categories'>, id: string): Categ
   return { id, color: 'gray', paths: [], ...found, title: found?.title ?? builtinTitle(id) }
 }
 
+// The same short title in hand-written settings and the Categories panel. Only lanes have one.
+export const laneGroup = (value: unknown): string => (typeof value === 'string' ? value.trim().slice(0, 40) : '')
+
 /** Lane id shape accepted by launch requests and `spawn-agent --lane`. */
 export const LANE_ID = /^[a-z0-9][a-z0-9_-]{0,31}$/
 
