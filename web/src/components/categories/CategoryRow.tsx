@@ -1,4 +1,4 @@
-// One lane in the categories editor: its handle (drag to reorder: hooks/useRowReorder.ts), its
+// Settings under a project in the categories editor: its
 // color (a click opens the swatches), its title (saved when the field is left), how many sessions
 // are in it, delete (the first click asks), its id, the folders that sort sessions in with the
 // field that adds one (the new-session window's folder field: lane-folder.ts) and, with two
@@ -107,7 +107,9 @@ export function CategoryRow({ category: c, count, edit, onPicked, folders, subCo
         pick(s) {
           setPicked({ hex: s.hex, base: c })
           onPicked()
-          void edit({ op: 'update', id: c.id, color: s.name })
+          void edit({ op: 'update', id: c.id, color: s.name }).then(ok => {
+            if (!ok) setPicked(old => (old?.base === c && old.hex === s.hex ? null : old))
+          })
         },
         removePath: p => void edit({ op: 'update', id: c.id, paths: withoutPath(c, p) }),
         add: () => void edit({ op: 'create', id: c.id, title: c.title }),
@@ -141,9 +143,11 @@ export function CategoryRow({ category: c, count, edit, onPicked, folders, subCo
             return
           }
           setTitle({ text: value, focused: false, base: c })
-          void edit({ op: 'update', id: c.id, title: next })
+          void edit({ op: 'update', id: c.id, title: next }).then(ok => {
+            if (!ok) setTitle(old => (!old?.focused && old?.base === c ? null : old))
+          })
         },
-        group: group => edit({ op: 'update', id: c.id, group }),
+        group: group => edit({ op: 'move', id: c.id, group, before: null }),
         profile: id => void edit({ op: 'update', id: c.id, profile: id }),
         plainName: (word, on) => void edit({ op: 'plain-name', id: c.id, word, on }),
         folder: lane,

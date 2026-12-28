@@ -84,6 +84,13 @@ beforeAll(async () => {
   if (!globalThis.CSS?.escape) {
     g.CSS = { escape: (text: string) => text }
   }
+  // jsdom has no top layer. Make dialog buttons focusable as in a modal.
+  win.HTMLDialogElement.prototype.showModal = function () {
+    this.open = true
+  }
+  win.HTMLDialogElement.prototype.close = function () {
+    this.open = false
+  }
   // jsdom has no layout. Record whether a notification scrolled before the sheet committed.
   ;(win.HTMLElement as typeof HTMLElement).prototype.scrollIntoView = function (this: HTMLElement) {
     this.dataset.scrolled = this.classList.contains('selected') ? 'after' : 'before'
@@ -281,6 +288,13 @@ describe('the board', () => {
     const root = document.documentElement
     root.dataset.look = 'terminal'
     try {
+      // jsdom has no top layer. Make dialog buttons focusable as in a modal.
+      win.HTMLDialogElement.prototype.showModal = function () {
+        this.open = true
+      }
+      win.HTMLDialogElement.prototype.close = function () {
+        this.open = false
+      }
       // jsdom has no layout. Give the visible rows and cards an offset parent.
       for (const el of page.all('.lane-grid, .card')) Object.defineProperty(el, 'offsetParent', { value: page.host })
       await act(async () => page.one('[data-key="w1"]').focus())
@@ -436,9 +450,54 @@ describe('the board', () => {
 })
 
 describe('the categories panel', () => {
-  const list = (focus: { id: string; part?: 'subs' } | null = null) => (
+  const list = (focus: { id: string; part?: 'subs' } | null = { id: 'acme' }) => (
     <CategoriesPanel open={false} focus={focus} onClose={() => {}} onOpen={() => {}} />
   )
+
+  test('a move from the menu is one edit, and failure restores focus and the original group', async () => {
+    const data = on()
+    data.categories = [{ ...ACME, group: 'Studio' }, OTHER]
+    const page = await mount(list(null), data)
+    const calls = answers([409, { ok: false, error: 'Busy' }])
+    const source = '.cat-project[data-id="acme"]'
+    const more = `${source} .cat-more`
+    expect(page.one(`${source} .cat-settings`).hidden).toBe(true)
+    await page.click(`${source} .cat-summary`)
+    expect(page.one(`${source} .cat-settings`).hidden).toBe(false)
+    await page.click(more)
+    await key(page.one('.cat-actions button'), 'ArrowDown')
+    expect(document.activeElement?.textContent).toBe('No group')
+    await page.click('.cat-actions button[aria-pressed="false"]')
+    expect(sent(calls)).toEqual([['/api/categories', 'POST', '1', { op: 'move', id: 'acme', group: '', before: null }]])
+    expect(page.one(source).closest('.cat-section')?.getAttribute('data-group')).toBe('Studio')
+    expect(page.one('.cat-error').textContent).toContain('Could not save')
+    expect(document.activeElement).toBe(page.one(more))
+    await act(async () => page.root.unmount())
+  })
+
+  test('a group starts locally, can be renamed and removed without creating any settings', async () => {
+    const page = await mount(list(null), on())
+    const calls = answers()
+    await page.click('.cat-new-group')
+    await type(page.one('.cat-menu input'), 'First')
+    const submit = () =>
+      act(async () => {
+        page.one('.cat-menu form').dispatchEvent(new win.Event('submit', { bubbles: true, cancelable: true }))
+      })
+    await submit()
+    expect(page.one('.cat-section-title strong').textContent).toBe('First')
+    await page.click('.cat-section-title .cat-more')
+    await page.click('.cat-actions button')
+    await type(page.one('.cat-menu input'), 'Second')
+    await submit()
+    expect(page.one('.cat-section-title strong').textContent).toBe('Second')
+    await page.click('.cat-section-title .cat-more')
+    await page.click('.cat-remove')
+    await page.click('.cat-remove')
+    expect(page.all('.cat-section-title')).toHaveLength(0)
+    expect(calls).toEqual([])
+    await act(async () => page.root.unmount())
+  })
 
   test('each sub-lane with its count; delete asks first, then sends, its sessions back to the lane', async () => {
     const toasts: string[] = []
