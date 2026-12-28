@@ -67,6 +67,7 @@ export type LaneOption = {
   sub?: true
   alwaysShow?: boolean
   parts?: true
+  parentGroup?: string
   group?: true
   memberOf?: string
   waiting?: number
@@ -99,6 +100,7 @@ export function laneOptions(
     // own frame, including empty parts so the first addition is visible.
     if (!filter.group && filter.at(-1)?.split('/')[0] === c.id) {
       lane.parts = true
+      if (c.group) lane.parentGroup = groupId(c.group)
       delete lane.memberOf
     }
     const parent = lane.parts ? c.id : lane.memberOf

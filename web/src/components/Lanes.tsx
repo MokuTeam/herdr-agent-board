@@ -111,11 +111,12 @@ function fitGroups(el: HTMLElement, phone: boolean, last: string | undefined, st
     const keep = members.find(b => b.dataset.id === last) ?? members.find(selected) ?? members[0]
     const group = frame.querySelector<HTMLElement>('[data-group],[data-parts]')?.dataset.id
     if (!keep || !group) return null
-    const pins = row.filter(node => node.hasAttribute('data-pinned'))
-    const others = row.length > 2 + pins.length
+    // The route back to the group is a top-level control, like a pin. Fit parts in the remaining space.
+    const reserved = row.filter(node => node.matches('[data-pinned],.lane-ancestor'))
+    const others = row.length > 2 + reserved.length
     const outside = others ? width(el.querySelector('.lane-others')) : 0
     let used = width(row[0] ?? null) + gap + natural(frame) + outside + (outside ? gap : 0)
-    for (const pin of pins) used += width(pin) + gap
+    for (const node of reserved) used += width(node) + gap
     if (others) used += width(frame.querySelector('.lane-switch'))
     fitTabs(members, keep, el.clientWidth, used, frame.querySelector('.lane-projects'), omit)
     return { group, hidden: omit }
@@ -134,6 +135,7 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
   const pinCount = options?.filter(o => o.alwaysShow).length ?? 0
   const stacked = !!(twoRows && grouped && !folded)
   const framed = !stacked && !!options?.some(o => o.memberOf)
+  const parent = framed && project?.parentGroup ? options?.find(o => o.id === project.parentGroup) : undefined
   const [layout, setLayout] = useState<Compact | null>(null)
   useLaneFades(control)
   const lit = litLanes(picked)
@@ -141,7 +143,7 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
 
   // A plain row keeps its original desktop overflow and phone scroll behavior.
   const optionKey =
-    (framed || stacked ? JSON.stringify([lit, t.lang]) : '') +
+    (framed || stacked ? JSON.stringify([lit, t.lang, parent?.id]) : '') +
     (options ? options.map(o => `${o.id}:${o.title}:${o.waiting ?? ''}:${o.memberOf ?? ''}`).join('|') : '')
   // biome-ignore lint/correctness/useExhaustiveDependencies: optionKey tracks option titles/count
   useLayoutEffect(() => {
@@ -205,10 +207,12 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
   const hiddenActive =
     visibleCount !== null && options ? options.slice(visibleCount).some(o => lit.includes(o.id)) : false
   // Picking a group changes the menu itself. Close it so the next open has the new lanes.
-  const menuPick = (id: string) => {
+  const menuPick = (id: string, origin?: HTMLButtonElement) => {
     onPick(id)
     // A menu anchor may disappear with its group. Keep keyboard focus on the new selection.
     requestAnimationFrame(() => {
+      // A second key can already have focused the next tab before this frame.
+      if (origin && document.activeElement !== document.body && document.activeElement !== origin) return
       const buttons = control.current?.querySelectorAll<HTMLElement>('button[data-id]:not([hidden])')
       if (!buttons) return
       const target =
@@ -246,7 +250,14 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
   const compact = framed && layout?.group ? layout : null
   const others =
     compact && options
-      ? options.filter(o => !o.alwaysShow && o.id !== 'all' && o.id !== compact.group && o.memberOf !== compact.group)
+      ? options.filter(
+          o =>
+            !o.alwaysShow &&
+            o.id !== 'all' &&
+            o.id !== parent?.id &&
+            o.id !== compact.group &&
+            o.memberOf !== compact.group,
+        )
       : []
   const tab = (o: LaneOption, overflowed: boolean) => {
     const active = lit.includes(o.id)
@@ -273,6 +284,7 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
           overflowed && 'lane-over',
           o.sub && (!project || project.id !== o.memberOf) && 'lane-sub',
           back && 'lane-back',
+          o === parent && 'lane-ancestor',
         )}
         data-id={o.id}
         data-group={o.group ? '' : undefined}
@@ -284,7 +296,8 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
         hidden={overflowed}
         onClick={e => {
           // Opening a project moves its tab to another parent. Restore keyboard focus there.
-          if (!e.detail && (project || options?.some(p => p.sub && p.id.startsWith(`${o.id}/`)))) menuPick(o.id)
+          if (!e.detail && (project || options?.some(p => p.sub && p.id.startsWith(`${o.id}/`))))
+            menuPick(o.id, e.currentTarget)
           else onPick(o.id)
         }}
       >
@@ -382,7 +395,11 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
     <>
       {/* biome-ignore lint/a11y/useSemanticElements: group keeps horizontal flex sizing without fieldset min-inline-size */}
       <div
-        className={classNames('lane-tabs', framed && 'lane-open')}
+        className={classNames(
+          'lane-tabs',
+          framed && 'lane-open',
+          framed && (parent || (picked.group && options?.some(o => o.sub))) && 'lane-path',
+        )}
         id="lanes"
         role="group"
         aria-label={t('tb.lanes')}
@@ -390,7 +407,9 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
         ref={control}
       >
         {options?.map((o, idx) => {
-          if (o.memberOf) return null
+          // Move the existing group tab beside its open project, including when that project is pinned.
+          // Siblings keep their own tabs when space permits and stay in the other-lanes menu otherwise.
+          if (o === parent || (o.memberOf && o.memberOf !== parent?.id)) return null
           const hidden = compact
             ? o.id !== 'all' && o.id !== compact.group
             : !framed && visibleCount !== null && idx >= visibleCount
@@ -402,11 +421,13 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
               </Fragment>
             )
           if (!o.group && !o.parts) return tab(o, hidden)
-          const members = options.filter(m => m.memberOf === o.id)
+          // Returning to a group must expose its other projects before drilling into any parts.
+          const members = options.filter(m => m.memberOf === o.id && !(picked.group && m.sub))
           const open = members.length > 0
           const omitted = members.filter(m => compact?.hidden.has(m.id))
           return (
             <Fragment key={o.id}>
+              {o.parts && parent && tab(parent, false)}
               <span className={open ? 'lane-frame' : 'lane-closed'} hidden={open && hidden}>
                 {tab(o, hidden)}
                 {open && menu('lane-switch', compact?.group === o.id ? others : [])}

@@ -2521,7 +2521,9 @@ in place. Before the first addition, an absent key keeps the old behavior, inclu
 `board cat a/b` selecting lane `ab`. An explicit `"subLanes": false` or `"subLanes": { "on": false }`
 hides the menu item and leaves stored parts inactive. Existing enabled boards need no changes.
 
-Pick a group, then a project to see its parts in the same kind of frame. With **Two rows** the
+In **One row**, pick a group and then a project. The group tab stays just before the project's
+frame as extra parts move into **More**. Pick the group tab to return to its projects, or the
+left arrow on a phone to show all categories. With **Two rows** the
 parts appear below the project. **All** in the lower row shows the whole project. The main
 **All** keeps the usual tabs for parts with sessions. The project's own cards come first,
 followed by a band for each part across all status columns. Click a band's name to fold it.
