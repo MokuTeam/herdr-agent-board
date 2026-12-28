@@ -1938,7 +1938,7 @@ export async function startServer({
     // The edge log, every link event read from the transcripts (adapters/edge-log.ts); this computer only.
     ...linksRoutes(board),
     ...fsRoutes(htmlTickets),
-    ...uploadRoutes(),
+    ...uploadRoutes(session => (board.stale() ? undefined : board.items().find(i => i.session === session))),
     revealRoute(board, events, reveals, word => threadReveal({ cfg }, events, threadShown, word), revealUp),
     settingsRoute(),
     // Settings → Watches, Decisions, Away journal (#596), on this computer only.

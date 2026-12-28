@@ -96,7 +96,7 @@ export type ActionResult =
       /** Held, with `busy`: Claude waits there for its usage limit to reset, so nothing but the user's own goes in. */
       limit?: true
       unsent?: true
-      code?: 'stale'
+      code?: 'stale' | 'file'
       wakeBusy?: boolean
       herdrDown?: boolean
       wakeFailed?: true
@@ -1065,6 +1065,7 @@ export async function send(
     codexRun,
     stillOpen,
     allowedNow,
+    prepareText,
   }: {
     free?: boolean
     draft?: boolean
@@ -1086,10 +1087,20 @@ export async function send(
     stillOpen?: (() => boolean) | undefined
     /** The same for what must be asked elsewhere, a node's confirmation (#1647). */
     allowedNow?: () => Promise<boolean>
+    /** Resolve closed-profile attachments only after a wake and the final input checks. */
+    prepareText?: () => Promise<string>
   } = {},
 ): Promise<ActionResult> {
   if (item.projectMasterOffline) return { ok: false, error: t('projectMaster.offline') }
-  const text = String(message ?? '').trim()
+  let text = String(message ?? '').trim()
+  const prepared = async () => {
+    try {
+      if (prepareText) text = await prepareText()
+      return null
+    } catch {
+      return { ok: false, code: 'file', error: t('msg.err.copy') } as const
+    }
+  }
   if (!text) return { ok: false, error: t('err.emptyMessage') }
   const changed = (): Extract<ActionResult, { ok: false }> => ({
     ok: false,
@@ -1105,7 +1116,8 @@ export async function send(
   const closed = (): ActionResult => ({ ok: false, closed: true, error: t('svc.undelivered') })
   if (item?.day) {
     if (allowedNow && !(await allowedNow())) return closed()
-    return stillOpen && !stillOpen() ? closed() : toDay(item, text)
+    if (stillOpen && !stillOpen()) return closed()
+    return (prepareText && (await prepared())) || toDay(item, text)
   }
   // Being moved to the other agent (#1117): nothing typed, it waits as for a session at work.
   if (item?.key && switchUnderWay(item.key))
@@ -1353,6 +1365,10 @@ export async function send(
     // Asked once more after the screen reads above.
     if (allowedNow && !(await allowedNow())) return closed()
     if (stillOpen && !stillOpen()) return closed()
+    if (prepareText) {
+      const error = await prepared()
+      if (error) return error
+    }
     // This read and prompt are separate CLI calls, not an atomic identity check and send.
     // A leading dash would be read as an option by the herdr CLI.
     prompting = true
@@ -1378,6 +1394,7 @@ export type UrgentResult =
       ok: false
       error: string
       why: string
+      code?: 'file'
       busy?: boolean
       dialog?: boolean
       draft?: boolean
@@ -1390,7 +1407,12 @@ export type UrgentResult =
  * even mid-turn, preserving multi-line text and file paths. Sleeping sessions, unsupported
  * harnesses, open dialogs, and input-box drafts fall back to the normal queue.
  */
-export async function sendUrgent(deps: Deps, item: Item, message: string): Promise<UrgentResult> {
+export async function sendUrgent(
+  deps: Deps,
+  item: Item,
+  message: string,
+  prepareText?: () => Promise<string>,
+): Promise<UrgentResult> {
   if (item.projectMasterOffline) {
     const error = t('projectMaster.offline')
     return { ok: false, error, why: error, unsupported: true }
@@ -1409,7 +1431,12 @@ export async function sendUrgent(deps: Deps, item: Item, message: string): Promi
   }
   if (item.sleeping) return { ok: false, error: `${item.name} is asleep`, why: 'session is asleep' }
 
-  const r = await send(deps, item, text, { free: false, draft: true, requireAgent: 'claude' })
+  const r = await send(deps, item, text, {
+    free: false,
+    draft: true,
+    requireAgent: 'claude',
+    ...(prepareText && { prepareText }),
+  })
   if (r.ok) return { ok: true }
   const why = r.dialog
     ? 'dialog open'
@@ -1421,6 +1448,7 @@ export async function sendUrgent(deps: Deps, item: Item, message: string): Promi
   return {
     ok: false,
     error: r.error,
+    ...(r.code === 'file' && { code: 'file' as const }),
     why,
     ...(r.busy && { busy: true }),
     ...(r.dialog && { dialog: true }),

@@ -25,16 +25,18 @@
 // Made by server/app.ts only once config.json has `nodes`.
 
 import { createHash } from 'node:crypto'
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { readCard } from '../../adapters/cards.ts'
 import { claimReply, isReply, peekReply, releaseReply, spendReply } from '../../adapters/closed-store.ts'
 import { readProfilesConfig } from '../../adapters/config-file.ts'
+import { readAttachment } from '../../adapters/incoming.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { createDeviceStore, type DeviceStore } from '../../adapters/node-store.ts'
 import { markedNote } from '../../adapters/owner-services.ts'
 import { pace, pause } from '../../adapters/pacing.ts'
+import { stateDir } from '../../adapters/paths.ts'
 import { currentPresence, setPresence } from '../../adapters/presence-store.ts'
 import { addEntry, getEntry, listEntries, removeEntry } from '../../adapters/schedule-store.ts'
 import { postUpload } from '../../adapters/send-files.ts'
@@ -472,10 +474,31 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
     return masterPath
   }
 
-  const threadFileResolver = (device: string) => {
+  const threadFileResolver = (device: string, session?: string) => {
     const deadline = Date.now() + 6_000
     return (file: ThreadFile, masterPath: string) => {
       const left = deadline - Date.now()
+      if (session) {
+        const link = o.links.link(device)
+        if (!link || left < 500) throw new Error('attachment unavailable')
+        const bytes = readAttachment(masterPath, stateDir())
+        if (bytes.length !== file.size) throw new Error('attachment unavailable')
+        const sha = createHash('sha256').update(bytes).digest('hex')
+        return postUpload(
+          (p, init) => link.fetch(p, init),
+          '/api/upload',
+          file.name,
+          bytes,
+          {
+            'x-sha256': sha,
+            'x-incoming-session': session,
+          },
+          Math.min(FILE_MS, left),
+        ).then(result => {
+          if (!result.ok || !result.incoming) throw new Error('attachment unavailable')
+          return result.path
+        })
+      }
       return left < 500
         ? Promise.resolve(masterPath)
         : pushThreadFile(device, file, masterPath, Math.min(FILE_MS, left))
@@ -826,7 +849,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
         err: l => err.push(l),
         sendOut: (thread, entry) => sendOut(thread, entry),
         ...((sub === 'show' || sub === 'brief') && {
-          resolveFile: threadFileResolver(id),
+          resolveFile: threadFileResolver(id, shut ? call.session : undefined),
         }),
         ...(verdictSelf && { self: verdictSelf }),
         ...(cases && { cases }),
@@ -991,8 +1014,10 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
     const make = (msg: string) => planSend({ targets, to, message: msg, from, own, now })
     let plan = make(parsed.message)
     if ('error' in plan) return failed(plan.error)
+    const incoming = parsed.files.length && o.find(plan.target.key)?.closed
+    let attachments: string[] | undefined
     if (parsed.files.length) {
-      if (plan.target.device === id) {
+      if (!incoming && plan.target.device === id) {
         plan = make(appendSendFiles(parsed.message, parsed.files))
       } else {
         const msgErr = checkSendFilesMessage(parsed.message)
@@ -1000,8 +1025,8 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
         const [f] = call.files
         if (call.files.length !== 1 || !f) return failed('files do not match the call')
         if (f.size > MAX_UPLOAD) return failed(sendTooBig(f.size))
-        const targetLink = plan.target.device !== null ? o.links.link(plan.target.device) : null
-        if (plan.target.device !== null && targetLink?.state().state !== 'online')
+        const targetLink = !incoming && plan.target.device !== null ? o.links.link(plan.target.device) : null
+        if (!incoming && plan.target.device !== null && targetLink?.state().state !== 'online')
           return failed(`node ${plan.target.device} is offline: files could not be delivered`)
         const bytes = await pullBytes(id, call.id, f, MAX_UPLOAD)
         if (bytes === null) return null
@@ -1017,7 +1042,11 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
             )
           : storeUploadBytes(bytes, 'send.tar', { unpack: true })
         if (!res.ok) return failed(res.error)
-        plan = make(appendSendFiles(parsed.message, res.paths ?? [res.path], res.path))
+        if (incoming) {
+          if (!res.paths?.length || res.paths.some(p => !lstatSync(p).isFile())) return failed('attachment unavailable')
+          attachments = res.paths
+          Object.assign(plan.entry, { attachments })
+        } else plan = make(appendSendFiles(parsed.message, res.paths ?? [res.path], res.path))
         if ('error' in plan && !targetLink) rmSync(res.path, { recursive: true, force: true })
       }
       if ('error' in plan) return failed(plan.error)
@@ -1032,6 +1061,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
       const r = await (o.sendUrgent ?? deliverUrgent)({
         target: plan.target,
         prompt,
+        ...(attachments && { attachments }),
         port,
         offline: offlineOf(targets),
       })
@@ -1062,12 +1092,16 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
   async function agentsRun(argv: readonly string[], selfKey?: string): Promise<UplinkResult> {
     const { agentViewsOf, formatAgentLines, targetsOf } = await import('../../core/agent-send.ts')
     const own = nodesConfig(o.cfg.nodes, hostname())?.id ?? ''
-    const targets = targetsOf(visibleItems(), own)
+    const items = visibleItems()
+    const targets = targetsOf(items, own)
     const offline = offlineOf(targets)
     // One view a line (#639): a result's line is cut at RESULT_LINE_MAX, which one array of a
     // few hundred cards would pass; the lines joined are the same JSON array.
     if (argv.includes('--json')) {
-      const views = agentViewsOf(targets, { ...(selfKey && { selfKey }), offline }).map(v => JSON.stringify(v))
+      const closed = new Set(items.filter(item => item.closed).map(item => item.key))
+      const views = agentViewsOf(targets, { ...(selfKey && { selfKey }), offline }).map(v =>
+        JSON.stringify(closed.has(v.key) ? { ...v, closed: true } : v),
+      )
       return { code: 0, out: ['[', ...views.map((v, i) => (i < views.length - 1 ? `${v},` : v)), ']'], err: [] }
     }
     const lines = formatAgentLines(targets, { ...(selfKey && { selfKey }), own, offline, now: Date.now() })

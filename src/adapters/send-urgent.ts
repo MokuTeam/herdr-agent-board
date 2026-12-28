@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { canSendNowAgent, labelOf, type Target } from '../core/agent-send.ts'
 import { isRecord } from './json-store.ts'
 import { knobMs } from './pacing.ts'
+import { pushAttachments } from './send-files.ts'
 
 export type DeliverUrgentResult =
   | { ok: true }
@@ -30,6 +31,7 @@ const refusedConnection = (err: unknown): boolean => {
 export async function deliverUrgent(o: {
   target: Target
   prompt: string
+  attachments?: string[]
   port: number
   offline?: ReadonlySet<string>
   fetchFn?: (url: string, init?: RequestInit) => Promise<Response>
@@ -44,17 +46,35 @@ export async function deliverUrgent(o: {
     return { ok: false, queue: true, why: `node ${o.target.device} is offline` }
 
   const doFetch = o.fetchFn ?? fetch
+  let files = o.attachments
+  if (files && o.target.device) {
+    try {
+      files = await pushAttachments(
+        files,
+        doFetch,
+        `http://127.0.0.1:${o.port}/api/upload?key=${encodeURIComponent(o.target.key)}`,
+      )
+    } catch {
+      return { ok: false, queue: false, error: 'attachment unavailable' }
+    }
+  }
   const timeoutMs = o.timeoutMs ?? knobMs('BOARD_NODE_SEND_MS', DEFAULT_TIMEOUT_MS)
   try {
     const res = await doFetch(`http://127.0.0.1:${o.port}/api/session/${encodeURIComponent(o.target.key)}/urgent`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-board': '1' },
-      body: JSON.stringify({ text: o.prompt, session: o.target.session, requestId: randomUUID() }),
+      body: JSON.stringify({
+        text: o.prompt,
+        session: o.target.session,
+        requestId: randomUUID(),
+        ...(files && { files }),
+      }),
       signal: AbortSignal.timeout(timeoutMs),
     })
     const raw: unknown = await res.json().catch(() => null)
     const data = isRecord(raw) ? raw : {}
     if (res.ok && data.ok === true) return { ok: true }
+    if (data.code === 'file') return { ok: false, queue: false, error: 'attachment unavailable' }
     if (data.deliveryUnknown === true) {
       return {
         ok: false,

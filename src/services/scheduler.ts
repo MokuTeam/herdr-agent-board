@@ -61,6 +61,7 @@ import { type FSWatcher, mkdirSync, watch } from 'node:fs'
 import { beginReport, deferReport, followReport, settleReport, verifyReport } from '../adapters/call-receipts.ts'
 import { readCard } from '../adapters/cards.ts'
 import { codexRunIn, type HerdrSnapshot, herdr } from '../adapters/herdr.ts'
+import { incomingUploads } from '../adapters/incoming.ts'
 import { dayPredecessors } from '../adapters/mokupilot-day.ts'
 import { nameForCwd, nameScript } from '../adapters/name-for-cwd.ts'
 import { knobMs } from '../adapters/pacing.ts'
@@ -76,6 +77,7 @@ import {
 } from '../adapters/schedule-store.ts'
 import { serviceAnswer } from '../adapters/service-answers.ts'
 import { switchUnderWay } from '../adapters/switch-records.ts'
+import { appendSendFiles } from '../core/agent-send.ts'
 import { AGY_AGENT } from '../core/agy.ts'
 import { busyForIdle } from '../core/board.ts'
 import { CODEX_AGENT, isCodexItem, isCodexSession, sameCodexRun } from '../core/codex.ts'
@@ -220,7 +222,8 @@ const NOT_BEHIND_DRAFT = { draftId: undefined, draftSince: undefined, held: unde
 type StuckAs = { why?: string; atOnce?: boolean }
 
 /** A plain one-off reminder, which goes in one prompt with others due beside it (#306). */
-const joins = (e: ScheduleEntry): boolean => !e.kind && !e.cron && !e.receipt && e.decision === undefined
+const joins = (e: ScheduleEntry): boolean =>
+  !e.kind && !e.cron && !e.receipt && !e.attachments?.length && e.decision === undefined
 /** What only the session it is for can take, so it does not follow a MokuPilot day to its next conversation (#1498). */
 const OWN_KINDS: ReadonlySet<unknown> = new Set(['restart', 'sleep', 'verify', TURN_RESUME_KIND, CONTINUATION_KIND])
 const followsDay = (e: ScheduleEntry): boolean =>
@@ -278,6 +281,7 @@ export type RemoteSent =
       /** What it was to answer is not open there any more (#1402): nothing typed. */
       closed?: true
       beforeSend?: true
+      code?: 'file'
       /** Why the node holds a continuation (#1397, continuationHeld), busy too. An older node says only that. */
       held?: ContinuationHold
       /** Another Codex is in the pane there of the one it was for (`codexRun`, #1342). */
@@ -309,6 +313,7 @@ export interface RemoteDelivery {
     text: string,
     o: {
       requestId: string
+      attachments?: string[]
       idle: boolean
       noWake: boolean
       draft?: boolean
@@ -485,6 +490,12 @@ export function startScheduler({
           (e.why !== CODEX_DELIVERY_UNKNOWN || delivered.get(e.id) === e.next),
       )
       const due = ready.filter(e => !flying.has(e.key) && (!tried(e) || remoteWoke(e)))
+      // The session can take other messages while an attachment is unavailable. Retry
+      // those entries last, least recently tried first, so a second file gets its turn too.
+      if (due.some(e => e.why === 'attachment')) {
+        const priority = (e: ScheduleEntry) => (e.why === 'attachment' ? (numberOf(e.tried) ?? 1) : 0)
+        due.sort((a, b) => priority(a) - priority(b))
+      }
       const workdeskReminders = workdeskSleeperReminders(deps)
       if (!due.length && !workdeskReminders.length) return
       // The quiet window (core/quiet-window.ts): due runs wait for its end, not counted as waiting,
@@ -503,7 +514,11 @@ export function startScheduler({
       const headBlocked = (e: ScheduleEntry): boolean =>
         ready.some(
           earlier =>
-            earlier.key === e.key && isBefore(earlier, e) && earlier.why !== 'asleep' && (!earlier.idle || !!e.idle),
+            earlier.key === e.key &&
+            isBefore(earlier, e) &&
+            earlier.why !== 'asleep' &&
+            earlier.why !== 'attachment' &&
+            (!earlier.idle || !!e.idle),
         )
       // Fresh: whether a session sleeps or works decides what happens now.
       let native: HerdrSnapshot | undefined
@@ -789,7 +804,7 @@ export function startScheduler({
   /**
    * The plain reminders due for `item` in the same minute as `entry`, with the same `idle`, that go
    * with it as one prompt (#306). Only one-off reminders join: a cron entry, a restart, a sleep, a
-   * call's results and a retry-safe report go on their own, as do one that waits for the session to
+   * call's results, a file send and a retry-safe report go on their own, as do one that waits for the session to
    * wake (`noWake`) and one that would go to another session (another profile's in its pane).
    * Claude sessions only: another agent (pi) gets each in a prompt of its own, as before.
    */
@@ -964,9 +979,12 @@ export function startScheduler({
           // Woken in another pane (a pi session whose own was gone, #178): the message goes there.
           const pane = r.ok && r.pane ? r.pane : item.pane
           const at = Date.now()
-          const text = continuation
+          const prompt = continuation
             ? continuationPrompt(veiledContinuation(entry, item))
             : batch.map(e => promptOf(veiledEntry(e, item), at)).join('\n')
+          // A file send travels alone. Only that entry can be held by its copy failure.
+          const files = entry.attachments
+          const text = files?.length && !item.closed ? appendSendFiles(prompt, files) : prompt
           // Codex takes one entry a prompt (alongside), so what is typed is this entry's.
           const typed = verifyDelivery && !continuation && !entry.receipt ? codexTyped(text, item.session, at) : null
           if (typed && !holdCodexDelivery(entry, now, typed)) return
@@ -982,6 +1000,10 @@ export function startScheduler({
           const may = () =>
             !batch.some(stale) && batch.every(e => !e.asked || !isConfirm(e.asked) || confirmPermits(e.key, e.asked))
           r = await send(deps, { ...item, sleeping: false, pane }, text, {
+            ...(files?.length &&
+              item.closed && {
+                prepareText: async () => appendSendFiles(prompt, await incomingUploads(item, files, entry.id)),
+              }),
             ...(batch.some(e => e.asked || e.decision !== undefined) && { stillOpen: may }),
             free: !!entry.idle,
             draft: true,
@@ -1046,12 +1068,31 @@ export function startScheduler({
       }
       if (r.deliveryUnknown) return
       if (r.replaced) return lost(entry, now)
+      if (r.code === 'file' && entry.attachments?.length) return waitForFile(entry, now)
       why = whyNot(r)
       if (why === 'draft') draftId = r.draftId
     }
     for (const e of batch)
       wait(e, now, why, !item, item && draftId ? sinceFields(e, item, draftId, now) : NOT_BEHIND_DRAFT, stuck)
     if (item && draftId) tellSenders(item, now, why)
+  }
+
+  /** A failed copy holds just its entry. Persist the notice marker across retries and restarts. */
+  function waitForFile(entry: ScheduleEntry, now: number): void {
+    const from = sentBy(entry)
+    let attachmentTold = entry.attachmentTold === true
+    if (from && from.key !== entry.key && !attachmentTold) {
+      try {
+        // No name, path or message text, so even a closed sender may read this notice.
+        const text = t('sched.attachment.told', { id: entry.id })
+        tell(from, withLimit(text, patience(), t), now, { alert: false })
+        attachmentTold = true
+      } catch (err) {
+        log(`schedule: attachment notice: ${messageOf(err)}`)
+      }
+    }
+    wait(entry, now, 'attachment', false, { ...NOT_BEHIND_DRAFT, attachmentTold })
+    plan(0)
   }
 
   /** Keep the reason visible and the work queued even past scheduleWaitMin (#1689). */
@@ -1260,6 +1301,7 @@ export function startScheduler({
     const r = await via.send(entry.key, text, {
       // An owner service's answer (#1402) keeps one id over all its tries: a reply lost on the way, and
       // the node answers the next one without typing it again.
+      ...(entry.attachments && { attachments: entry.attachments }),
       requestId: entry.asked ? entry.id : `${entry.id}-${entry.next}`,
       idle: !!entry.idle,
       noWake: entry.noWake === true,
@@ -1335,6 +1377,10 @@ export function startScheduler({
     }
     // Offline hold time never counts against scheduleWaitMin once the node is back.
     const base = entry.why === NODE_OFFLINE_WHY ? { ...entry, tried: undefined } : entry
+    if (r.code === 'file' && entry.attachments?.length) {
+      waitForFile(base, now)
+      return true
+    }
     // Behind unsent text in the node's input box (#1327): held and told as a session of this board is.
     // One in Codex's update question (#1342) waits for a dialog there, though a "when free" entry hears "busy".
     const asked = remoteItem && r.busy ? stuckInUpdate(remoteItem, 'dialog') : undefined
@@ -1636,7 +1682,9 @@ export function startScheduler({
       updateEntry(entry.id, e => ({
         ...e,
         ...extra,
-        ...stretchFields(e, say, { now, step, limit: stuckMs(), atOnce: stuck.atOnce === true }),
+        ...(why === 'attachment'
+          ? NO_STRETCH
+          : stretchFields(e, say, { now, step, limit: stuckMs(), atOnce: stuck.atOnce === true })),
         // A line on a stuck session (#1389) is worth one wake that fails, not one a tick: then it waits.
         ...(e.alert === true && stuck.atOnce && { noWake: true }),
         pendingSince: e.pendingSince ?? now,
@@ -1880,7 +1928,7 @@ export function startScheduler({
   }
 
   /** A line for whoever sent an entry, once it is free; a sleeping one is not woken for it. */
-  function tell(from: SessionRef, text: string, now: number, more: { behind?: string } = {}): void {
+  function tell(from: SessionRef, text: string, now: number, more: { behind?: string; alert?: false } = {}): void {
     addEntry(
       {
         key: from.key,
