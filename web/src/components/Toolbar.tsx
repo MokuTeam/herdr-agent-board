@@ -118,7 +118,7 @@ export function Toolbar({
   const collapse = useToolbarCollapse(filters, true)
   useCollapse(filters, collapse.collapsed)
   const parts = data && summaryParts(data.items, t)
-  const heads = data ? columnHeads(data.columns, visible, ui.filter, categoryOf, t, ui.moves, subsOf) : []
+  const heads = data ? columnHeads(data.columns, visible, ui.filter, categoryOf, t, ui.moves, subsOf, categories) : []
   useColumnWidths(narrowIdle(ui) ? heads.map(h => (h.id === 'idle' ? { ...h, vacant: true } : h)) : heads)
 
   useEffect(() => {
@@ -330,6 +330,8 @@ export function Toolbar({
             onPick={id => {
               const tab = lanes?.find(o => o.id === id)
               if (data && tab?.group) dispatch({ type: 'pickGroup', group: tab.title, categories: data.categories })
+              else if (tab?.alwaysShow && (ui.filter.group || ui.filter.length > 1 || ui.filter[0] !== id))
+                dispatch({ type: 'filter', id })
               else dispatch({ type: 'toggleLane', id })
             }}
             picks={picks}

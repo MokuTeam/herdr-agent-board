@@ -324,6 +324,14 @@ export function boardActions(deps: ActionDeps): BoardMenuActions {
     newSession: (ctx, from) => deps.newSession(ctx, from),
     cats: (id, part) => (part ? deps.openCategories(id, part) : deps.openCategories(id)),
     filter: id => dispatch({ type: 'filter', id }),
+    alwaysShow: async (id, alwaysShow) => {
+      if (!deps.canEdit()) return toast(deps.t()('live.off'), true)
+      try {
+        await api.post('/api/categories', { op: 'update', id, alwaysShow })
+      } catch (err) {
+        toast(errorText(err, deps.t()), true)
+      }
+    },
     sleepers: () => dispatch({ type: 'toggleSleepers' }),
     search: () => document.getElementById('search')?.focus(),
     copy,

@@ -9,7 +9,7 @@
 // - Phone drawer button (#rail-toggle) invokes onOpenDrawer and reflects railAlert.
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test'
 import { JSDOM } from 'jsdom'
-import { act } from 'react'
+import { act, useRef } from 'react'
 import type { BoardDevice, BoardPayload } from '../../src/core/payload.ts'
 import type { SegmentPicks } from '../../web/src/hooks/useSegmentPicks.ts'
 
@@ -661,4 +661,80 @@ test('digit targets in one and two rows, with two independent All buttons', asyn
   await draw(true, [], false)
   expect(q('.lane-rows')).toBeNull()
   expect(digits()).toEqual(['all', ...cats.map(c => c.id)])
+})
+
+test('phone edge fades follow the replacement strip after returning from two rows', async () => {
+  world.phone = true
+  const root = createRoot(need('#root'))
+  mounted.push(() => act(async () => root.unmount()))
+  const options = [
+    { id: 'all', title: 'All', n: 2 },
+    { id: 'group:Bay', title: 'Bay', n: 2, group: true as const },
+  ]
+  for (const twoRows of [true, false]) {
+    await act(async () =>
+      root.render(
+        <I18nProvider lang="en">
+          <Lanes options={options} picked={[]} twoRows={twoRows} onPick={() => {}} />
+        </I18nProvider>,
+      ),
+    )
+  }
+  const strip = need('#lanes')
+  Object.defineProperty(strip, 'scrollWidth', { value: strip.clientWidth + 120 })
+  strip.scrollLeft = 120
+  strip.dispatchEvent(new dom.window.Event('scroll'))
+  expect(strip.classList.contains('fade-start')).toBe(true)
+  strip.scrollLeft = 0
+  strip.dispatchEvent(new dom.window.Event('scroll'))
+  expect(strip.classList.contains('fade-end')).toBe(true)
+  expect(strip.classList.contains('fade-start')).toBe(false)
+})
+
+test('the pinned tab stays after All in a compact frame and in the upper row', async () => {
+  world.phone = true
+  world.lanesWidth = 340
+  const root = createRoot(need('#root'))
+  mounted.push(() => act(async () => root.unmount()))
+  const options = [
+    { id: 'all', title: 'All', n: 4 },
+    { id: 'fog', title: 'Fog', n: 1, alwaysShow: true },
+    { id: 'group:Bay', title: 'Bay', n: 2, group: true as const },
+    { id: 'pier', title: 'Pier', n: 1, memberOf: 'group:Bay' },
+    { id: 'sea', title: 'Sea', n: 1, memberOf: 'group:Bay' },
+    { id: 'hill', title: 'Hill', n: 1 },
+  ]
+  for (const twoRows of [false, true]) {
+    await act(async () =>
+      root.render(
+        <I18nProvider lang="en">
+          <Lanes options={options} picked={['sea']} twoRows={twoRows} onPick={() => {}} />
+        </I18nProvider>,
+      ),
+    )
+    const visible = [...document.querySelectorAll<HTMLElement>('#lanes [data-id]:not([hidden])')].map(b => b.dataset.id)
+    expect(visible.slice(0, 3)).toEqual(['all', 'fog', 'group:Bay'])
+    expect(visible).toContain('sea')
+    expect(need('[data-id=fog]').getAttribute('aria-label')).toContain('Pinned')
+  }
+})
+
+test('scroll listeners move when the same ref points at a new strip', async () => {
+  const { useLaneFades } = await import('../../web/src/hooks/useLaneFades.ts')
+  function Strip({ rows }: { rows: number }) {
+    const ref = useRef<HTMLDivElement>(null)
+    useLaneFades(ref)
+    return <div id="lanes" key={rows} ref={ref} />
+  }
+  const root = createRoot(need('#root'))
+  mounted.push(() => act(async () => root.unmount()))
+  await act(async () => root.render(<Strip rows={2} />))
+  const old = need('#lanes')
+  await act(async () => root.render(<Strip rows={1} />))
+  for (const el of [old, need('#lanes')]) {
+    Object.defineProperty(el, 'scrollWidth', { value: el.clientWidth + 120 })
+    el.scrollLeft = 120
+    el.dispatchEvent(new dom.window.Event('scroll'))
+    expect(el.classList.contains('fade-start')).toBe(el !== old)
+  }
 })

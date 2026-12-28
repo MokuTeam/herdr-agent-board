@@ -21,7 +21,7 @@ import { oldCode, oldFunction } from './old-app.ts'
 // ---------------------------------------------------------------- the page
 
 export const PAGE = `<div id="page">
-<div class="toolbar"><button id="tb-button">Categories</button><input id="search" type="search">
+<div class="toolbar"><button id="tb-button">Categories</button><button id="lane-tab" class="lane-tab" data-id="acme">Acme</button><input id="search" type="search">
   <div class="columns-head"><div class="col-head" data-col="work" id="head-work"><span class="t" id="head-work-t">Working</span></div><div class="col-head vacant" data-col="idle" id="head-idle"><span class="t" id="head-idle-t">Idle</span></div></div></div>
 <main class="board" id="board">
   <section class="lane" data-cat="acme" id="lane-acme">
@@ -72,7 +72,7 @@ function rects(el: FakeElement): RectBox | null {
 const MENUS_MERGE = 'b2c5afa'
 
 const categories = [
-  { id: 'acme', title: 'Acme', color: '#007AFF' },
+  { id: 'acme', title: 'Acme', color: '#007AFF', configured: true },
   { id: 'other', title: 'Other', color: '#8E8E93' },
 ]
 
@@ -158,6 +158,7 @@ function boardOf(s: BoardScene, log: string[], menu: unknown): BoardMenuDeps & {
     newSession: note('do.newSession'),
     cats: note('do.cats'),
     filter: note('do.filter'),
+    alwaysShow: note('do.alwaysShow'),
     sleepers: note('do.sleepers'),
     search: note('do.search'),
     copy: note('do.copy'),

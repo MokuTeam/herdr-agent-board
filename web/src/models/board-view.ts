@@ -4,7 +4,7 @@
 // has them has one row of columns for its own cards and one per sub-lane.
 import type { BoardCategory, BoardDevice } from '../../../src/core/payload.ts'
 import type { ColumnId, Item } from '../../../src/core/types.ts'
-import { type LanePicks, laneShown, pickedSubs } from './lane-picks.ts'
+import { type LanePicks, laneShown, pickedSubs, pinnedLanes } from './lane-picks.ts'
 import { profileShown } from './profiles.ts'
 
 export type CategoryLook = { id: string; title: string; color: string }
@@ -234,6 +234,7 @@ export function lanesOf(
   moves: PendingMoves,
   view?: IdleView,
 ): LaneView[] {
+  const pins = pinnedLanes(filter, board.categories)
   const on = board.subLanes === true
   const searching = !!view?.query.trim()
   const narrow = view && narrowIdle(view)
@@ -263,7 +264,7 @@ export function lanesOf(
       title,
       color,
       items,
-      shown: laneShown(filter, id),
+      shown: laneShown(filter, id, pins),
       columns: columnsOf(subs.length ? items.filter(it => !partOf(it)) : items),
       ...(subs.length > 0 && {
         subs: subs.map(({ id, title, color }) => {

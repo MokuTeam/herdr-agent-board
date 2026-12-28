@@ -31,7 +31,7 @@ import {
 } from '../models/archive-view.ts'
 import { catOf, subOf } from '../models/board-view.ts'
 import { hasNodes } from '../models/devices.ts'
-import { itemShown } from '../models/lane-picks.ts'
+import { itemShown, pinnedLanes } from '../models/lane-picks.ts'
 import { onNodePage } from '../models/master-owned.ts'
 import { pickedProfile, profileShown } from '../models/profiles.ts'
 import { reducedMotion, Spring } from '../models/spring.ts'
@@ -487,12 +487,13 @@ export function useArchive(): Archive {
       const { data, ui } = board
       if (!data) return []
       const profile = pickedProfile(ui.profile, data.profiles)
+      const pins = pinnedLanes(ui.filter, data.categories)
       const items = data.items.filter(
         it =>
           !isArchiving(it.key) &&
           (lane
             ? catOf(ui.moves, it) === lane
-            : itemShown(ui.filter, catOf(ui.moves, it), data.subLanes ? subOf(ui.moves, it) : null)) &&
+            : itemShown(ui.filter, catOf(ui.moves, it), data.subLanes ? subOf(ui.moves, it) : null, pins)) &&
           profileShown(profile, it),
       )
       return tidyList(items, days, data.schedules ?? [])

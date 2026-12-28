@@ -7,7 +7,7 @@ import type { ColumnId, Item, Translator } from '../../../src/core/types.ts'
 import { type Seen, unseenResult } from './attention.ts'
 import { colOf, type PendingMoves } from './board-view.ts'
 import { liveCount } from './helper-model.ts'
-import { groupId, itemShown, type LanePicks } from './lane-picks.ts'
+import { groupId, itemShown, type LanePicks, pinnedLanes } from './lane-picks.ts'
 
 type CategoryOf = (item: Item) => string
 /** A card's sub-lane (#1251), given only while sub-lanes are on. */
@@ -42,8 +42,8 @@ export function summaryParts(items: Item[], t: Translator): SummaryPart[] {
 export const summaryText = (parts: SummaryPart[]): string => parts.map(p => `${p.n} ${p.text}`).join(' · ')
 
 /** Whether the lanes control shows a card: its lane, or its sub-lane while `subOf` is given (#1251). */
-const shownBy = (filter: LanePicks, categoryOf: CategoryOf, subOf?: SubOf) => (it: Item) =>
-  itemShown(filter, categoryOf(it), subOf ? subOf(it) : null)
+const shownBy = (filter: LanePicks, categoryOf: CategoryOf, subOf?: SubOf, pins?: ReadonlySet<string>) => (it: Item) =>
+  itemShown(filter, categoryOf(it), subOf ? subOf(it) : null, pins)
 
 /** Cards on show that need the user: questions, and results not viewed yet. */
 export function attentionCount(
@@ -52,8 +52,9 @@ export function attentionCount(
   categoryOf: CategoryOf,
   viewed: Seen,
   subOf?: SubOf,
+  categories: BoardCategory[] = [],
 ): number {
-  const shown = shownBy(filter, categoryOf, subOf)
+  const shown = shownBy(filter, categoryOf, subOf, pinnedLanes(filter, categories))
   return visible.filter(it => !it.launchOnly && shown(it) && (it.column === 'me' || unseenResult(it, viewed))).length
 }
 
@@ -64,6 +65,7 @@ export type LaneOption = {
   n: number
   color?: string
   sub?: true
+  alwaysShow?: boolean
   group?: true
   memberOf?: string
   waiting?: number
@@ -86,7 +88,8 @@ export function laneOptions(
   const tabs = (c: BoardCategory): LaneOption[] => {
     const own = visible.filter(i => categoryOf(i) === c.id)
     const lane: LaneOption = { id: c.id, title: c.title, n: own.length, ...(c.color && { color: c.color }) }
-    if (c.group) {
+    if (c.alwaysShow) lane.alwaysShow = true
+    else if (c.group) {
       lane.memberOf = groupId(c.group)
       lane.waiting = waiting(own)
     }
@@ -101,6 +104,9 @@ export function laneOptions(
     return [lane, ...subs]
   }
   const options: LaneOption[] = [{ id: 'all', title: t('all'), n: visible.length }]
+  // Pins keep their membership and count, but their tab appears just once, outside the frame.
+  const pins = categories.filter(c => c.alwaysShow).flatMap(tabs)
+  options.push(...pins.filter(o => !o.sub), ...pins.filter(o => o.sub))
   // One tab at the first member, with the others beside it when any member is picked.
   const groups = new Map<string, BoardCategory[]>()
   for (const c of categories) {
@@ -111,14 +117,14 @@ export function laneOptions(
   }
   for (const c of categories) {
     if (!c.group) {
-      if (visible.some(i => categoryOf(i) === c.id) || picked(c.id)) options.push(...tabs(c))
+      if (!c.alwaysShow && (visible.some(i => categoryOf(i) === c.id) || picked(c.id))) options.push(...tabs(c))
       continue
     }
     const members = groups.get(c.group)
     if (!members || members[0] !== c) continue
     const cards = visible.filter(i => members.some(m => m.id === categoryOf(i)))
     options.push({ id: groupId(c.group), title: c.group, group: true, n: cards.length, waiting: waiting(cards) })
-    if (members.some(m => picked(m.id))) options.push(...members.flatMap(tabs))
+    if (members.some(m => picked(m.id))) options.push(...members.filter(m => !m.alwaysShow).flatMap(tabs))
   }
   return options
 }
@@ -143,8 +149,9 @@ export function columnHeads(
   t: Translator,
   moves: PendingMoves,
   subOf?: SubOf,
+  categories: BoardCategory[] = [],
 ): ColumnHead[] {
-  const shown = visible.filter(shownBy(filter, categoryOf, subOf))
+  const shown = visible.filter(shownBy(filter, categoryOf, subOf, pinnedLanes(filter, categories)))
   return columns.map(c => ({
     id: c.id,
     title: t(`col.${c.id}`),

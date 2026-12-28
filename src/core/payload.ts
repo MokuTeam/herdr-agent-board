@@ -35,6 +35,8 @@ export interface BoardCategory {
   fallback: boolean
   /** A named pick in the web board's lane tabs (#1692). */
   group?: string
+  /** Show alongside a pick on the web board (#1708). */
+  alwaysShow?: boolean
   /** The lane's usual profile, when the config gives it one. */
   profile?: string
   /** Words of its names marked everyday ones (#1676). */

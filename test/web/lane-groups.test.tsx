@@ -2,9 +2,10 @@ import { expect, test } from 'bun:test'
 import { translator } from '../../src/core/i18n/translator.ts'
 import type { BoardCategory } from '../../src/core/payload.ts'
 import { Lanes } from '../../web/src/components/Lanes.tsx'
+import { lanesOf } from '../../web/src/models/board-view.ts'
 import { type LanePicks, lanesText, litLanes } from '../../web/src/models/lane-picks.ts'
 import { formStart } from '../../web/src/models/launch-form.ts'
-import { attentionCount, laneOptions } from '../../web/src/models/toolbar.ts'
+import { attentionCount, columnHeads, laneOptions } from '../../web/src/models/toolbar.ts'
 import { boardUi, initialUi } from '../../web/src/state/board-ui.ts'
 import { board, item, renderInBoard } from './support/board.tsx'
 import { findAll, hasClass } from './support/markup.ts'
@@ -127,5 +128,32 @@ test('the frame stops at the next lane, with separate group and member counts', 
     '2 need you',
     '1 needs you',
     '1 needs you',
+  ])
+})
+
+test('pinned categories stay visible across picks and reloads without joining the filter', () => {
+  const cats = categories.map(c => ({ ...c, alwaysShow: c.id === 'mist' || c.id === 'rose' }))
+  const shown = (filter: LanePicks) =>
+    lanesOf({ categories: cats, columns: [] }, items, filter, initial().moves)
+      .filter(l => l.shown)
+      .map(l => l.id)
+  const forest = settle(lanesText(pick('Forest').filter), cats)
+  expect(shown(forest)).toEqual(['fir', 'mist', 'rose', 'oak'])
+  expect(shown(['fir'])).toEqual(['fir', 'mist', 'rose'])
+  expect(shown(['fir', 'oak'])).toEqual(shown([]))
+  expect(shown(pick('Цветы 100%').filter)).toEqual(['mist', 'rose'])
+  expect(shown(['mist'])).toEqual(['mist'])
+  expect(shown([])).toEqual(categories.map(c => c.id))
+  expect(lanesText(forest)).toBe('{"group":"Forest"}')
+  expect(formStart({}, null, { items, filter: forest })).toMatchObject({ category: 'fir', lanes: ['fir', 'oak'] })
+  expect(attentionCount(items, forest, of, {}, undefined, cats)).toBe(3)
+  expect(
+    columnHeads([{ id: 'me' }], items, ['fir'], of, translator('en'), initial().moves, undefined, cats)[0],
+  ).toMatchObject({ n: 2, vacant: false })
+  const tabs = row(forest, cats)
+  expect(tabs.map(o => o.id)).toEqual(['all', 'mist', 'rose', 'group:Forest', 'fir', 'oak', 'group:Цветы 100%'])
+  expect(tabs.find(o => o.id === 'group:Forest')?.waiting).toBe(1)
+  expect(row(pick('Цветы 100%').filter, cats).filter(o => o.id === 'rose')).toEqual([
+    { id: 'rose', title: 'rose', n: 1, color: '#123456', alwaysShow: true },
   ])
 })
