@@ -280,6 +280,48 @@ describe('the router, off (#216)', () => {
   })
 })
 
+// ---- A topic hidden from the list (#1718)
+
+describe('a hidden topic (#1718)', () => {
+  test('an incoming message brings it back; this board own posts do not; nothing goes to the peers', async () => {
+    const w = await world()
+    const id = crypto.randomUUID()
+    const key = `${w.P.pub}/${id}`
+    await deliver(w, w.P, 'first', { thread: { id, title: 'Done work' } })
+    const before = w.ws.of('send').length
+    expect(w.s.svc.setThread(key, { hidden: true })).toBe(true)
+    expect(readThreads()[key]?.hidden).toBe(true)
+    expect(w.ws.of('send')).toHaveLength(before)
+    await w.s.svc.post({ to: w.P.pub, thread: { id } }, 'agent answer', { by: 'agent', session: { key: 'k' } })
+    await w.s.svc.post({ to: w.P.pub, thread: { id } }, 'owner answer', { by: 'ui' })
+    expect(readThreads()[key]?.hidden).toBe(true)
+    expect(JSON.stringify(sent(w.ws))).not.toContain('hidden')
+    await deliver(w, w.P, 'one more thing', { thread: { id, title: 'Done work' } })
+    expect(readThreads()[key]).not.toHaveProperty('hidden')
+  })
+
+  test('unhide clears the mark; general threads and channels are never hidden', async () => {
+    const w = await world()
+    const id = crypto.randomUUID()
+    await deliver(w, w.P, 'topic', { thread: { id, title: 'Done work' } })
+    await deliver(w, w.P, 'general')
+    await deliver(w, w.P, 'team', { thread: { id: GENERAL, group: true } })
+    const channel = await w.s.svc.post({ to: 'team', thread: { title: 'ops', members: [w.P.pub] } }, 'hi', {
+      by: 'ui',
+    })
+    const channelKey = channel.ok ? channel.thread : ''
+    expect(readThreads()[channelKey]?.members).toBeDefined()
+    for (const key of [`${w.P.pub}/${GENERAL}`, `team/${GENERAL}`, channelKey]) {
+      expect(w.s.svc.setThread(key, { hidden: true })).toBe(false)
+      expect(readThreads()[key]).not.toHaveProperty('hidden')
+    }
+    const key = `${w.P.pub}/${id}`
+    w.s.svc.setThread(key, { hidden: true })
+    expect(w.s.svc.setThread(key, { hidden: false })).toBe(true)
+    expect(readThreads()[key]).not.toHaveProperty('hidden')
+  })
+})
+
 // ---- The router, on
 
 describe('the router, on (#216)', () => {

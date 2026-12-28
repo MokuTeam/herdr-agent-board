@@ -104,6 +104,7 @@ const isThreadView = (v: unknown): v is ThreadView =>
   (v.link === null || typeof v.link === 'string') &&
   (v.handler === null || isSession(v.handler)) &&
   typeof v.muted === 'boolean' &&
+  (v.hidden === undefined || typeof v.hidden === 'boolean') &&
   typeof v.lastAt === 'number' &&
   (v.peerName === null || typeof v.peerName === 'string') &&
   (v.members === undefined || (Array.isArray(v.members) && v.members.every(m => typeof m === 'string'))) &&

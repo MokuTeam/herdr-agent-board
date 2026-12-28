@@ -4,6 +4,10 @@ import { storage } from '../state/storage.ts'
 import type { ThreadView } from './team.ts'
 import { topicWork } from './work-share.ts'
 
+/** Which scopes have their "Hidden (N)" open, and which have their topics folded away (#1718). */
+export const HIDDEN_OPEN_KEY = 'board.team.hiddenOpen'
+export const FOLDED_KEY = 'board.team.folded'
+
 /** Read topics quiet for longer than this fold under "Older (N)". */
 export const OLD_TOPIC_MS = 7 * 24 * 60 * 60 * 1000
 
@@ -53,33 +57,57 @@ export function isOldReadTopic(
   return opts.now - at > (opts.cutoffMs ?? OLD_TOPIC_MS)
 }
 
-/** Splits a scope's entries (`scopeThreads` output) into general, visible topics, and folded older topics. */
+/**
+ * A topic that is never out of sight (#1718): unread, the one on show, something of it waits (a
+ * draft, a confirmation, text being written: `held`), or its shared thread waits for the owner.
+ */
+export function isHeldTopic(
+  entry: ScopeEntry,
+  opts: { unread: Record<string, number>; selected: string | null; held?: ReadonlySet<string> | undefined },
+): boolean {
+  return (
+    (opts.unread[entry.key] ?? 0) > 0 ||
+    entry.key === opts.selected ||
+    opts.held?.has(entry.key) === true ||
+    topicWork(entry.thread)?.status === 'owner'
+  )
+}
+
+/**
+ * Splits a scope's entries (`scopeThreads` output) into general, visible topics, folded older
+ * topics and hidden ones (#1718).
+ */
 export function splitScopeEntries(
   entries: readonly ScopeEntry[],
   opts: {
     now: number
     unread: Record<string, number>
     selected: string | null
+    held?: ReadonlySet<string> | undefined
     cutoffMs?: number
   },
 ): {
   general: ScopeEntry | null
   visible: ScopeEntry[]
   older: ScopeEntry[]
+  hidden: ScopeEntry[]
 } {
   const general = entries[0] ?? null
   const visible: ScopeEntry[] = []
   const older: ScopeEntry[] = []
+  const hidden: ScopeEntry[] = []
   for (const entry of entries.slice(1)) {
-    if (isOldReadTopic(entry, opts)) older.push(entry)
+    if (isHeldTopic(entry, opts)) visible.push(entry)
+    else if (entry.thread?.hidden) hidden.push(entry)
+    else if (isOldReadTopic(entry, opts)) older.push(entry)
     else visible.push(entry)
   }
-  return { general, visible, older }
+  return { general, visible, older, hidden }
 }
 
 /** Reads the set of expanded scopes from `localStorage` (or an injected store). */
-export function loadExpandedScopes(store: FoldStore = storage): Set<string> {
-  const raw = store.read(OLDER_OPEN_KEY)
+export function loadExpandedScopes(store: FoldStore = storage, key: string = OLDER_OPEN_KEY): Set<string> {
+  const raw = store.read(key)
   if (!raw) return new Set()
   try {
     const parsed: unknown = JSON.parse(raw)
@@ -91,8 +119,12 @@ export function loadExpandedScopes(store: FoldStore = storage): Set<string> {
 }
 
 /** Saves the set of expanded scopes to `localStorage` (or an injected store). */
-export function saveExpandedScopes(scopes: ReadonlySet<string>, store: FoldStore = storage): void {
-  store.set(OLDER_OPEN_KEY, JSON.stringify([...scopes]))
+export function saveExpandedScopes(
+  scopes: ReadonlySet<string>,
+  store: FoldStore = storage,
+  key: string = OLDER_OPEN_KEY,
+): void {
+  store.set(key, JSON.stringify([...scopes]))
 }
 
 /** Returns a new set with `scope` toggled open or closed. */

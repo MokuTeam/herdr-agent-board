@@ -6,8 +6,10 @@
 // sections: Team chat, Channels, People, and Former. Per person (and team chat), general and recent
 // or unread topics stay visible while older read topics (> 7 days) fold under one quiet "Older (N)"
 // row remembered in localStorage.
+// A topic can be hidden from the list from its row's menu (#1718): it folds under "Hidden (N)", and a
+// person's topics fold into the person's row. What is unread, on show or waits is never out of sight.
 
-import { useContext, useState } from 'react'
+import { type ReactNode, useContext, useState } from 'react'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import {
   type AgentsView,
@@ -24,10 +26,15 @@ import {
 } from '../../models/team.ts'
 import { initialOf, lastLine, listWhen, toneOf } from '../../models/team-chat.ts'
 import {
+  FOLDED_KEY,
   filterScope,
+  HIDDEN_OPEN_KEY,
+  isHeldTopic,
   loadExpandedScopes,
   matchesEntry,
   normalizeQuery,
+  OLDER_OPEN_KEY,
+  type ScopeEntry,
   saveExpandedScopes,
   splitScopeEntries,
   toggleExpandedScope,
@@ -38,6 +45,7 @@ import { useBoardContext } from '../../state/BoardProvider.tsx'
 import { classNames } from '../class-names.ts'
 import { SearchIcon } from '../icons.tsx'
 import { PeerConditions } from '../LocalConditions.tsx'
+import type { MenuEngine } from '../menu/menu-engine.ts'
 import { StatusDot, statusWord } from '../threads/bits.tsx'
 import { TeamDrafts } from './TeamDrafts.tsx'
 import { ShortAddresses } from './TeamMessage.tsx'
@@ -64,6 +72,11 @@ export interface TeamListProps {
   /** What the owner's phone asked and waits for the passkey here (#377), with Confirm. */
   waiting?: readonly Waiting[]
   onConfirmWaiting?(id: string): void
+  /** Puts a topic out of the list or back (#1718); with `menu`, each topic's row offers it. */
+  onHide?(key: string, hidden: boolean): void
+  menu?: Pick<MenuEngine, 'open'> | undefined
+  /** Threads with something written and not sent in this page. */
+  writing?: readonly string[]
 }
 
 export function TeamList({
@@ -84,11 +97,24 @@ export function TeamList({
   onMarkWord,
   waiting = [],
   onConfirmWaiting,
+  onHide,
+  menu,
+  writing = [],
 }: TeamListProps) {
   const t = useT()
   const { now } = useBoardContext()
   const [query, setQuery] = useState('')
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => loadExpandedScopes())
+  const [hiddenOpen, setHiddenOpen] = useState<ReadonlySet<string>>(() =>
+    loadExpandedScopes(undefined, HIDDEN_OPEN_KEY),
+  )
+  const [folded, setFolded] = useState<ReadonlySet<string>>(() => loadExpandedScopes(undefined, FOLDED_KEY))
+  // What keeps a topic in sight besides unread and being on show: drafts, confirmations, writing.
+  const held = new Set([
+    ...drafts.map(d => d.key),
+    ...writing,
+    ...waiting.flatMap(w => (typeof w.action.key === 'string' ? [w.action.key] : [])),
+  ])
   // A welcome put off for now (Later): the person keeps their mark until it is done.
   const [later, setLater] = useState<string[]>([])
   const welcoming = agents ? view.roster.find(p => pending.includes(p.peer) && !later.includes(p.peer)) : undefined
@@ -100,12 +126,97 @@ export function TeamList({
   const gone = [...new Set(threads.map(x => x.scope))].filter(scope => scope !== 'team' && !inRoster.has(scope))
   const filtering = normalizeQuery(query) !== ''
 
-  const toggleScope = (scope: string) => {
-    setExpanded(prev => {
+  const toggle = (set: typeof setExpanded, store: string) => (scope: string) => {
+    set(prev => {
       const next = toggleExpandedScope(prev, scope)
-      saveExpandedScopes(next)
+      saveExpandedScopes(next, undefined, store)
       return next
     })
+  }
+  const toggleScope = toggle(setExpanded, OLDER_OPEN_KEY)
+  const toggleHidden = toggle(setHiddenOpen, HIDDEN_OPEN_KEY)
+  const toggleFolded = toggle(setFolded, FOLDED_KEY)
+
+  const openMenu = (thread: ThreadView, at: { x: number; y: number }, origin: HTMLElement, keyboard: boolean) => {
+    const hide = !thread.hidden
+    menu?.open([{ id: 'hide', label: t(hide ? 'team.hide' : 'team.unhide') }], {
+      x: at.x,
+      y: at.y,
+      source: keyboard ? 'keyboard' : matchMedia('(pointer: coarse)').matches ? 'touch' : 'mouse',
+      origin,
+      label: thread.title ?? '',
+      onPick: () => onHide?.(thread.key, hide),
+    })
+  }
+
+  // A topic's row with its menu (#1718): the ⋯ button, a right click or the menu key on the row.
+  // A channel and a general thread are never hidden.
+  const topicRow = (entry: ScopeEntry, extra: Partial<RowProps>, inHidden = false) => {
+    const thread = entry.thread
+    const drawn = row(entry, { kind: 'topic' }, { sub: true, marked: !inHidden && thread?.hidden === true, ...extra })
+    if (!onHide || !menu || !thread || thread.id === 'general' || thread.members) return drawn
+    return (
+      // biome-ignore lint/a11y/noStaticElementInteractions: the row and its button take the keys; this only hears them
+      <div
+        key={entry.key}
+        className="team-topic"
+        onContextMenu={e => {
+          e.preventDefault()
+          e.stopPropagation()
+          const target = e.target as HTMLElement
+          const rect = target.getBoundingClientRect()
+          // The menu key gives no pointer: the menu goes under the row.
+          const keyboard = e.clientX === 0 && e.clientY === 0
+          openMenu(
+            thread,
+            keyboard ? { x: rect.left + 24, y: rect.bottom } : { x: e.clientX, y: e.clientY },
+            target,
+            keyboard,
+          )
+        }}
+      >
+        {drawn}
+        <button
+          type="button"
+          className="team-topic-menu"
+          data-topic-menu={entry.key}
+          aria-haspopup="menu"
+          aria-label={t('team.topicMenu', { title: thread.title ?? '' })}
+          title={t('team.topicMenu', { title: thread.title ?? '' })}
+          onClick={e => {
+            const rect = e.currentTarget.getBoundingClientRect()
+            openMenu(thread, { x: rect.left, y: rect.bottom + 2 }, e.currentTarget, e.detail === 0)
+          }}
+        >
+          <MoreGlyph />
+        </button>
+      </div>
+    )
+  }
+
+  // A scope's head row, with the button that folds its topics into it (#1718).
+  const headRow = (scope: string, content: ReactNode, topics: readonly ScopeEntry[]) => {
+    if (!topics.length) return content
+    const shut = folded.has(scope)
+    const count = topics.reduce((n, e) => n + (e.thread?.muted ? 0 : (unread[e.key] ?? 0)), 0)
+    return (
+      <div className="team-head">
+        {content}
+        <button
+          type="button"
+          className={classNames('team-fold-toggle', !shut && 'open')}
+          data-fold-toggle={scope}
+          aria-expanded={!shut}
+          aria-label={t(shut ? 'team.topicsShow' : 'team.topicsHide', { n: topics.length })}
+          title={t(shut ? 'team.topicsShow' : 'team.topicsHide', { n: topics.length })}
+          onClick={() => toggleFolded(scope)}
+        >
+          <ChevronGlyph />
+          <span>{topics.length}</span>
+          {shut && <Unread n={count} />}
+        </button>
+      </div>
+    )
   }
 
   const row = (entry: { key: string; thread: ThreadView | null }, mark: Mark, extra: Partial<RowProps> = {}) => (
@@ -135,22 +246,25 @@ export function TeamList({
               <span>{name}</span>
             </div>
           )}
-          {topics.length > 0 && (
-            <div className="team-topics">
-              {topics.map(entry => row(entry, { kind: 'topic' }, { sub: true, ...extra }))}
-            </div>
-          )}
+          {topics.length > 0 && <div className="team-topics">{topics.map(entry => topicRow(entry, extra))}</div>}
         </>
       )
     }
-    const { general, visible, older } = splitScopeEntries(entries, { now, unread, selected })
+    const split = splitScopeEntries(entries, { now, unread, selected, held })
+    const { general } = split
+    // Folded into the head row: only what is never out of sight stays under it.
+    const shut = folded.has(scope)
+    const visible = shut ? split.visible.filter(e => isHeldTopic(e, { unread, selected, held })) : split.visible
+    const older = shut ? [] : split.older
+    const hidden = shut ? [] : split.hidden
     const isOpen = expanded.has(scope)
+    const showHidden = hiddenOpen.has(scope)
     return (
       <>
-        {general && row(general, head, { ...(name && { title: name }), ...extra })}
-        {(visible.length > 0 || older.length > 0) && (
+        {general && headRow(scope, row(general, head, { ...(name && { title: name }), ...extra }), entries.slice(1))}
+        {(visible.length > 0 || older.length > 0 || hidden.length > 0) && (
           <div className="team-topics">
-            {visible.map(entry => row(entry, { kind: 'topic' }, { sub: true, ...extra }))}
+            {visible.map(entry => topicRow(entry, extra))}
             {older.length > 0 && (
               <>
                 <button
@@ -168,7 +282,27 @@ export function TeamList({
                 </button>
                 {isOpen && (
                   <div className="team-older-list" data-older-list={scope}>
-                    {older.map(entry => row(entry, { kind: 'topic' }, { sub: true, ...extra }))}
+                    {older.map(entry => topicRow(entry, extra))}
+                  </div>
+                )}
+              </>
+            )}
+            {hidden.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  className={classNames('team-older-toggle', showHidden && 'open')}
+                  data-hidden-toggle={scope}
+                  aria-expanded={showHidden}
+                  aria-label={t(showHidden ? 'team.hiddenHide' : 'team.hiddenShow', { n: hidden.length })}
+                  onClick={() => toggleHidden(scope)}
+                >
+                  <ChevronGlyph />
+                  <span>{t('team.hidden', { n: hidden.length })}</span>
+                </button>
+                {showHidden && (
+                  <div className="team-older-list" data-hidden-list={scope}>
+                    {hidden.map(entry => topicRow(entry, extra, true))}
                   </div>
                 )}
               </>
@@ -367,10 +501,24 @@ interface RowProps {
   muted?: boolean
   /** A new member who waits for a welcome (#355). */
   fresh?: boolean
+  /** A hidden topic shown where it is not under "Hidden" (#1718): it says so. */
+  marked?: boolean
 }
 
 /** A conversation's row: its mark, title, the latest message's line and time, the unread count or the muted mark. */
-function ThreadRow({ entry, mark, unread, active, onSelect, title, meta, sub, muted: mutedAbove, fresh }: RowProps) {
+function ThreadRow({
+  entry,
+  mark,
+  unread,
+  active,
+  onSelect,
+  title,
+  meta,
+  sub,
+  muted: mutedAbove,
+  fresh,
+  marked,
+}: RowProps) {
   const t = useT()
   const { now } = useBoardContext()
   const thread = entry.thread
@@ -407,6 +555,7 @@ function ThreadRow({ entry, mark, unread, active, onSelect, title, meta, sub, mu
               {work.key}
             </span>
           )}
+          {marked && <span className="team-row-meta">{t('team.hiddenMark')}</span>}
           {last && <span className="team-row-last">{preview}</span>}
           {last && <span className="team-row-when">{listWhen(last.ts, t, now)}</span>}
           {muted ? <MutedMark /> : <Unread n={unread} />}
@@ -497,6 +646,16 @@ function MutedMark() {
         <path d="M6.5 13.5h3M4 11h8l-1-1.5V7a3 3 0 00-5.2-2M5 6.6v2.9L4 11M2.5 2.5l11 11" />
       </svg>
     </span>
+  )
+}
+
+function MoreGlyph() {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <circle cx="3.5" cy="8" r="1.3" />
+      <circle cx="8" cy="8" r="1.3" />
+      <circle cx="12.5" cy="8" r="1.3" />
+    </svg>
   )
 }
 
