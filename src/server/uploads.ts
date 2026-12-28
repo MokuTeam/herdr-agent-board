@@ -4,11 +4,14 @@ import { createHash, randomUUID } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { dirname, extname, join } from 'node:path'
-import { uploadsDir } from '../adapters/paths.ts'
+import { incomingFile, launchFolder, readAttachment } from '../adapters/incoming.ts'
+import { stateDir, uploadsDir } from '../adapters/paths.ts'
 import { t } from '../core/lang.ts'
 import { readTar } from '../core/tar.ts'
+import type { Item } from '../core/types.ts'
 import { MAX_UPLOAD, safeName, UPLOAD_FILE_PATH } from '../core/upload-name.ts'
 import { json, type Route } from './http.ts'
+import { doorMaster } from './node-listener.ts'
 
 const IMAGE_TYPES: Record<string, string> = {
   '.png': 'image/png',
@@ -153,13 +156,17 @@ export async function receiveUpload(
   return storeUploadBytes(Buffer.concat(chunks), name, { unique, ...opts })
 }
 
-export function uploadRoutes(): Route[] {
+export function uploadRoutes(find?: (session: string) => Item | undefined): Route[] {
   return [
     {
       method: 'POST',
       path: '/api/upload',
       guard: ['board-header'],
       async handle(req) {
+        // A thread read on a node. Only its authenticated master can select a session,
+        // and only by id. The node determines the folder, never the other computer.
+        const session = req.headers.get('x-incoming-session')
+        if (session !== null && !doorMaster(req)) return json(403, { ok: false, error: 'not available' })
         const unpackRaw = req.headers.get('x-unpack')
         if (unpackRaw !== null && unpackRaw !== 'tar') return json(400, { ok: false, error: 'unsupported unpack' })
         const unpack = unpackRaw === 'tar'
@@ -169,6 +176,18 @@ export function uploadRoutes(): Route[] {
           ...(unpack && { unpack: true }),
           ...(sha256 && { sha256 }),
         })
+        if (r.ok && session !== null) {
+          try {
+            const item = find?.(session)
+            if (!item?.closed || !sha256 || item.session !== session) throw new Error()
+            const bytes = readAttachment(r.path, stateDir())
+            if (createHash('sha256').update(bytes).digest('hex') !== sha256) throw new Error()
+            const path = incomingFile(await launchFolder(item), r.name, bytes, sha256)
+            return json(200, { ok: true, incoming: true, path })
+          } catch {
+            return json(400, { ok: false, error: t('msg.err.copy') })
+          }
+        }
         if (r.ok) return json(200, r)
         const { status = 413, ...body } = r
         return json(status, body)
