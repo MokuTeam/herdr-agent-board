@@ -57,8 +57,17 @@ export function attentionCount(
   return visible.filter(it => !it.launchOnly && shown(it) && (it.column === 'me' || unseenResult(it, viewed))).length
 }
 
-/** `sub`: a sub-lane (#1251). Only a group has `waiting`, even if the count is zero. */
-export type LaneOption = { id: string; title: string; n: number; color?: string; sub?: true; waiting?: number }
+/** `sub`: a sub-lane (#1251). `memberOf` links an open group’s lanes and sub-lanes to its tab. */
+export type LaneOption = {
+  id: string
+  title: string
+  n: number
+  color?: string
+  sub?: true
+  group?: true
+  memberOf?: string
+  waiting?: number
+}
 
 /**
  * The lanes control: "All", then the categories with sessions on show and those picked. With
@@ -73,14 +82,21 @@ export function laneOptions(
   subOf?: SubOf,
 ): LaneOption[] {
   const picked = (id: string) => filter.includes(id) || filter.some(p => p.startsWith(`${id}/`))
+  const waiting = (cards: Item[]) => cards.filter(i => !i.launchOnly && i.column === 'me').length
   const tabs = (c: BoardCategory): LaneOption[] => {
     const own = visible.filter(i => categoryOf(i) === c.id)
     const lane: LaneOption = { id: c.id, title: c.title, n: own.length, ...(c.color && { color: c.color }) }
+    if (c.group) {
+      lane.memberOf = groupId(c.group)
+      lane.waiting = waiting(own)
+    }
     if (!subOf || !c.subLanes?.length) return [lane]
     const subs = c.subLanes.flatMap((s): LaneOption[] => {
       const id = `${c.id}/${s.id}`
       const n = own.filter(i => subOf(i) === s.id).length
-      return n || filter.includes(id) ? [{ id, title: s.title, n, color: s.color, sub: true }] : []
+      return n || filter.includes(id)
+        ? [{ id, title: s.title, n, color: s.color, sub: true, ...(lane.memberOf && { memberOf: lane.memberOf }) }]
+        : []
     })
     return [lane, ...subs]
   }
@@ -101,8 +117,7 @@ export function laneOptions(
     const members = groups.get(c.group)
     if (!members || members[0] !== c) continue
     const cards = visible.filter(i => members.some(m => m.id === categoryOf(i)))
-    const waiting = cards.filter(i => !i.launchOnly && i.column === 'me').length
-    options.push({ id: groupId(c.group), title: c.group, n: cards.length, waiting })
+    options.push({ id: groupId(c.group), title: c.group, group: true, n: cards.length, waiting: waiting(cards) })
     if (members.some(m => picked(m.id))) options.push(...members.flatMap(tabs))
   }
   return options

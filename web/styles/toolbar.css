@@ -480,6 +480,48 @@
   height: 12px;
 }
 
+/* An open group occupies one place in the strip. Only the pressed tab gets the underline. */
+.lane-closed { display: contents; }
+.lane-frame {
+  display: inline-flex;
+  align-items: stretch;
+  flex: 0 1 auto;
+  min-width: 0;
+  height: 30px;
+  border: 1px solid color-mix(in srgb, var(--label) 34%, transparent);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--label) 4%, transparent);
+  overflow: hidden;
+}
+.lane-frame .lane-tab {
+  min-width: 0;
+  height: 100%;
+}
+.lane-frame [data-id] { flex: 0 1 auto; }
+.lane-frame .lane-tab-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lane-frame [data-group],
+.lane-frame .lane-switch {
+  background: color-mix(in srgb, var(--label) 7%, transparent);
+  color: var(--label);
+  border-right: 1px solid color-mix(in srgb, var(--label) 20%, transparent);
+}
+.lane-frame [data-group] { font-weight: 600; }
+.lane-frame .lane-tab:hover { background: var(--fill-2); }
+.lane-open .lane-more.on {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.lane-open .lane-more.on::after { left: 3px; right: 3px; }
+.lane-frame svg, .lane-frame .lane-dot, .lane-frame .lane-wait { flex: none; }
+.lane-projects { font-variant-numeric: tabular-nums; }
+.lane-back svg, .lane-frame .lane-switch { display: none; }
+.lane-open[data-sizing] .lane-frame { flex: none; }
+.lane-open[data-sizing] .lane-frame [data-id] { flex: none; }
+
 /* Quiet summary on far right of Row 2 on wide screens */
 .toolbar-filters .summary {
   display: block;
@@ -674,6 +716,16 @@
   .lane-tabs.fade-start.fade-end {
     mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent);
   }
+  .lane-tabs.lane-open {
+    overflow-x: hidden;
+    mask-image: none;
+  }
+  .lane-open .lane-others, .lane-back .lane-tab-title { display: none; }
+  .lane-back svg { display: block; width: 16px; height: 16px; }
+  .lane-frame .lane-switch { display: inline-flex; padding: 0 6px; }
+  .lane-frame [data-group]:has(+ .lane-switch:not([hidden])) { border-right: 0; padding-right: 2px; }
+  .lane-frame { height: 32px; }
+
 }
 
 @media (prefers-reduced-motion: reduce) {

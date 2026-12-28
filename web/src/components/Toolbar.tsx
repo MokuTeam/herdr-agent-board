@@ -328,8 +328,7 @@ export function Toolbar({
             picked={ui.filter}
             onPick={id => {
               const tab = lanes?.find(o => o.id === id)
-              if (data && tab?.waiting !== undefined)
-                dispatch({ type: 'pickGroup', group: tab.title, categories: data.categories })
+              if (data && tab?.group) dispatch({ type: 'pickGroup', group: tab.title, categories: data.categories })
               else dispatch({ type: 'toggleLane', id })
             }}
             picks={picks}
