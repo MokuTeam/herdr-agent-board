@@ -145,6 +145,7 @@ export function Toolbar({
   const filterLabel = filterText(filtersOn)
   const peek = filterLabel ? t('tb.filtersOn', { text: filterLabel }) : t('tb.filters')
   const firstActiveLane = activeLaneOptions[0]
+  const pinOnly = ui.filter.length === 1 && firstActiveLane?.alwaysShow
 
   return (
     <header className={classNames('toolbar', scrolled && 'scrolled', collapse.collapsed && 'folded')}>
@@ -330,8 +331,9 @@ export function Toolbar({
             onPick={id => {
               const tab = lanes?.find(o => o.id === id)
               if (data && tab?.group) dispatch({ type: 'pickGroup', group: tab.title, categories: data.categories })
-              else if (tab?.alwaysShow && (ui.filter.group || ui.filter.length > 1 || ui.filter[0] !== id))
-                dispatch({ type: 'filter', id })
+              // Leaving a pin's solo view restores it as a pin, not the first manual pick.
+              else if (tab?.alwaysShow || pinOnly)
+                dispatch({ type: 'filter', id: pinOnly && ui.filter[0] === id ? 'all' : id })
               else dispatch({ type: 'toggleLane', id })
             }}
             picks={picks}

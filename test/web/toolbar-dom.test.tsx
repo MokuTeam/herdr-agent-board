@@ -738,3 +738,61 @@ test('scroll listeners move when the same ref points at a new strip', async () =
     expect(el.classList.contains('fade-start')).toBe(el !== old)
   }
 })
+
+test('Next opens a waiting card beside a manual pick, clicking its pin isolates the category', async () => {
+  const { boardUi } = await import('../../web/src/state/board-ui.ts')
+  const root = createRoot(need('#root'))
+  mounted.push(() => act(async () => root.unmount()))
+  const data = sampleData()
+  data.categories = data.categories.map(c => ({ ...c, alwaysShow: c.id === 'web' }))
+  const context = support.board({
+    data,
+    ui: { filter: ['core'] },
+    dispatch: action => {
+      context.ui = boardUi(context.ui, action)
+    },
+  })
+  const draw = async () =>
+    act(async () =>
+      root.render(
+        <I18nProvider lang="en">
+          <BoardContext.Provider value={{ ...context }}>
+            <Toolbar limitsAnchor={{ current: null }} />
+          </BoardContext.Provider>
+        </I18nProvider>,
+      ),
+    )
+  await draw()
+  need('#next-attention').click()
+  expect(context.ui.open).toBe('b')
+  need('#lanes [data-id="web"]').click()
+  expect(context.ui.filter).toEqual(['web'])
+  await draw()
+  need('#lanes [data-id="core"]').click()
+  expect(context.ui.filter).toEqual(['core'])
+})
+
+test('on a narrow desktop a pin stays on the strip and out of the overflow list', async () => {
+  world.lanesWidth = 175
+  const root = createRoot(need('#root'))
+  mounted.push(() => act(async () => root.unmount()))
+  const options = ['all', 'fog', 'fern', 'moss'].map(id => ({ id, title: id, n: 1, alwaysShow: id === 'fog' }))
+  const menu: string[] = []
+  const picks: SegmentPicks = {
+    expanded: null,
+    open: (_id, _el, _kb, choices) => {
+      menu.push(...choices.options.map(o => o.id))
+    },
+  }
+  await act(async () =>
+    root.render(
+      <I18nProvider lang="en">
+        <Lanes options={options} picked={['moss']} onPick={() => {}} picks={picks} />
+      </I18nProvider>,
+    ),
+  )
+  expect(need('[data-id="fog"]').hidden).toBe(false)
+  need('#lanes-more').click()
+  expect(menu).toContain('moss')
+  expect(menu).not.toContain('fog')
+})

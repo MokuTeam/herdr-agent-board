@@ -226,7 +226,7 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
           : options,
         picked: lit,
         tint: false,
-        ...(!grouped && { toggled }),
+        ...(!grouped && !pinCount && { toggled }),
         onPick: grouped ? menuPick : onPick,
       }
     : null
@@ -378,7 +378,7 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
         {options?.map((o, idx) => {
           if (o.memberOf) return null
           const hidden = compact
-            ? !o.alwaysShow && o.id !== 'all' && o.id !== compact.group
+            ? o.id !== 'all' && o.id !== compact.group
             : !framed && visibleCount !== null && idx >= visibleCount
           if (o.id === 'all' || o.alwaysShow)
             return (
@@ -407,7 +407,14 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
             id="lanes-more"
             aria-haspopup="menu"
             aria-expanded={picks?.expanded === 'lanes'}
-            onClick={e => picks?.open('lanes', e.currentTarget, e.detail === 0, choices)}
+            onClick={e =>
+              picks?.open(
+                'lanes',
+                e.currentTarget,
+                e.detail === 0,
+                pinCount ? { ...choices, options: choices.options.filter(o => !o.alwaysShow) } : choices,
+              )
+            }
           >
             <span>{t('tb.moreLanes', { n: hiddenCount })}</span>
             <DownIcon />
