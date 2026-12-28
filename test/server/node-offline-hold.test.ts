@@ -13,7 +13,7 @@ import { defaultDeps } from '../../src/services/deps.ts'
 import { startScheduler } from '../../src/services/scheduler.ts'
 import { serveBoard } from '../support/board-server.ts'
 import { DEAD_MS, nodePair, PAIR_ENV, type Pair, showPanes } from '../support/node-pair.ts'
-import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
+import { enterSandbox, type Sandbox, sandbox, until } from '../support/sandbox.ts'
 import { asleepInFile, herdrAsleep, projectDir, SID } from '../support/sleeper-fixtures.ts'
 import { stateFolder } from '../support/tunnel-board.ts'
 
@@ -596,6 +596,65 @@ describe('offline node hold (#695)', () => {
       sched.stop()
       for (const k of Object.keys(process.env)) if (!(k in savedEnv)) delete process.env[k]
       Object.assign(process.env, savedEnv)
+    }
+  })
+
+  test('#1689 a node resume refusal holds the queue past scheduleWaitMin and new work retries the head once', async () => {
+    const box = await sandbox()
+    enterSandbox(box)
+    showPanes(box, [])
+    const cfg = {
+      language: 'en',
+      categories: [{ id: 'other', title: 'Other', color: 'gray' }],
+      scheduleTickSec: 0.1,
+      scheduleWaitMin: 0.005,
+      nodes: { id: 'master', devices: { 'server-1': { link: { kind: 'direct', url: 'http://127.0.0.1:1' } } } },
+    }
+    const item = { key: S1, session: 's-server-1', name: 'Remote', agent: 'claude', status: 'idle', sleeping: true }
+    const tried: string[] = []
+    const error = 'board resume: not available to sessions of this profile'
+    const link = {
+      state: () => ({ state: 'online', since: 0, heardAt: null }),
+      payload: () => ({ stale: false }),
+      onState: () => () => {},
+      async fetch(_path: string, init: RequestInit) {
+        tried.push(JSON.parse(String(init.body)).text)
+        if (!item.sleeping) return Response.json({ ok: true })
+        // A normal failure is still tried again.
+        if (tried.length === 1) return Response.json({ ok: false, wakeFailed: true, error: 'timeout' })
+        return Response.json({ ok: false, wakeFailed: true, wakeRefused: true, error })
+      },
+    }
+    const remoteItems = () => [item as never]
+    const proxy = createNodeProxy({
+      cfg: cfg as never,
+      links: { link: () => link as never, onChange: () => () => {} },
+      find: key => (key === S1 ? (item as never) : undefined),
+      own: () => [],
+      remote: remoteItems,
+      local: [],
+    })
+    putEntry(box, { id: 'a16891', text: 'one', next: Date.now() - 1000 })
+    const sched = startScheduler({ deps: defaultDeps(cfg as never), remote: () => proxy, remoteItems })
+    try {
+      const first = () => readEntry(box, 'a16891')
+      await until(() => tried.length >= 2)
+      await Bun.sleep(700)
+      const one = '[board reminder] one'
+      expect(tried).toEqual([one, one])
+      expect(first()).toMatchObject({ why: error, stuck: true })
+      expect(readRuns(box)).toEqual([])
+      putEntry(box, { id: 'a16892', text: 'two', next: Date.now() })
+      await until(() => tried.length >= 3)
+      await Bun.sleep(700)
+      expect(tried).toEqual([one, one, one])
+      expect(readRuns(box)).toEqual([])
+      item.sleeping = false
+      await until(() => readRuns(box).length === 2)
+      expect(tried.slice(3)).toEqual([one, '[board reminder] two'])
+      expect(readRuns(box).map(r => r.result)).toEqual(['sent', 'sent'])
+    } finally {
+      sched.stop()
     }
   })
 

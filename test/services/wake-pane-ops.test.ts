@@ -3,8 +3,12 @@
 // profile, no cd), the key that clears the prompt first by the pane's shell, the dialogs answered
 // or left to the user, and the panes never typed into.
 import { describe, expect, test } from 'bun:test'
+import { existsSync, readdirSync } from 'node:fs'
+import { launchDir } from '../../src/adapters/paths.ts'
 import { asProcessInfo } from '../../src/adapters/wake-herdr.ts'
 import { putToSleep, type SleepMarks, waitReady, wakeInPane, withPane } from '../../src/services/wake/pane-ops.ts'
+import { takeWake, wakePermit } from '../../src/services/wake/permit.ts'
+import { isolatedHome } from '../support/env.ts'
 import { type FakePane, type FakeWakeHerdr, fakeWakeHerdr } from '../support/fake-wake-herdr.ts'
 
 const SID = '0f3c9a7e-1b2d-4e5f-8a9b-0c1d2e3f4a5b'
@@ -192,6 +196,52 @@ describe('waking in a pane', () => {
       expect(clock.lines.includes(`waking ${SID} in p1 failed: ${error}`)).toBe(outcome.why === 'line')
       // Failed that way, the modes are reset for the next try.
       expect(typed(io).at(-1)?.[3]).toBe(outcome.why === 'line' ? RESET : line)
+    }
+  })
+
+  test('#1689 a mark lasts through a slow start, expires and is revoked on cancellation', async () => {
+    isolatedHome()
+    const args = ['resume', '--pi', SID]
+    const line = `board ${args.join(' ')}`
+    const at = Date.now()
+    using slow = wakePermit(line, 180_000, () => at)
+    const io = fakeWakeHerdr({ panes: [shellPane()] })
+    await slow.arm(io, 'p1')
+    expect(takeWake('p1', ['resume', '--agy', SID])).toBe(false)
+    expect(takeWake('p1', ['resume', '--pi', SID.slice(0, 8)])).toBe(false)
+    expect(takeWake('p1', args, at + 180_000)).toBe(true)
+    expect(takeWake('p1', args, at + 180_000)).toBe(false)
+    {
+      using expired = wakePermit(line, 1000, () => at)
+      await expired.arm(io, 'p1')
+      expect(takeWake('p1', args, at + 60_000)).toBe(false)
+    }
+    io.run = async () => {
+      expect(readdirSync(launchDir())).toHaveLength(1)
+      throw new Error('cancelled')
+    }
+    await expect(
+      wakeInPane(io, { pane: 'p1', session: SID }, { timeoutMs: 1000, closedProfiles: true }),
+    ).rejects.toThrow('cancelled')
+    expect(readdirSync(launchDir())).toEqual([])
+  })
+
+  test('#1689 open boards add no files or screen reads, old refusals do not count', async () => {
+    isolatedHome()
+    const line = `board resume ${SID}`
+    const old = `${line}\nboard: board resume: not available to sessions of this profile`
+    for (const closedProfiles of [false, true]) {
+      const io = fakeWakeHerdr({ panes: [shellPane()], shells: { p1: 'pwsh.exe' }, screens: { p1: old } })
+      io.on(is('pane', 'run', 'p1', line), () => {
+        io.screens.p1 = `${old}\n${line}`
+      })
+      expect(
+        await wakeInPane(io, { pane: 'p1', session: SID }, { ...fakeClock(), timeoutMs: 3000, closedProfiles }),
+      ).toMatchObject({ why: 'timeout' })
+      if (!closedProfiles) {
+        expect(existsSync(launchDir())).toBe(false)
+        expect(io.calls.some(c => c[1] === 'read')).toBe(false)
+      } else expect(readdirSync(launchDir())).toEqual([])
     }
   })
 

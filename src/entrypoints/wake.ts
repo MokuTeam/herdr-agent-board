@@ -40,6 +40,7 @@ import { oldRouterAt, WAKE_HOLD_LEVEL, wakeAnswers } from '../adapters/wake-api.
 import { changeWakeStatus, readWakeStatus, wakeLog, wakeSessionsFile, writeWakeStatus } from '../adapters/wake-files.ts'
 import { cliWakeHerdr } from '../adapters/wake-herdr.ts'
 import { scheduledJobs } from '../adapters/wake-transcripts.ts'
+import { hasClosedProfile } from '../core/closed-view.ts'
 import { nodeConfig, nodesConfig } from '../core/nodes.ts'
 import { type TelegramTarget, telegramTarget, type WakeConfig, wakeConfig, wakeSwitch } from '../core/wake/config.ts'
 import { isNodeOnly, parseRouteItemsBody, wakeMasterTimeoutMs } from '../core/wake/node-route.ts'
@@ -159,6 +160,7 @@ try {
     homes: deps.homes,
     // The board's profiles with the folder this process's env points to, as `board resume` reads them.
     profiles: () => deps.profiles(),
+    closedProfiles: () => hasClosedProfile({ profiles: cfg.profiles }),
     // On its way out, wake counts as off for the engine: its reaper starts no other sleep.
     settings: () => (leaving ? { ...settings(), enabled: false } : settings()),
     sessionsFile: wakeSessionsFile(),

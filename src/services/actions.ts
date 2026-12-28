@@ -27,6 +27,7 @@ import { cliWakeHerdr } from '../adapters/wake-herdr.ts'
 import { canSendNowAgent } from '../core/agent-send.ts'
 import { AGY_AGENT, isAgyItem } from '../core/agy.ts'
 import { attentionOf, claudeTurnStopped } from '../core/board.ts'
+import { hasClosedProfile } from '../core/closed-view.ts'
 import { CODEX_AGENT, codexInputReady, codexOpenElsewhere, isCodexItem, isCodexSession } from '../core/codex.ts'
 import { agyDraft, agyFeedbackSurvey } from '../core/dialogs/agy-dialogs.ts'
 import { codexChoiceDialog, codexDraft, codexKeyedDialog } from '../core/dialogs/codex-input.ts'
@@ -55,6 +56,7 @@ import { wakeConfig } from '../core/wake/config.ts'
 import type { FreedPlace } from '../core/wake/freed.ts'
 import { wakeOffByKey } from '../core/wake/mode.ts'
 import { canWake, plainProfile } from '../core/wake/rules.ts'
+import { RESUME_REFUSED } from '../core/wake/screens.ts'
 import { markPutToSleep } from '../entrypoints/thread-turn-hook.ts'
 import { herdrWakeAnswers, type SleepProvider } from '../integrations/herdr-wake.ts'
 import { raiseTerminal } from '../integrations/terminal-window.ts'
@@ -98,6 +100,7 @@ export type ActionResult =
       wakeBusy?: boolean
       herdrDown?: boolean
       wakeFailed?: true
+      wakeRefused?: true
       /** Held asleep for a move to another device (#1529): a reminder waits, uncounted, until that is over. */
       asleep?: true
       unsupported?: boolean
@@ -114,6 +117,7 @@ const messageOf = (err: unknown): string => (err instanceof Error ? err.message 
 const notWoken = (name: string, why: string): ActionResult => ({
   ok: false,
   wakeFailed: true,
+  ...(why === RESUME_REFUSED && { wakeRefused: true as const }),
   error: t('err.wake', { name, why }),
 })
 
@@ -191,6 +195,7 @@ async function wakeAgyHereNow(deps: Deps, item: Item): Promise<ActionResult> {
       snap,
       {
         timeoutMs,
+        closedProfiles: hasClosedProfile({ profiles: deps.cfg.profiles }),
         log: text => deps.log(`wake: ${text}`),
       },
     )
@@ -237,6 +242,7 @@ async function wakePiHereNow(deps: Deps, item: Item): Promise<ActionResult> {
     if (up) return { ok: true, pane: up }
     const outcome = await wakePi(defaultPiOps(cliWakeHerdr), sleeper, snap, {
       timeoutMs,
+      closedProfiles: hasClosedProfile({ profiles: deps.cfg.profiles }),
       log: text => deps.log(`wake: ${text}`),
     })
     if (!outcome.ok) return notWoken(item.name, outcome.error)
@@ -397,6 +403,7 @@ async function wakeHereNow(
     const target = { pane, session: item.session ?? '', profile, exited }
     outcome = await wakeInPane(cliWakeHerdr, target, {
       timeoutMs,
+      closedProfiles: hasClosedProfile({ profiles: deps.cfg.profiles }),
       resumeLarge,
       name: item.name,
       log: text => deps.log(`wake: ${text}`),

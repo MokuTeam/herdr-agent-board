@@ -31,7 +31,9 @@ import {
   sleepLabel,
 } from '../../core/wake/pi.ts'
 import { CANNOT_WAKE, clearKeyFor } from '../../core/wake/rules.ts'
+import { RESUME_REFUSED } from '../../core/wake/screens.ts'
 import { atPrompt, freePane, type Timing, type WakeOutcome, waitPrompt, withPane } from './pane-ops.ts'
+import { type WakePermit, wakePermit } from './permit.ts'
 import { defaultTabOps, openTab, type TabOps } from './tabs.ts'
 
 /** What putting pi to sleep and waking it need besides herdr: its process, its session file, new tabs. */
@@ -74,6 +76,7 @@ const TYPE_AFTER_RENAME_MS = 500
 const READY_POLL_MS = 1000
 
 const ERRORS = {
+  refused: RESUME_REFUSED,
   timeout: 'it did not start in time',
   blocked: 'it waits for an answer in its terminal',
 } as const
@@ -205,11 +208,13 @@ export async function waitPiReady(
   file: string,
   timeoutMs: number,
   t?: Timing,
-): Promise<'ready' | 'blocked' | 'timeout'> {
+  permit?: WakePermit,
+): Promise<'ready' | 'refused' | 'blocked' | 'timeout'> {
   const { sleep, now } = clock(t)
   for (const deadline = now() + timeoutMs; now() < deadline; await sleep(READY_POLL_MS)) {
     const p = await io.pane(pane)
     if (!p) return 'timeout'
+    if (!p.agent && permit && (await permit.refused(io, pane))) return 'refused'
     if (p.agent !== 'pi' || p.agent_session?.value !== file) continue
     if (p.agent_status === 'idle' || p.agent_status === 'done') return 'ready'
     if (p.agent_status === 'blocked') return 'blocked'
@@ -229,7 +234,7 @@ export async function wakePi(
   ops: PiOps,
   sleeper: PiSleeper,
   snap: PiSnapshot,
-  o: Timing & { timeoutMs: number },
+  o: Timing & { timeoutMs: number; closedProfiles?: boolean },
 ): Promise<PiWakeOutcome> {
   const c = clock(o)
   const line = piWakeLine(sleeper.session)
@@ -237,6 +242,7 @@ export async function wakePi(
   if (!ops.exists(sleeper.session)) return { ok: false, why: 'line', error: 'its session file is gone' }
   const label = sleeper.name || 'pi'
   const own = piSleeperPane(snap, sleeper)
+  using permit = o.closedProfiles ? wakePermit(line, o.timeoutMs) : undefined
   let pane: string | null = null
   if (own) {
     pane = await withPane(own.pane_id, async () => {
@@ -244,6 +250,7 @@ export async function wakePi(
       if (!prompt) return null
       c.log(`waking ${label} (pi) in ${own.pane_id}`)
       await ops.herdr.sendKeys(own.pane_id, clearKeyFor(prompt.shell, ops.platform))
+      if (permit) await permit.arm(ops.herdr, own.pane_id)
       await ops.herdr.run(own.pane_id, line)
       return own.pane_id
     })
@@ -265,10 +272,13 @@ export async function wakePi(
       snap,
     )
     c.log(`waking ${label} (pi) in a new tab, ${fresh}: its pane ${sleeper.pane} is not as it was left`)
-    await withPane(fresh, () => ops.herdr.run(fresh, line))
+    await withPane(fresh, async () => {
+      if (permit) await permit.arm(ops.herdr, fresh)
+      return ops.herdr.run(fresh, line)
+    })
     pane = fresh
   }
-  const state = await waitPiReady(ops.herdr, pane, sleeper.session, o.timeoutMs, o)
+  const state = await waitPiReady(ops.herdr, pane, sleeper.session, o.timeoutMs, o, permit)
   if (state !== 'ready') return { ok: false, why: state, error: ERRORS[state] }
   return { ok: true, pane }
 }

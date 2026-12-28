@@ -274,6 +274,7 @@ export type RemoteSent =
       unsent?: true
       /** The node woke it for this and it did not come back, or a dialog is all there is of it (#1389). */
       wakeFailed?: true
+      wakeRefused?: true
       /** What it was to answer is not open there any more (#1402): nothing typed. */
       closed?: true
       beforeSend?: true
@@ -371,6 +372,9 @@ export function startScheduler({
   /** The conversations seen as a MokuPilot day: one that is gone may go on in another (followDay). */
   const days = new Set<string>()
   const flying = new Set<string>() // sessions with a run on its way: one at a time per session
+  // Only work already due at a refusal waits for a manual wake. A new message, or a new
+  // scheduler after an update, gets another try. The Wake button bypasses the scheduler.
+  const refusedThrough = new Map<string, number>()
   const looking = new Set<string>() // entries whose delivery to Codex is being looked for (#1151)
   // Runs that went out but whose entry could not be updated (its lock was taken): the next
   // tick finishes the entry instead of sending it again.
@@ -581,6 +585,17 @@ export function startScheduler({
           }
         }
         if (headBlocked(entry) || olderHeld(entry, remoteItem, ready)) return
+        // Keep FIFO: a new message gives the oldest held one a fresh attempt.
+        const refused = refusedThrough.get(entry.key)
+        if (
+          refused !== undefined &&
+          remoteItem?.sleeping &&
+          !ready.some(e => e.key === entry.key && !e.noWake && Math.max(e.next, e.created ?? 0) > refused)
+        ) {
+          updateEntry(entry.id, e => ({ ...e, tried: now }))
+          return
+        }
+        if (remoteItem && !remoteItem.sleeping) refusedThrough.delete(entry.key)
         flying.add(entry.key)
         let settled = false
         viaNode(entry, via, device, !!remoteItem && isCodexItem(remoteItem) && !remoteItem.day, remoteItem)
@@ -719,6 +734,12 @@ export function startScheduler({
             if (nextAt) dispatchRemote(retargeted, via, nextAt.device)
             continue
           }
+        }
+        if (item && !item.sleeping) refusedThrough.delete(item.key)
+        const refused = item && refusedThrough.get(item.key)
+        if (item?.sleeping && refused !== undefined && Math.max(entry.next, entry.created ?? 0) <= refused) {
+          updateEntry(entry.id, e => ({ ...e, tried: now }))
+          continue
         }
         // An entry that does not wake (`noWake`, a thread's event, services/work-threads.ts): a
         // sleeping session gets it once it is awake again, however long that takes. It waits
@@ -911,6 +932,11 @@ export function startScheduler({
           for (const e of batch) hold(e, now)
           return
         }
+        if (!r.ok && r.wakeRefused) {
+          refusedThrough.set(item.key, now)
+          for (const e of batch) holdRefused(e, now, r.error)
+          return
+        }
         if (!r.ok) stuck = wakeSays(r)
       }
       const verifyDelivery = isCodexItem(item) && !item.day
@@ -1026,6 +1052,18 @@ export function startScheduler({
     for (const e of batch)
       wait(e, now, why, !item, item && draftId ? sinceFields(e, item, draftId, now) : NOT_BEHIND_DRAFT, stuck)
     if (item && draftId) tellSenders(item, now, why)
+  }
+
+  /** Keep the reason visible and the work queued even past scheduleWaitMin (#1689). */
+  function holdRefused(entry: ScheduleEntry, now: number, why: string): void {
+    updateEntry(entry.id, e => ({
+      ...e,
+      ...stretchFields(e, cleanText(why, 300), { now, step: 0, limit: stuckMs(), atOnce: true }),
+      pendingSince: e.pendingSince ?? now,
+      tried: now,
+      why,
+      claim: undefined,
+    }))
   }
 
   /** How long a session may leave what is due before that is said (STUCK_MS, #1389). */
@@ -1285,6 +1323,11 @@ export function startScheduler({
       else endRemote(entry, now, 'gone')
       return true
     }
+    if (r.wakeRefused) {
+      refusedThrough.set(entry.key, now)
+      holdRefused(entry, now, r.error)
+      return false
+    }
     if (r.asleep) {
       if (r.dayAway) holdForDay(entry, now)
       else untilAwake(entry, now)
@@ -1384,6 +1427,10 @@ export function startScheduler({
         waking--
         deps.wake.forget()
       })
+      if (!woke.ok && woke.wakeRefused) {
+        refusedThrough.set(item.key, now)
+        return holdRefused(entry, now, woke.error)
+      }
       if (!woke.ok) return waitsForWake(item, woke) ? hold(entry, now) : retry(entry, woke.error, true, wakeSays(woke))
       const noted = updateEntry(entry.id, e => ({
         ...e,

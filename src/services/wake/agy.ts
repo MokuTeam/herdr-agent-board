@@ -31,7 +31,9 @@ import {
 } from '../../core/wake/agy.ts'
 import type { FreedPlace, FreeRules } from '../../core/wake/freed.ts'
 import { CANNOT_WAKE, clearKeyFor } from '../../core/wake/rules.ts'
+import { RESUME_REFUSED } from '../../core/wake/screens.ts'
 import { atPrompt, freePane, type Timing, type WakeOutcome, waitPrompt, withPane } from './pane-ops.ts'
+import { type WakePermit, wakePermit } from './permit.ts'
 import { defaultTabOps, openTab, type TabOps, type TabPlace } from './tabs.ts'
 
 interface ShellAgentOps extends TabOps {
@@ -96,6 +98,7 @@ const SURVEY_DISMISS_WAIT_MS = 3000
 const SURVEY_DISMISS_POLL_MS = 200
 
 const ERRORS = {
+  refused: RESUME_REFUSED,
   timeout: 'it did not start in time',
   blocked: 'it waits for an answer in its terminal',
   locked: 'this conversation is open in another app',
@@ -300,12 +303,14 @@ export async function waitAgyReady(
   session: string,
   timeoutMs: number,
   t?: Timing,
-): Promise<'ready' | 'blocked' | 'locked' | 'timeout'> {
+  permit?: WakePermit,
+): Promise<'ready' | 'refused' | 'blocked' | 'locked' | 'timeout'> {
   const { sleep, now } = clock(t)
   const want = session.toLowerCase()
   for (const deadline = now() + timeoutMs; now() < deadline; await sleep(READY_POLL_MS)) {
     const p = ops.codex ? await ops.herdr.pane(pane, { verifyCodexResume: true }) : await ops.herdr.pane(pane)
     if (!p) return 'timeout'
+    if (!p.agent && permit && (await permit.refused(ops.herdr, pane))) return 'refused'
     if (p.agent !== (ops.codex ? 'codex' : AGY_AGENT)) continue
     const got = p.agent_session?.value
     if (got && got.toLowerCase() !== want) continue
@@ -464,7 +469,7 @@ export async function wakeAgy(
   ops: SleeperOps,
   sleeper: AgySleeper,
   snap: AgySnapshot,
-  o: Timing & { timeoutMs: number },
+  o: Timing & { timeoutMs: number; closedProfiles?: boolean },
 ): Promise<AgyWakeOutcome> {
   const c = clock(o)
   const kind = ops.codex ? 'codex' : AGY_AGENT
@@ -500,6 +505,7 @@ export async function wakeAgy(
     }
   }
   const own = agySleeperPane(activeSnap, sleeper)
+  using permit = o.closedProfiles ? wakePermit(line, o.timeoutMs) : undefined
   let pane: string | null = null
   if (own) {
     pane = await withPane(own.pane_id, async () => {
@@ -509,6 +515,7 @@ export async function wakeAgy(
       if (!prompt) return null
       c.log(`waking ${label} (${kind}) in ${own.pane_id}`)
       await ops.herdr.sendKeys(own.pane_id, clearKeyFor(prompt.shell, ops.platform))
+      if (permit) await permit.arm(ops.herdr, own.pane_id)
       if (ops.codex) await runCodexWakeLine(ops.herdr, own.pane_id, line, prompt, current?.terminal_id, c)
       else await ops.herdr.run(own.pane_id, line)
       return own.pane_id
@@ -520,13 +527,14 @@ export async function wakeAgy(
     opened = true
     c.log(`waking ${label} (${kind}) in a new tab, ${fresh}: its pane ${sleeper.pane} is not as it was left`)
     await withPane(fresh, async () => {
+      if (permit) await permit.arm(ops.herdr, fresh)
       if (!ops.codex) return ops.herdr.run(fresh, line)
       const current = await ops.herdr.pane(fresh)
       return runCodexWakeLine(ops.herdr, fresh, line, await atPrompt(ops.herdr, fresh), current?.terminal_id, c)
     })
     pane = fresh
   }
-  const state = await waitAgyReady(ops, pane, sleeper.session, o.timeoutMs, o)
+  const state = await waitAgyReady(ops, pane, sleeper.session, o.timeoutMs, o, permit)
   if (state === 'locked' && opened) await closeOpenedTab(ops.herdr, pane, label, kind, c)
   if (state !== 'ready') return { ok: false, why: state, error: ERRORS[state] }
   return { ok: true, pane }

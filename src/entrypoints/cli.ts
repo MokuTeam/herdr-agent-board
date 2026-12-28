@@ -190,6 +190,7 @@ import { codexHomeOf } from '../adapters/codex-home.ts'
 import {
   configFile,
   editCategories,
+  inspectConfigFile,
   loadConfig,
   readProfilesConfig,
   setRemoteOn,
@@ -301,6 +302,7 @@ import type { Item } from '../core/types.ts'
 import { agyFallbackArgv, agyResumeArgv, parseAgyResumeArgs } from '../core/wake/agy.ts'
 import { wakeConfig } from '../core/wake/config.ts'
 import { parsePiResume, piResumeArgv, piResumeEnv } from '../core/wake/pi.ts'
+import { RESUME_REFUSED } from '../core/wake/screens.ts'
 import { keyFor, type TopicSnapshot } from '../core/wake/topics.ts'
 import { isWatch, type WatchEntry, watchesConfig } from '../core/watches.ts'
 import { scheduleZone } from '../core/when.ts'
@@ -444,7 +446,8 @@ const said = cmd === 'ask' ? words.filter((w, i) => !isServiceFlag(w) || i >= fl
 const text = said.join(' ').replace(/\s+/g, ' ').trim()
 /** `board <command> --help` or `-h`, a word of its own before any `--` (#305). */
 const helpAsked = flagWords.includes('--help') || flagWords.includes('-h')
-const cfg = loadConfig()
+const startup = cmd === 'resume' ? inspectConfigFile() : undefined
+const cfg = loadConfig(startup)
 const deps = defaultDeps(cfg)
 /**
  * What this board's gates read (#775): the config, and on a node the card-level features its master
@@ -469,7 +472,9 @@ interface Session {
   remoteItem?: Record<string, unknown> | undefined
 }
 
-const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
+function messageOf(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
 const paneOf = async (pane: string): Promise<HerdrPane | undefined> => {
   try {
     return (await snapshot()).panes.find(x => x.pane_id === pane)
@@ -1943,9 +1948,17 @@ async function main(): Promise<void> {
     return console.log(usageOf(cmd))
   }
 
-  closed = await closedView({ cfg, cwd: process.cwd(), paneOf })
+  closed = await closedView({
+    cfg,
+    cwd: process.cwd(),
+    paneOf,
+    ...(cmd === 'resume' && { resume: process.argv.slice(2) }),
+    // A verified wake that outlasted a partial write needs the recovered launch settings.
+    ...(startup?.kind === 'invalid' && { onWake: state => Object.assign(cfg, loadConfig(state)) }),
+  })
   if (closed) {
     // Who calls is the board's to tell: another's id or pane in the env opens nothing.
+    if (cmd === 'resume' && closed.stranger) throw new Error(`${RESUME_REFUSED}. Use Wake on its card.`)
     if (closed.stranger || closed.foreignPane)
       throw new Error(`board ${cmd}: not available to sessions of this profile`)
     adoptSelf(closed)
@@ -6752,7 +6765,9 @@ function printCallStartReceipt(receipt: {
   if (receipt.state === 'delivery-unknown' || receipt.state === 'dispatching') process.exitCode = 2
 }
 
-main().catch((err: unknown) => {
+function fail(err: unknown): never {
   console.error(`board: ${messageOf(err)}`)
   process.exit(1)
-})
+}
+
+main().catch(fail)

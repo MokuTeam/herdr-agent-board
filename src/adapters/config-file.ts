@@ -110,8 +110,7 @@ const rememberedFile = (): string => join(configDir(), 'closed-profiles.json')
  * too many, would turn the rule off without a word. While it does not read, the profiles are those
  * of the last one that did and closed one.
  */
-export function readProfilesConfig(): Raw | null {
-  const state = inspectConfigFile()
+export function readProfilesConfig(state = inspectConfigFile()): Raw | null {
   const kept = rememberedFile()
   if (state.kind === 'invalid') {
     try {
@@ -190,8 +189,7 @@ export function editNodeSlice(change: (raw: Raw) => Raw): EditResult {
   })
 }
 
-export function loadConfig(): Config {
-  const state = inspectConfigFile()
+export function loadConfig(state = inspectConfigFile()): Config {
   if (state.kind === 'missing') {
     try {
       writeRaw(DEFAULT_CONFIG)
