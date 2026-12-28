@@ -148,9 +148,11 @@ test('the shared brief stays byte-identical for Claude and pi bridge sessions', 
     const then = old.brief(cfg, card, 'C:\\Work\\Имя %', env)
     expect(then).toContain(DOING_THEN)
     const current = brief(cfg, card, 'C:\\Work\\Имя %', env)
-    expect(env.HERDR_ENV && !env.PI_CODING_AGENT ? legacyBrief(current) : current).toBe(
-      then.replace(DOING_THEN, DOING_NOW),
-    )
+    const laneLine =
+      '- To contact a category master use `board send --lane <id[/sub]> "<text>"`. Check assignments with `board lane-master <id[/sub]>`. Check before retrying an unconfirmed delivery.'
+    expect(current).toContain(laneLine)
+    const prior = current.replace(`${laneLine}\n`, '')
+    expect(env.HERDR_ENV && !env.PI_CODING_AGENT ? legacyBrief(prior) : prior).toBe(then.replace(DOING_THEN, DOING_NOW))
   }
   const codex = brief(cfg, card, 'C:\\Work\\Имя %', {}, 'Codex')
   expect(codex).toContain('every Codex session')
