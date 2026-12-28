@@ -227,7 +227,7 @@ button.sub-swatch:active { transform: scale(0.85); }
 .cat-actions button { padding: 7px 10px; width: 100%; min-height: 36px; text-align: left; border: 0; border-radius: 8px; font: inherit; background: none; color: inherit; }
 .cat-actions button span { flex: 1; overflow-wrap: anywhere; }
 .cat-actions button:disabled { opacity: .4; }
-.cat-actions button[aria-pressed] + .cat-up { border-top: 1px solid var(--separator); margin-top: 5px; }
+.cat-actions .cat-earlier, .cat-actions button[aria-pressed] + .cat-up { border-top: 1px solid var(--separator); margin-top: 5px; }
 .cat-actions button.cat-remove, .cat-actions [role="alert"] { color: var(--red); }
 .cat-actions p { padding: 0 10px; color: var(--label-2); }
 .cat-actions input { display: block; width: 100%; padding: 9px; margin: 6px 0; background: var(--fill-2); color: inherit; border: none; border-radius: 8px; font-size: 16px; }

@@ -454,6 +454,39 @@ describe('the categories panel', () => {
     <CategoriesPanel open={false} focus={focus} onClose={() => {}} onOpen={() => {}} />
   )
 
+  test('top row menu uses the saved order including ungrouped categories and disables the ends', async () => {
+    const data = on()
+    data.categories = [{ ...ACME, group: 'Studio' }, OTHER, lane('rose', 'Rose', { group: 'Garden' })]
+    const page = await mount(list(null), data)
+    const calls = answers()
+    expect(page.one('#cat-new').textContent).toBe('Category')
+    expect(page.one('.cat-tools span').textContent).toBe('3 categories')
+    const check = (edge: string, disabled: boolean) =>
+      expect((page.one(`.cat-${edge}`) as HTMLButtonElement).disabled).toBe(disabled)
+    await page.click('[data-group="Studio"] .cat-section-title button')
+    check('earlier', true)
+    check('later', false)
+    await key(page.one('.cat-later'), 'Escape')
+    await page.click('[data-group="Garden"] .cat-section-title button')
+    check('earlier', false)
+    check('later', true)
+    await key(page.one('.cat-earlier'), 'Escape')
+    await page.click('[data-id="other"] .cat-more')
+    check('earlier', false)
+    check('later', false)
+    expect(page.one('.cat-earlier').textContent).toContain('top row')
+    await page.click('.cat-earlier')
+    expect(sent(calls)).toEqual([
+      [
+        '/api/categories',
+        'POST',
+        '1',
+        { op: 'top-step', block: 'category:other', neighbor: 'group:Studio', direction: -1 },
+      ],
+    ])
+    await act(async () => page.root.unmount())
+  })
+
   test('a move from the menu is one edit, and failure restores focus and the original group', async () => {
     const data = on()
     data.categories = [{ ...ACME, group: 'Studio' }, OTHER]

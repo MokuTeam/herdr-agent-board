@@ -239,7 +239,7 @@ describe('a row’s states, by the old page’s own clicks', () => {
     expect(canonical(oldRow(old, 'proj'))).toBe(canonical(reactRow({ category: proj, count: 2, asking })))
     await old.world.fire(old.el('.cat-row[data-id="proj"] .cat-del'), 'click')
     expect(old.posts).toEqual([{ op: 'delete', id: 'proj' }])
-    expect(old.toasts).toEqual([['Project “Project <Acme> & "co"” deleted', false]])
+    expect(old.toasts).toEqual([['Category “Project <Acme> & "co"” deleted', false]])
     // Not confirmed in four seconds: it asks no more.
     await old.world.fire(old.el('.cat-row[data-id="ops"] .cat-del'), 'click')
     await old.world.tick(4000)
@@ -301,7 +301,7 @@ describe('a row’s states, by the old page’s own clicks', () => {
     expect(byId(oldBody, 'cat-new').attrs.has('hidden')).toBe(true)
     await old.world.fire(titleField, 'keydown', { key: 'Enter' })
     expect(old.posts).toEqual([{ op: 'create', ...draftCategory('Новый клиент', 'novyy-klient'), color: color.name }])
-    expect(old.toasts).toEqual([['Project “Новый клиент” created', false]])
+    expect(old.toasts).toEqual([['Category “Новый клиент” created', false]])
     await old.world.tick(300)
     expect(old.opened).toEqual(['novyy-klient'])
   })

@@ -1248,6 +1248,32 @@ export function categoriesEdited(raw: Raw, body: unknown): EditResult {
       }
       break
     }
+    case 'top-step': {
+      // As in the top row, a group stands at its first member. Recheck the
+      // requested neighbour under the lock before moving either whole block.
+      const { block, neighbor, direction } = b
+      const stale = { ok: false, error: t('err.cat.changed') } as const
+      if (typeof block !== 'string' || typeof neighbor !== 'string' || (direction !== 1 && direction !== -1))
+        return stale
+      const listed = cats.filter(editable)
+      const key = (c: Raw) => (laneGroup(c.group) ? `group:${laneGroup(c.group)}` : `category:${String(c.id)}`)
+      const order = [...new Set(listed.map(key))]
+      const at = order.indexOf(block)
+      if (at < 0 || order[at + direction] !== neighbor) return stale
+      const first = direction === 1 ? neighbor : block
+      const second = direction === 1 ? block : neighbor
+      const involved = (c: Raw) => key(c) === first || key(c) === second
+      const rest = listed.filter(c => !involved(c))
+      rest.splice(
+        listed.findIndex(involved),
+        0,
+        ...listed.filter(c => key(c) === first),
+        ...listed.filter(c => key(c) === second),
+      )
+      let n = 0
+      cats = cats.map(c => (editable(c) ? rest[n++] : c))
+      break
+    }
     case 'order': {
       cats = ordered(cats, Array.isArray(b.ids) ? b.ids : [])
       break

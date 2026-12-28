@@ -9,12 +9,16 @@ export const movable = (c: BoardCategory) => c.configured && !c.nodeOnly
 
 export function ProjectMenu({
   target,
+  top,
+  shift,
   groups,
   close,
   move,
   change,
 }: {
   target: MenuTarget
+  top: string[]
+  shift(block: string, neighbor: string, direction: -1 | 1): void
   groups: Map<string, BoardCategory[]>
   close(): void
   move(project: BoardCategory, to: Destination): void
@@ -60,6 +64,25 @@ export function ProjectMenu({
     if (!project) return
     move(project, { group: current, before: peers[index + (delta < 0 ? -1 : 2)]?.id ?? null })
   }
+  const block = project ? `category:${project.id}` : `group:${from}`
+  const position = top.indexOf(block)
+  const earlier = position > 0 ? top[position - 1] : undefined
+  const later = position >= 0 ? top[position + 1] : undefined
+  const topSteps = (
+    <>
+      <button
+        type="button"
+        className="cat-earlier"
+        disabled={!earlier}
+        onClick={() => earlier && shift(block, earlier, -1)}
+      >
+        ↑ {t('cats.earlier')}
+      </button>
+      <button type="button" className="cat-later" disabled={!later} onClick={() => later && shift(block, later, 1)}>
+        ↓ {t('cats.later')}
+      </button>
+    </>
+  )
   return (
     <dialog
       ref={dialog}
@@ -116,12 +139,18 @@ export function ProjectMenu({
                     {group === current && '✓'}
                   </button>
                 ))}
-              <button type="button" className="cat-up" disabled={index <= 0} onClick={() => step(-1)}>
-                ↑ {t('cats.up')}
-              </button>
-              <button type="button" disabled={index < 0 || index >= peers.length - 1} onClick={() => step(1)}>
-                ↓ {t('cats.down')}
-              </button>
+              {!current && groups.size > 1 ? (
+                topSteps
+              ) : (
+                <>
+                  <button type="button" className="cat-up" disabled={index <= 0} onClick={() => step(-1)}>
+                    ↑ {t('cats.up')}
+                  </button>
+                  <button type="button" disabled={index < 0 || index >= peers.length - 1} onClick={() => step(1)}>
+                    ↓ {t('cats.down')}
+                  </button>
+                </>
+              )}
             </>
           ) : mode === 'menu' ? (
             <>
@@ -131,6 +160,7 @@ export function ProjectMenu({
               <button type="button" className="cat-remove" onClick={() => setMode('remove')}>
                 {t('cats.remove')}
               </button>
+              {topSteps}
             </>
           ) : mode === 'name' ? (
             <form

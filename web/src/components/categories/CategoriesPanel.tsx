@@ -90,7 +90,7 @@ export function CategoriesPanel({ open, focus, onClose, onOpen }: CategoriesPane
   const [empty, setEmpty] = useState<string[]>([])
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
-  const landing = useRef<{ id: string; to?: Destination } | { group: string } | null>(null)
+  const landing = useRef<(({ id: string; to?: Destination } | { group: string }) & { slot?: number }) | null>(null)
   const { drag, start, ghost } = useProjectDrag(list, open && canEdit && !saving, move)
   const shown = useHeld(data, !!drag)
   const moves = useHeld(ui.moves, !!drag)
@@ -106,6 +106,17 @@ export function CategoriesPanel({ open, focus, onClose, onOpen }: CategoriesPane
   groups.delete('')
   groups.set('', loose)
 
+  // Use the stored order, before this page collects all loose categories at the end.
+  const top = [...new Set(projects.filter(movable).map(c => (c.group ? `group:${c.group}` : `category:${c.id}`)))]
+  async function shift(block: string, neighbor: string, direction: -1 | 1) {
+    if (!menu) return
+    closeMenu()
+    const ok = await save({ op: 'top-step', block, neighbor, direction })
+    landing.current = {
+      ...('id' in menu ? { id: menu.id } : { group: menu.group }),
+      ...(ok && { slot: top.indexOf(neighbor) }),
+    }
+  }
   function closeMenu() {
     setMenu(null)
     menu?.origin.focus({ preventScroll: true })
@@ -132,6 +143,11 @@ export function CategoriesPanel({ open, focus, onClose, onOpen }: CategoriesPane
   useLayoutEffect(() => {
     const pending = landing.current
     if (!pending || saving) return
+    if (
+      pending.slot !== undefined &&
+      top[pending.slot] !== ('id' in pending ? `category:${pending.id}` : `group:${pending.group}`)
+    )
+      return
     let button: HTMLElement | null | undefined
     if ('id' in pending) {
       if (pending.to) {
@@ -236,7 +252,7 @@ export function CategoriesPanel({ open, focus, onClose, onOpen }: CategoriesPane
             <NewIcon />
             {t('cat.group')}
           </button>
-          <span>{t('cats.projects', { n: projects.length })}</span>
+          <span>{t('cats.count', { n: projects.length })}</span>
         </div>
         {error && (
           <p className="cat-error" role="alert">
@@ -375,7 +391,15 @@ export function CategoriesPanel({ open, focus, onClose, onOpen }: CategoriesPane
         {menu &&
           canEdit &&
           ('id' in menu ? projects.some(c => c.id === menu.id && movable(c)) : groups.has(menu.group)) && (
-            <ProjectMenu target={menu} groups={groups} move={move} change={change} close={closeMenu} />
+            <ProjectMenu
+              top={top}
+              shift={shift}
+              target={menu}
+              groups={groups}
+              move={move}
+              change={change}
+              close={closeMenu}
+            />
           )}
         {drag &&
           createPortal(

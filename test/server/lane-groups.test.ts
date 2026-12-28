@@ -49,6 +49,10 @@ test('the node takes the group of a shared lane from the main board', async () =
   await edit(pair.master.url, { op: 'create', id: 'fern', group: 'Garden' })
   await edit(node.url, { op: 'move', id: 'fern', group: 'River', before: null })
   await edit(pair.master.url, { op: 'group', from: 'River', group: 'Lake' })
+  await edit(pair.master.url, { op: 'create', id: 'lily', group: 'Pond' })
+  await edit(pair.master.url, { op: 'order', ids: ['fern', 'lily'] })
+  await edit(node.url, { op: 'top-step', block: 'group:Pond', neighbor: 'group:Lake', direction: -1 })
+  await edit(pair.master.url, { op: 'top-step', block: 'group:Pond', neighbor: 'group:Lake', direction: 1 })
 }, 30000)
 
 test('a group neither grants access to a service nor goes into the Team directory', () => {
@@ -117,4 +121,32 @@ test('reordering within a group leaves other groups in their slots', () => {
   expect(raw.categories).toEqual([c, b, a])
   expect(categoriesEdited(raw, { op: 'move', id: 'a', group: 'A', before: 'c' }).ok).toBe(true)
   expect(raw.categories).toEqual([a, b, c])
+})
+
+test('top row moves adjacent groups and single categories as blocks and rejects stale or edge steps', () => {
+  const a = { id: 'a', group: 'G1', paths: ['/one'] },
+    b = { id: 'b', group: 'G1' },
+    c = { id: 'c', group: 'G2' },
+    d = { id: 'd', group: 'G2' },
+    x = { id: 'x' },
+    y = { id: 'y' }
+  const raw = { categories: [a, 'keep', c, b, x, d, y] }
+  const step = (block: string, neighbor: string, direction: number) =>
+    categoriesEdited(raw, { op: 'top-step', block, neighbor, direction }).ok
+  const original = structuredClone(raw)
+  expect(step('group:G1', 'group:G2', -1)).toBe(false)
+  expect(step('category:y', 'category:x', 1)).toBe(false)
+  expect(step('group:G2', 'category:y', 1)).toBe(false)
+  expect(step('group:G1', 'group:G2', 0)).toBe(false)
+  expect(raw).toEqual(original)
+  expect(step('group:G2', 'group:G1', -1)).toBe(true)
+  expect(raw.categories).toEqual([c, 'keep', d, a, b, x, y])
+  expect(step('group:G2', 'group:G1', -1)).toBe(false)
+  expect(step('category:x', 'group:G1', -1)).toBe(true)
+  expect(raw.categories).toEqual([c, 'keep', d, x, a, b, y])
+  expect(step('group:G2', 'group:G1', 1)).toBe(false)
+  expect(raw.categories).toEqual([c, 'keep', d, x, a, b, y])
+  expect(step('category:x', 'group:G1', 1)).toBe(true)
+  expect(step('group:G2', 'group:G1', 1)).toBe(true)
+  expect(raw.categories).toEqual([a, 'keep', b, c, d, x, y])
 })
