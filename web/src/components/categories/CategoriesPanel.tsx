@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { inheritedRoles } from '../../../../src/core/lane-roles.ts'
 import type { BoardCategory, Swatch } from '../../../../src/core/payload.ts'
 import { ApiError, api, errorText } from '../../api/client.ts'
 import { launchApi } from '../../api/launch.ts'
@@ -405,10 +406,7 @@ export function CategoriesPanel({ open, focus, onClose, onOpen }: CategoriesPane
                               return (
                                 <div className="cat-sub-role" key={id}>
                                   <Address id={id} />
-                                  <Recipients
-                                    directory={directory}
-                                    roles={role?.master || role?.backup ? role : c.laneMaster}
-                                  />
+                                  <Recipients directory={directory} roles={inheritedRoles(c.laneMaster, role)} />
                                   <button
                                     className="cat-more"
                                     type="button"

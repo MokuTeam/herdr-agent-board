@@ -89,7 +89,9 @@ test('one exact destination, no self or name fallback, no backup on uncertainty 
       'author',
       items.filter(i => i.key !== 'a'),
     ),
-  ).toMatchObject({ entry: { key: 'b' } })
+  ).toMatchObject({ entry: { key: 'a', laneRoute: { missingSince: 100 } } })
+  expect(routeAction({ lane: 'atlas', missingSince: 10 }, 'missing', 60009)).toBe('hold')
+  expect(routeAction({ lane: 'atlas', missingSince: 10 }, 'missing', 60010)).toBe('backup')
   expect(routeAction({ lane: 'atlas', attempted: true, since: 1 }, 'gone', 700000)).toBe('unknown')
   expect(routeAction({ lane: 'atlas', since: 1 }, 'available', 700000)).toBe('send')
   expect(routeAction({ lane: 'atlas', since: 1 }, 'offline', 600000)).toBe('hold')
@@ -103,4 +105,32 @@ test('one key may cover several categories and roles through native and device c
   expect(remapAssignments(lanes, k => (k === 'a' ? '@desk:new' : k))).toBe(2)
   expect(assignment(lanes, 'atlas')?.master).toBe('@desk:new')
   expect(assignment(lanes, 'atlas/art')?.backup).toBe('@desk:new')
+})
+
+test('review: a sub-lane inherits each role separately', () => {
+  const lanes = cats()
+  changeMaster(lanes, 'atlas', { master: 'a', backup: 'b' }, 'x', items, 1)
+  expect(changeMaster(lanes, 'atlas/art', { backup: 'x' }, 'a', items, 2).ok).toBe(true)
+  expect(assignment(lanes, 'atlas/art')).toMatchObject({ master: 'a', backup: 'x' })
+  expect(lanePlan(lanes, 'atlas/art', 'hello', 'author', items, '', new Set(), 3)).toMatchObject({
+    entry: { key: 'a' },
+  })
+  expect(changeMaster(lanes, 'atlas/art', { master: 'x', backup: '' }, 'a', items, 4).ok).toBe(true)
+  expect(assignment(lanes, 'atlas/art')).toMatchObject({ master: 'x', backup: 'b' })
+})
+test('review: one missing snapshot at enqueue does not bypass the master', () => {
+  const lanes = cats()
+  changeMaster(lanes, 'atlas', { master: 'a' }, 'x', items, 1)
+  expect(
+    lanePlan(
+      lanes,
+      'atlas',
+      'hi',
+      'author',
+      items.filter(i => i.key !== 'a'),
+      '',
+      new Set(),
+      10,
+    ),
+  ).toMatchObject({ entry: { key: 'a', laneRoute: { missingSince: 10 } } })
 })

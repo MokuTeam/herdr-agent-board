@@ -488,14 +488,22 @@ describe('the categories panel', () => {
     const data = on()
     data.relayedDevices = { master: 'main' }
     data.devices = [{ id: 'local', selfId: 'desk' }] as BoardPayload['devices'] & {}
-    data.categories = [{ ...ACME, laneMaster: { master: '@desk:own', by: 'owner', at: 42 } }, OTHER]
+    data.categories = [
+      {
+        ...ACME,
+        subLanes: [{ ...sub('web', 'Web'), laneMaster: { backup: '@desk:reserve', by: 'owner', at: 44 } }],
+        laneMaster: { master: '@desk:own', by: 'owner', at: 42 },
+      },
+      OTHER,
+    ]
     data.items = [
       item({ key: 'own', name: 'Sun', category: 'acme' }),
+      item({ key: 'reserve', name: 'Snow', category: 'acme' }),
       item({ key: '@main:second', name: 'Rain', category: 'acme', device: 'main' }),
     ]
     const page = await mount(list(), data)
     const calls = answers([200, { ok: true, at: 50 }])
-    expect(page.one('.cat-sub-role .cat-recipient').textContent).toBe('Sun')
+    expect(page.all('.cat-sub-role .cat-recipient').map(e => e.textContent)).toEqual(['Sun', 'Snow'])
     await page.click('.cat-sub-role .cat-more')
     await page.click('.cat-pick-master')
     await type(page.one('.cat-picker input'), 'Rain')
@@ -505,7 +513,7 @@ describe('the categories panel', () => {
       id: 'acme/web',
       role: 'master',
       key: 'second',
-      expected: 0,
+      expected: 44,
     })
     await act(async () => page.root.unmount())
   })

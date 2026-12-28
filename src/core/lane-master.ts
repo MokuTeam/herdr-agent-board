@@ -1,13 +1,22 @@
 // A category address is explicit. Stored recipients are exact keys, never name queries.
 import { messageEntry, messageText, resolveSendTarget, sendBlocked, targetsOf, whereOf } from './agent-send.ts'
+import { inheritedRoles } from './lane-roles.ts'
 import { parseNodeKey } from './node-key.ts'
 import type { Category, Item, LaneMaster } from './types.ts'
 
 export type MasterPatch = { master?: string; backup?: string; force?: boolean; expected?: number }
-export type LaneRoute = { lane: string; since?: number; attempted?: boolean; backup?: boolean; closed?: boolean }
-export function routeAction(route: LaneRoute, state: 'gone' | 'offline' | 'available', now: number) {
+export type LaneRoute = {
+  lane: string
+  missingSince?: number
+  since?: number
+  attempted?: boolean
+  backup?: boolean
+  closed?: boolean
+}
+export function routeAction(route: LaneRoute, state: 'gone' | 'missing' | 'offline' | 'available', now: number) {
   if (route.attempted) return 'unknown'
   if (state === 'available') return 'send'
+  if (state === 'missing') return now - (route.missingSince ?? now) >= 60_000 ? 'backup' : 'hold'
   return state === 'gone' || now - (route.since ?? now) >= 600000 ? 'backup' : 'hold'
 }
 
@@ -23,7 +32,8 @@ export function assignment(categories: readonly Category[], address: string) {
   const found = locate(categories, address)
   if (!found) return
   const own = found.row.laneMaster
-  return own?.master || own?.backup ? own : found.parent.laneMaster
+  const parent = found.parent.laneMaster
+  return inheritedRoles(parent, own)
 }
 
 export type MasterResult =
@@ -79,7 +89,10 @@ export function changeMaster(
       return refuse('Session unavailable for this category')
     next[role] = item.key
   }
-  if (next.master && next.master === next.backup) return refuse('Choose different sessions for master and backup')
+  const inherited = found.row === found.parent ? undefined : found.parent.laneMaster
+  const master = next.master ?? inherited?.master
+  if (master && master === (next.backup ?? inherited?.backup))
+    return refuse('Choose different sessions for master and backup')
   found.row.laneMaster = next
   const effective = assignment(categories, address)?.master
   return { ok: true, ...(previous && { previous }), next, ...(effective && { effective }) }
@@ -95,6 +108,7 @@ export function lanePlan(
   offline: Set<string>,
   now: number,
   closed = false,
+  removed: (key: string) => boolean = () => false,
 ) {
   const sender = items.find(i => i.key === self)
   const hidden = { error: 'Category unavailable to this profile' }
@@ -123,11 +137,13 @@ export function lanePlan(
     )
       return hidden
     const target = targets.find(t => t.key === key)
-    if (!away && (!target || sendBlocked(target))) continue
+    // A fresh snapshot can omit a session during a restart or wake (#267).
+    if (!away && (target ? sendBlocked(target) : removed(key))) continue
     const backup = key !== roles.master
     const laneRoute: LaneRoute = {
       lane,
       ...(away && { since: now }),
+      ...(!away && !target && { missingSince: now }),
       ...(backup && { backup: true }),
       ...(privateSender && { closed: true }),
     }

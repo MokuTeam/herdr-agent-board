@@ -200,6 +200,7 @@ async function main(): Promise<void> {
           mcp: true,
           team,
           session: sid,
+          hasLaneMaster: flags?.hasLaneMaster === true,
           services: serviceBriefFor(),
         },
       )
@@ -218,7 +219,7 @@ async function main(): Promise<void> {
           threads,
           watches,
           decisions,
-          { services: serviceBriefFor() },
+          { hasLaneMaster: flags?.hasLaneMaster === true, services: serviceBriefFor() },
         ),
         `Use \`board --session ${sid} <command>\` for the commands above if a tool shell does not inherit the herdr pane environment.`,
       ].join('\n')

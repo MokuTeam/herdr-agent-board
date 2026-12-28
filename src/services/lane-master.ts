@@ -1,11 +1,13 @@
 // CLI and MCP run here on the master. The node supplies only its own caller's
 // local key; the master qualifies it and checks its own view of the session.
+import { getArchived, readArchiveLog } from '../adapters/archive-store.ts'
 import { editLaneMaster, readConfigFile } from '../adapters/config-file.ts'
 import { addEntry } from '../adapters/schedule-store.ts'
 import { audit } from '../adapters/team-store.ts'
 import { checkSendFilesMessage } from '../core/agent-send.ts'
 import { normalizeConfig } from '../core/categories.ts'
 import { assignment, lanePlan, type MasterPatch } from '../core/lane-master.ts'
+import { parseNodeKey } from '../core/node-key.ts'
 import type { UplinkResult } from '../core/node-uplink.ts'
 import { subLanesOn } from '../core/sub-lanes.ts'
 import type { Item } from '../core/types.ts'
@@ -52,6 +54,15 @@ export function runLaneMaster(argv: readonly string[], actor: string | null, ite
   return ok(`${address} · master ${label(roles?.master)} · backup ${label(roles?.backup)}${history}${warning}`)
 }
 
+// A missing card alone is not proof of removal. The latest archive event
+// distinguishes a removal from a restore, even after its record is gone.
+export function locallyRemoved(key: string) {
+  return (
+    !parseNodeKey(key) &&
+    (getArchived(key)?.state === 'archived' || readArchiveLog(90).find(e => e.key === key)?.result === 'removed')
+  )
+}
+
 export function queueLane(
   lane: string,
   message: string,
@@ -68,7 +79,7 @@ export function queueLane(
     const error = checkSendFilesMessage(message)
     if (error) return fail(error)
   }
-  const plan = lanePlan(cfg.categories, lane, message, self, items, own, offline, Date.now(), closed)
+  const plan = lanePlan(cfg.categories, lane, message, self, items, own, offline, Date.now(), closed, locallyRemoved)
   if ('error' in plan) return fail(plan.error)
   addEntry({ ...plan.entry, ...(attachments.length && { attachments: [...attachments] }) })
   return ok(plan.line)
@@ -92,7 +103,7 @@ export function saveAssignment(address: string, patch: MasterPatch, actor: strin
   }
   const by = actor === null ? 'owner' : items.find(i => i.key === actor)?.name || actor
   for (const key of new Set([previous?.master, changed.effective])) {
-    if (!key) continue
+    if (!key || key === actor || previous?.master === changed.effective) continue
     const recipient = items.find(i => i.key === key)
     try {
       const text = `${!recipient || recipient.closed ? 'The board' : by.replace(/[\r\n]/g, ' ')} changed the master assignment for ${address}.`

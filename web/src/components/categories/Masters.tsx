@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { inheritedRoles } from '../../../../src/core/lane-roles.ts'
 import { parseNodeKey } from '../../../../src/core/node-key.ts'
 import type { BoardPayload } from '../../../../src/core/payload.ts'
 import type { Item, LaneMaster } from '../../../../src/core/types.ts'
@@ -148,11 +149,13 @@ export function Picker({
   directory,
   row,
   role,
+  parent,
   choose,
 }: {
   directory: Directory
   row: Row
   role: Role
+  parent: LaneMaster | undefined
   choose(key: string): void
 }) {
   const t = useT()
@@ -176,7 +179,7 @@ export function Picker({
       i.status !== 'no-pane' &&
       `${i.name} ${i.autoName ?? ''} ${key} ${i.device ?? ''}`.toLowerCase().includes(query),
   )
-  const a = row.laneMaster
+  const a = inheritedRoles(parent, row.laneMaster)
   return (
     <div className="cat-picker">
       <label>
@@ -216,7 +219,7 @@ export function Picker({
         })}
         {!list.length && <p>{t('cats.noResults')}</p>}
       </div>
-      {a?.[role] && (
+      {row.laneMaster?.[role] && (
         <button type="button" className="cat-remove" onClick={() => choose('')}>
           {t(role === 'master' ? 'cats.clearMaster' : 'cats.clearBackup')}
         </button>
