@@ -971,14 +971,22 @@ describe('one-time recovery of bare node keys held as gone (#869)', () => {
 
 test('category delivery at a node distinguishes failed wake from unknown delivery', async () => {
   const pair = await nodePair({
-    masterPanes: box =>
-      ['sender', 'reserve'].map((value, n) => ({
+    masterSetup: box => {
+      const panes = ['sender', 'reserve'].map((value, n) => ({
         pane_id: `m${n}`,
         agent: 'claude',
         agent_session: { value },
         agent_status: 'idle',
         cwd: box.dir,
-      })),
+      }))
+      box.state({
+        'api snapshot': { result: { snapshot: { panes, tabs: [], workspaces: [] } } },
+        'agent get m0': { result: { agent: panes[0] } },
+        'agent get m1': { result: { agent: panes[1] } },
+        'agent read': { text: `${'─'.repeat(40)}\n❯ \n${'─'.repeat(40)}\n  ? for shortcuts` },
+        'agent prompt': { result: {} },
+      })
+    },
     masterCfg: {
       scheduleTickSec: 0.2,
       categories: [
@@ -1012,7 +1020,7 @@ test('category delivery at a node distinguishes failed wake from unknown deliver
     })
   put('fe0101', 'wake test')
   await until(() => prompts(pair.master.box).some(p => p.includes('wake test')), 10000)
-  failure = { deliveryUnknown: true }
+  failure = { deliveryUnknown: true, busy: true }
   put('fe0102', 'uncertain test')
   await until(() => prompts(pair.master.box).some(p => p.includes('unconfirmed')), 10000)
   expect(prompts(pair.master.box).filter(p => p.includes('uncertain test'))).toEqual([])

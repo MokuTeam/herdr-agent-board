@@ -22,6 +22,7 @@ async function before(): Promise<typeof brief> {
 
 const legacyBrief = (text: string) =>
   text
+    .replace(/^- To contact a category master use .*\n/m, '')
     .replace(/^- For a long-running external process,.*\n/m, '')
     .replace(
       "  Claude's CronCreate and ScheduleWakeup reminders disappear when the Claude session sleeps or restarts. Board reminders survive both. Use Board reminders for anything due later than a few minutes.",
@@ -44,6 +45,7 @@ test('the brief for Claude is byte for byte what it was, with and without thread
 
 test('the brief for Codex: threads where they are on for agents, no wake from sleep promised', () => {
   const on = brief(cfg, null, 'C:\\X', env, 'Codex', null, null, [], false, threads)
+  expect(on).toContain('board send --lane')
   expect(on).toContain('board thread post <key>')
   expect(on).toContain('agent-board-threads')
   expect(on).toContain('into this session as a prompt; on time')

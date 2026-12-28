@@ -1468,7 +1468,8 @@ describe('category delivery', () => {
       if (scenario === 'waiting') {
         await until(() => !!read(box, 'aaaeb1')?.tried)
         expect(prompts(box)).toEqual([])
-        expect(read(box, 'aaaeb1')?.key).toBe(key)
+        expect(read(box, 'aaaeb1')).toMatchObject({ key, laneRoute: { since: now } })
+        expect(read(box, 'aaaeb1')?.why).toBeUndefined()
         return
       }
       await until(

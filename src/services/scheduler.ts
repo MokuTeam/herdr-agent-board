@@ -78,7 +78,7 @@ import {
 } from '../adapters/schedule-store.ts'
 import { serviceAnswer } from '../adapters/service-answers.ts'
 import { switchUnderWay } from '../adapters/switch-records.ts'
-import { appendSendFiles, messageEntry, sendBlocked, targetsOf } from '../core/agent-send.ts'
+import { appendSendFiles, messageEntry, sendBlocked, targetsOf, waitsUntilFree } from '../core/agent-send.ts'
 import { AGY_AGENT } from '../core/agy.ts'
 import { busyForIdle } from '../core/board.ts'
 import { CODEX_AGENT, isCodexItem, isCodexSession, sameCodexRun } from '../core/codex.ts'
@@ -652,8 +652,25 @@ export function startScheduler({
           if (onItsWay(entry, now) || switchUnderWay(entry.key)) continue
           const node = parseNodeKey(entry.key)
           const state = node ? remote?.()?.deviceState?.(node.device) : 'online'
-          const target = targetsOf(onBoard).find(t => t.key === entry.key)
           const offline = node && (!state || state === 'offline')
+          const target = targetsOf(onBoard).find(t => t.key === entry.key)
+          if (target && !offline && !entry.laneRoute.attempted) {
+            // When the computer was away it may have supplied no card at enqueue time.
+            if (waitsUntilFree(target)) entry.idle = true
+            if (
+              entry.laneRoute.since !== undefined &&
+              !target.sleeping &&
+              (target.status === 'working' || target.status === 'blocked')
+            ) {
+              const { since: _since, ...available } = entry.laneRoute
+              entry.laneRoute = available
+              updateEntry(entry.id, e =>
+                e.key === entry.key && e.laneRoute && !e.laneRoute.attempted
+                  ? { ...e, laneRoute: available }
+                  : undefined,
+              )
+            }
+          }
           const gone = state === 'forgotten' || state === 'revoked' || !target || sendBlocked(target)
           if (entry.laneRoute.attempted || offline || gone) {
             if (claim(entry.id, now, {}, entry)) laneFailure(entry, now, offline ? 'offline' : 'gone')

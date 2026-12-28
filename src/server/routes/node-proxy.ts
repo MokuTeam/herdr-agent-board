@@ -898,6 +898,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
         limit,
       )
       const answer = await answerOf(res)
+      if (o.lane && isRecord(answer) && answer.deliveryUnknown === true) return uncertain
       if (res.ok && isRecord(answer) && answer.ok === true)
         return !verifyDelivery || answer.codexDeliveryConfirmed === true ? { ok: true } : uncertain
       if (

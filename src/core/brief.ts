@@ -192,6 +192,7 @@ export function brief(
     '- board done ["<result>"]: task finished; clears doing, wait and ask.',
     `- board remind <when> "<text>": at that time the board types "[board reminder] <text>" into this session as a prompt${agent === 'Claude' ? ', waking it if it sleeps' : ''}; on time, so a working session gets it queued into its turn (add --idle to wait until it is free, for work that needs a fresh turn rather than a time). when: in 30m, in 2h, at 15:30, tomorrow 9:00, fri 17:00, 2026-10-20 14:00 (local time). board every "<cron, 5 fields>" "<text>" repeats it (runs at least 5 minutes apart); board schedule lists this session's entries, board unschedule <id> removes one. Write the text as an instruction to yourself.`,
     reminder,
+    '- To contact a category master use `board send --lane <id[/sub]> "<text>"`. Check assignments with `board lane-master <id[/sub]>`. Check before retrying an unconfirmed delivery.',
     full && todos?.agents && todosBrief(),
     full && sinks.length > 0 && secretsBrief(sinks),
     full && calendar && calendarBrief(),
