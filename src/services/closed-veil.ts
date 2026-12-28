@@ -9,6 +9,7 @@ import { readProfilesConfig } from '../adapters/config-file.ts'
 import { loadProfiles } from '../adapters/profiles.ts'
 import { type ClosedView, hasClosedProfile } from '../core/closed-view.ts'
 import { DECISIONS_FROM } from '../core/decisions.ts'
+import { CLOSED_THREAD_NEWS, CLOSED_THREAD_STOP } from '../core/notices.ts'
 import { type Profile, sessionProfile } from '../core/profiles.ts'
 import type { ScheduleEntry } from '../core/schedule-rules.ts'
 import type { Item } from '../core/types.ts'
@@ -144,9 +145,9 @@ export function veiledEntry(entry: ScheduleEntry, item: Recipient | null | undef
   if (entry.alert || kind !== 'as-is') {
     // A node refuses the thread sender's signature. A move can also name a previous session.
     const { from: _, fromProfile: __, replyTo: ___, movedFrom: ____, ...rest } = entry
-    if (entry.by === 'thread-stop') return { ...rest, text: 'A thread is still in progress. No report this turn.' }
+    if (entry.by === 'thread-stop') return { ...rest, text: CLOSED_THREAD_STOP }
     const text = String(entry.by).startsWith('threads')
-      ? 'Threads of yours changed. More: board thread changes'
+      ? CLOSED_THREAD_NEWS
       : 'A board notice about other sessions, not shown to this profile.'
     return { ...rest, text }
   }

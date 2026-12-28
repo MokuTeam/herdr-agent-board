@@ -4,6 +4,8 @@
 import { expect, setDefaultTimeout, test } from 'bun:test'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { CLOSED_THREAD_STOP } from '../../src/core/notices.ts'
+import { promptOf } from '../../src/core/schedule-rules.ts'
 import { EVENT_FROM } from '../../src/core/work-threads.ts'
 import { nodePair } from '../support/node-pair.ts'
 import { registerClaude, root, type Sandbox, until } from '../support/sandbox.ts'
@@ -195,18 +197,30 @@ test('#1715 a closed node receives fresh and previously refused thread-stop noti
   mkdirSync(dir, { recursive: true })
   const text = 'sprout-7 still doing, no report this turn.'
   const next = Date.now() - 2000
+  const send = async (requestId: string, text: string) => {
+    const result = await fetch(`${node.url}/api/session/${CLOSED}/message`, {
+      method: 'POST',
+      headers: { 'x-board': '1', 'content-type': 'application/json' },
+      body: JSON.stringify({ session: CLOSED, requestId, text }),
+    })
+    return (await result.json()) as { code: string; error: string }
+  }
   // An old master signed this run with the board's actual thread sender. The node still refuses it.
-  const old = await fetch(`${node.url}/api/session/${CLOSED}/message`, {
-    method: 'POST',
-    headers: { 'x-board': '1', 'content-type': 'application/json' },
-    body: JSON.stringify({
-      session: CLOSED,
-      requestId: `abc001-${next}`,
-      text: `[board reminder from threads] ${text}`,
-    }),
-  })
-  const refusal = (await old.json()) as { code: string; error: string }
+  const refusal = await send(`abc001-${next}`, `[board reminder from threads] ${text}`)
   expect(refusal.code).toBe('closed')
+  // A session with the board sender's display name cannot send the same words through the node.
+  const copy = promptOf(
+    {
+      id: 'abc003',
+      key,
+      next,
+      by: 'agent',
+      from: { key: SENDER, name: EVENT_FROM.name },
+      text: CLOSED_THREAD_STOP,
+    },
+    next,
+  )
+  expect((await send('abc003', copy)).code).toBe('closed')
   expect(typed(node.box)).toEqual([])
   const notice = '[board reminder] A thread is still in progress. No report this turn.'
   for (const id of ['abc001', 'abc002']) {
