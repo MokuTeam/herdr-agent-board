@@ -316,6 +316,21 @@ describe('Antigravity (Gemini) usage on a node (#647)', () => {
   })
 })
 
+test('Codex usage on a node (#1710): said when there is a reading, dropped when it is none', async () => {
+  const older = await createNodeStatus(sources()).answer()
+  const none = await createNodeStatus(sources({ codexLimits: () => [] })).answer()
+  expect(JSON.stringify(none)).toBe(JSON.stringify(older))
+  const reading = {
+    profile: 'default' as const,
+    observedAt: Date.now() - 5000,
+    windows: [{ minutes: 10080 as const, usedPercentage: 48, resetsAt: Date.now() + 3_600_000 }],
+    stale: false,
+  }
+  const got = await createNodeStatus(sources({ codexLimits: () => [reading] })).answer()
+  expect(nodeStatusOf(JSON.parse(JSON.stringify(got)))?.codexLimits).toEqual([reading])
+  expect('codexLimits' in (nodeStatusOf({ ...older, codexLimits: 'x' }) ?? {})).toBe(false)
+})
+
 describe('how the node takes an update (#793)', () => {
   test('said only when given: git or archive; the master keeps those two and drops anything else', async () => {
     const without = await createNodeStatus(sources()).answer()

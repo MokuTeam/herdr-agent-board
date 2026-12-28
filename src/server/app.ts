@@ -2772,6 +2772,7 @@ export async function startServer({
       programs: () => [...programsOnPath(NODE_PROGRAMS), ...nodeGit.programs()],
       git: () => nodeGit.facts(),
       agyLimits: () => localAgyLimits(cfg.launch),
+      codexLimits: () => board.codexLimits(),
       addresses: () => ownAddresses().filter(isRoutableNodeAddress),
       // A checkout updates by git in place, anything else from the master's archive (#793).
       updates: () => (holdsGit(pluginRoot()) ? 'git' : 'archive'),
