@@ -334,7 +334,6 @@ import { type MoveOutcome, moveMany } from '../services/move.ts'
 import { agyCallerOf, agySessionOf, codexCallerOf, codexSessionOf, ownSessionOf } from '../services/own-session.ts'
 import { type SleepOutcome, sessionsFor, sleepMany } from '../services/sleep.ts'
 import { currentWakeMode } from '../services/wake/mode.ts'
-import { retryWake } from '../services/wake/permit.ts'
 import { compactCli } from './compact-cli.ts'
 import type { NodeUpdateFound } from './node-remote-cli.ts'
 import type { ThreadCmdContext } from './thread-cli.ts'
@@ -447,14 +446,7 @@ const said = cmd === 'ask' ? words.filter((w, i) => !isServiceFlag(w) || i >= fl
 const text = said.join(' ').replace(/\s+/g, ' ').trim()
 /** `board <command> --help` or `-h`, a word of its own before any `--` (#305). */
 const helpAsked = flagWords.includes('--help') || flagWords.includes('-h')
-// A wake that outlasts a partial config write must use the recovered launch settings, too.
-let startup = cmd === 'resume' ? inspectConfigFile() : undefined
-if (startup?.kind === 'invalid' && process.env.HERDR_PANE_ID) {
-  startup = await retryWake(process.env.HERDR_PANE_ID, process.argv.slice(2), async () => {
-    const state = inspectConfigFile()
-    return state.kind === 'ok' ? state : undefined
-  }).catch(fail)
-}
+const startup = cmd === 'resume' ? inspectConfigFile() : undefined
 const cfg = loadConfig(startup)
 const deps = defaultDeps(cfg)
 /**
@@ -1961,6 +1953,8 @@ async function main(): Promise<void> {
     cwd: process.cwd(),
     paneOf,
     ...(cmd === 'resume' && { resume: process.argv.slice(2) }),
+    // A verified wake that outlasted a partial write needs the recovered launch settings.
+    ...(startup?.kind === 'invalid' && { onWake: state => Object.assign(cfg, loadConfig(state)) }),
   })
   if (closed) {
     // Who calls is the board's to tell: another's id or pane in the env opens nothing.

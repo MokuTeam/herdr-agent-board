@@ -8,7 +8,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import tty from 'node:tty'
 import { readCard } from '../adapters/cards.ts'
-import { inspectConfigFile, readProfilesConfig } from '../adapters/config-file.ts'
+import { type ConfigFileState, inspectConfigFile, readProfilesConfig } from '../adapters/config-file.ts'
 import { paneProcesses } from '../adapters/herdr.ts'
 import { launchDir } from '../adapters/paths.ts'
 import { realProcSys } from '../adapters/pi-processes.ts'
@@ -107,6 +107,7 @@ export interface ClosedProbe {
   session?: string
   /** Only the CLI supplies the original words of a resume. */
   resume?: readonly string[]
+  onWake?: (state: ConfigFileState) => void
   /** What herdr says of a pane, asked only when the env names no session. */
   paneOf?: (pane: string) => Promise<PaneFacts | undefined>
 }
@@ -128,7 +129,6 @@ export async function closedView(o: ClosedProbe): Promise<ClosedView | null> {
 /** Undefined means a wake could not be verified, never permission to start. */
 async function probe(o: ClosedProbe): Promise<ClosedView | null | undefined> {
   const state = inspectConfigFile()
-  if (o.resume && state.kind === 'invalid') return undefined
   if (!hasClosedProfile(readProfilesConfig(state))) return null
   const env = o.env ?? process.env
   const profiles = loadProfiles()
@@ -168,9 +168,11 @@ async function probe(o: ClosedProbe): Promise<ClosedView | null | undefined> {
     ownerService: viaMcp && isOwnerServiceKey(key),
     ancestorDirs: from.map(a => a.dir),
   })
+  if (!closed) return null
+  if (o.resume && state.kind === 'invalid') return undefined
   // The pane id alone is the caller's word. Its shell must actually be above this process.
   // A registered closed ancestor (even one with no readable id) never gets to take the mark.
-  const unreadable = (closed || o.resume) && inspectConfigFile().kind === 'invalid'
+  const unreadable = inspectConfigFile().kind === 'invalid'
   if (o.resume && pane && !viaMcp && !shutFrom.length && tty.isatty(0) && tty.isatty(1)) {
     const mark = pendingWake(pane, o.resume)
     if (mark) {
@@ -178,10 +180,12 @@ async function probe(o: ClosedProbe): Promise<ClosedView | null | undefined> {
       const there = await paneProcesses(pane, 2000).catch(() => null)
       if (pendingWake(pane, o.resume) !== mark) throw new Error(WAKE_UNVERIFIED)
       if (!there) return undefined
-      if (pids.includes(there.shell) && takeWake(pane, o.resume)) return null
+      if (pids.includes(there.shell) && takeWake(pane, o.resume)) {
+        o.onWake?.(state)
+        return null
+      }
     }
   }
-  if (!closed) return null
   // config.json does not read: a session of a closed profile gets nothing until it does.
   const lane = (typeof card?.category === 'string' && card.category) || categoryFor(o.cfg as Config, o.cwd) || null
   const view: ClosedView = { self: key, profile: closed.profile, lane }

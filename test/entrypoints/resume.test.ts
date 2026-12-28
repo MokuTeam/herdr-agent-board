@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import { createClaudeHome } from '../../src/adapters/claude-home.ts'
+import { configFile, readProfilesConfig } from '../../src/adapters/config-file.ts'
 import { bareShell, memoryTable, nothingUnder, treeBytes } from '../../src/adapters/pane-facts.ts'
 import { projectFolderName, reportSeq, resumeCommand } from '../../src/core/resume.ts'
 import { agyWakeLine } from '../../src/core/wake/agy.ts'
@@ -253,6 +254,69 @@ test('#1689 only the board can resume a closed sleeper once in its shell', async
   }
   const opts = { timeoutMs: 5000, closedProfiles: true }
   expect(await wakeInPane(io, { pane, session: SID, profile: 'work' }, opts)).toEqual({ ok: true })
+})
+
+for (const pane of ['', 'w1:p1'])
+  test(`#1689 broken config on an open board resumes with defaults ${pane ? 'in a pane' : 'outside herdr'}`, async () => {
+    const box = await sandbox()
+    enterSandbox(box)
+    const s = setUp(box)
+    writeFileSync(configFile(), '{')
+    box.state({ 'agent get': { result: { agent: null } } })
+    const r = await boardResume(box, [SID], s, pane ? { HERDR_PANE_ID: pane } : {})
+    expect(r.code, r.out).toBe(7)
+    expect(r.claude?.args).toEqual(['--resume', SID])
+    expect(box.calls()).toEqual(pane ? [['agent', 'get', pane]] : [])
+  })
+
+test('#1689 broken config with a remembered closed profile restricts only its own callers', async () => {
+  const box = await sandbox()
+  enterSandbox(box)
+  const home = box.env.USERPROFILE as string
+  const work = join(home, '.claude-work')
+  const s = setUp(box, { profiles: [{ id: 'work', dir: work, closed: true }] })
+  readProfilesConfig()
+  writeFileSync(configFile(), '{')
+  const pane = 'w1:p1'
+  const env = { HERDR_PANE_ID: pane, BOARD_TEST_PACE: '0.02' }
+  box.state({ 'api snapshot': panesWith({}), 'agent get': { result: { agent: null } } })
+  const blocked = await boardResume(box, [SID], s, { ...env, CLAUDE_CONFIG_DIR: work })
+  expect(blocked.code).toBe(1)
+  expect(blocked.out).toContain('could not verify')
+  expect(blocked.claude).toBeNull()
+  const open = await boardResume(box, [SID], s, { ...env, CLAUDE_CONFIG_DIR: join(home, '.claude') })
+  expect(open.code, open.out).toBe(7)
+  expect(open.claude?.args).toEqual(['--resume', SID])
+})
+
+test('#1689 a verified closed wake uses launch settings recovered after a partial write', async () => {
+  const box = await sandbox()
+  enterSandbox(box)
+  const work = join(box.env.USERPROFILE as string, '.claude-work')
+  const s = setUp(box, { profiles: [{ id: 'work', dir: work, closed: true, args: ['--verbose'] }] })
+  readProfilesConfig()
+  const original = readFileSync(configFile(), 'utf8')
+  writeFileSync(configFile(), '{')
+  const pane = 'w1:p1'
+  const gate = join(box.dir, 'config-ready')
+  box.state({
+    'api snapshot': { ...panesWith({}), waitFor: gate },
+    'pane process-info': { result: { process_info: { shell_pid: process.pid } } },
+    'agent get': { result: { agent: null } },
+  })
+  using permit = wakePermit(COMMAND.join(' '), 120_000)
+  await permit.arm(fakeWakeHerdr({ panes: [{ pane_id: pane }] }), pane)
+  const pending = boardResume(box, COMMAND.slice(2), s, {
+    HERDR_PANE_ID: pane,
+    CLAUDE_CONFIG_DIR: work,
+    BOARD_TEST_PACE: '0.02',
+  })
+  await until(() => box.calls().some(c => c[1] === 'snapshot'))
+  writeFileSync(configFile(), original)
+  writeFileSync(gate, '')
+  const r = await pending
+  expect(r.code, r.out).toBe(7)
+  expect(r.claude?.args).toEqual(['--verbose', '--resume', SID])
 })
 
 test('#1689 a pending wake retries missing evidence and never starts on an unknown answer', async () => {
