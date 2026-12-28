@@ -98,6 +98,9 @@ describe.each(['en', 'ru'])('the shell in %s', lang => {
     const old = await oldAsides(lang)
     // At start app.js makes the session's name focusable (it is renamed where it is).
     setAttr(byId(old.get('sheet') ?? [], 'sheet-name'), 'tabindex', '0')
+    // The compact categories header (#1702) keeps the title and drops the old instructions.
+    const title = find(old.get('cats-sheet') ?? [], el => hasClass(el, 'sheet-title'))
+    title.children = title.children.filter(n => n.kind !== 'element' || !hasClass(n, 'sheet-meta'))
     const react = inPanels(<SidePanels {...panelsOf(false)} />, lang)
     const asides = react.filter((n): n is Element => n.kind === 'element')
     expect(asides.map(a => a.attrs.get('id'))).toEqual(IDS)
@@ -111,12 +114,21 @@ describe.each(['en', 'ru'])('the shell in %s', lang => {
       'sheet-body',
       'composer',
     ])
-    // The categories (no lanes yet): the list, the form's place and "New category", as web/index.html has them.
-    const oldInner = (id: string) =>
-      find([asideOf(old.get(id) ?? [], id)], el => hasClass(el, 'sheet-inner')).children.filter(
-        n => n.kind === 'element' && n.tag !== 'header',
-      )
-    expect(canonical(inner('cats-sheet').slice(1))).toBe(canonical(oldInner('cats-sheet')))
+    // Both creation actions and the count now precede the draft and the empty list.
+    const cats = inner('cats-sheet').slice(1)
+    expect(cats).toHaveLength(1)
+    const body = find(cats, el => hasClass(el, 'cats-body'))
+    expect(body.children.map(n => n.kind === 'element' && (n.attrs.get('id') ?? n.attrs.get('class')))).toEqual([
+      'cat-tools',
+      'cat-draft',
+      'cats-list',
+    ])
+    const tools = find(body.children, el => hasClass(el, 'cat-tools'))
+    expect(canonical([byId([tools], 'cat-new')])).toContain(t('cats.new'))
+    expect(canonical([find([tools], el => hasClass(el, 'cat-new-group'))])).toContain(t('cat.group'))
+    expect(canonical([tools])).toContain(t('cats.count', { n: 0 }))
+    expect(byId(cats, 'cat-draft').children).toEqual([])
+    expect(byId(cats, 'cats-list').children).toEqual([])
     // The schedule draws what it has from the start; the old page drew it when opened: nothing scheduled.
     const sched = find([asideOf(react, 'sched-sheet')], el => el.attrs.get('id') === 'sched-body')
     const data = payload({ lang: lang === 'ru' ? 'ru' : 'en' })
