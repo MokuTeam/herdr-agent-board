@@ -2,11 +2,12 @@
 // two web boards, the card taken over through nodePart, the schedule typing into the node, and the
 // session's own hook and `board send` there.
 import { expect, setDefaultTimeout, test } from 'bun:test'
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { EVENT_FROM } from '../../src/core/work-threads.ts'
 import { nodePair } from '../support/node-pair.ts'
 import { registerClaude, root, type Sandbox, until } from '../support/sandbox.ts'
-import { twoProfiles } from '../support/sleeper-fixtures.ts'
+import { card, twoProfiles } from '../support/sleeper-fixtures.ts'
 import { stateFolder } from '../support/tunnel-board.ts'
 
 setDefaultTimeout(60_000)
@@ -165,3 +166,76 @@ function scheduledFor(box: Sandbox, key: string): boolean {
   const dir = join(stateFolder(box), 'schedule')
   return readdirSync(dir).some(f => readFileSync(join(dir, f), 'utf8').includes(key))
 }
+
+test('#1715 a closed node receives fresh and previously refused thread-stop notices once each', async () => {
+  let profiles: object[] = []
+  const panes = (box: Sandbox) => [pane('p1', CLOSED, 'Mine', box.dir)]
+  const pair = await nodePair({
+    nodeSetup: (_id, box) => {
+      const p = twoProfiles(box)
+      profiles = p.list.map(x => ({ ...x, closed: x.dir === p.work }))
+      card(box, p.work, CLOSED)
+    },
+    nodeCfg: () => ({ profiles }),
+    panes: (_id, box) => panes(box),
+    masterPanes: () => [],
+    masterCfg: { scheduleTickSec: 0.2 },
+  })
+  const [node] = pair.nodes
+  if (!node) throw new Error('no node')
+  const key = `@${node.id}:${CLOSED}`
+  await until(async () => {
+    const board = (await (await fetch(`${pair.master.url}/api/board`)).json()) as {
+      items: { key: string; closed?: boolean }[]
+    }
+    return board.items.some(i => i.key === key && i.closed)
+  }, 15_000)
+  herdr(node.box, panes(node.box), 0)
+  const dir = join(stateFolder(pair.master.box), 'schedule')
+  mkdirSync(dir, { recursive: true })
+  const text = 'sprout-7 still doing, no report this turn.'
+  const next = Date.now() - 2000
+  // An old master signed this run with the board's actual thread sender. The node still refuses it.
+  const old = await fetch(`${node.url}/api/session/${CLOSED}/message`, {
+    method: 'POST',
+    headers: { 'x-board': '1', 'content-type': 'application/json' },
+    body: JSON.stringify({
+      session: CLOSED,
+      requestId: `abc001-${next}`,
+      text: `[board reminder from threads] ${text}`,
+    }),
+  })
+  const refusal = (await old.json()) as { code: string; error: string }
+  expect(refusal.code).toBe('closed')
+  expect(typed(node.box)).toEqual([])
+  const notice = '[board reminder] A thread is still in progress. No report this turn.'
+  for (const id of ['abc001', 'abc002']) {
+    const file = join(dir, `${id}.json`)
+    const prior = id === 'abc001' ? { pendingSince: next, tried: next, waited: 1000, why: refusal.error } : {}
+    writeFileSync(
+      file,
+      JSON.stringify({
+        id,
+        key,
+        at: next,
+        next,
+        created: next,
+        idle: true,
+        noWake: true,
+        by: 'thread-stop',
+        from: EVENT_FROM,
+        text,
+        ...prior,
+      }),
+    )
+    const requests = () =>
+      node.proxy.received
+        .filter(r => r.request.endsWith('/message'))
+        .map(r => JSON.parse(r.body))
+        .filter(r => r.requestId === `${id}-${next}`)
+    await until(() => requests().length, 15000)
+    expect(requests()[0].text).toBe(notice)
+    await until(() => !existsSync(file), 15000)
+  }
+  expect(typed(node.box)).toEqual([notice, notice])
+})

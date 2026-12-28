@@ -1024,3 +1024,28 @@ test('#1693 a missing file keeps the thread text and the other attachment readab
   expect(entry.files[0].path).toBe('attachment unavailable')
   expect(readFileSync(entry.files[1].path, 'utf8')).toBe('kept')
 })
+
+test('#1715 a thread-stop line never gives a closed recipient the original text or sender and move details', async () => {
+  const { box } = await world(true)
+  const entry = {
+    key: ME,
+    by: 'thread-stop',
+    text: `${MARK}text ${OTHER}`,
+    from: { key: OTHER, name: `${MARK}sender` },
+    movedFrom: { key: `${MARK}previous-key`, name: `${MARK}previous` },
+    fromProfile: MARK,
+    replyTo: OTHER,
+  }
+  const local = await typed(box, { key: ME, profile: 'work' }, entry)
+  const remote = await typed(box, { key: `@n:${ME}`, device: 'n', closed: true }, entry)
+  for (const line of [local, remote]) {
+    expect(line).not.toContain(MARK)
+    expect(line).not.toContain(OTHER)
+    expect(line).not.toContain('reply-')
+    expect(namesAnother(line)).toBe(false)
+    expect(line).toContain('No report this turn.')
+  }
+  const open = await typed(box, { key: `@n:${ME}`, device: 'n' }, entry)
+  expect(open).toContain(entry.text)
+  expect(open).toContain(entry.from.name)
+})
