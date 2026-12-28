@@ -33,6 +33,7 @@ import { browserViewOn } from '../core/browser-view.ts'
 import { besideParents } from '../core/call-agent.ts'
 import { categoryInfo, colorHex, laneGroup, laneRank, PALETTE, subLanesIn, validColor } from '../core/categories.ts'
 import { isCodexItem } from '../core/codex.ts'
+import { type BoardCodexLimit, pickCodexLimits } from '../core/codex-limits.ts'
 import { compactDefaultText } from '../core/compact.ts'
 import type { DecisionsPayload } from '../core/decisions.ts'
 import { type DeviceMarker, isDefaultMarker } from '../core/device-marker.ts'
@@ -112,6 +113,8 @@ export interface BoardState {
   /** The latest payload's starts and schedule entries (#1574, for a node's page). */
   shownWork(): Pick<BoardPayload, 'launches' | 'schedules'>
   items(): Item[]
+  /** The Codex usage this computer's own sessions show (#1710, for a node's status). */
+  codexLimits(): BoardCodexLimit[]
   observation(): BoardObservation | null
   find(key: string): Item | undefined
   /**
@@ -488,6 +491,7 @@ export function createBoardState({
           configured,
           fallback: id === 'other',
           ...(group && { group }),
+          ...(c.alwaysShow === true && { alwaysShow: true }),
           // The lane's usual profile, when the config gives it one.
           ...(typeof c.profile === 'string' && c.profile !== '' ? { profile: c.profile } : {}),
           ...(plainWords(c).length > 0 && { plainWords: plainWords(c) }),
@@ -622,7 +626,9 @@ export function createBoardState({
     const localAgy = readAgyLimits ? readAgyLimits() : localAgyLimits(cfg.launch)
     const remoteAgy = others?.devices.filter(d => d.id !== LOCAL && !d.revoked).map(d => d.status?.agyLimits) ?? []
     const agyLimits = pickAgyLimits([localAgy, ...remoteAgy])
-    const codexLimits = readCodexLimits(items)
+    // Codex usage, here or on a node (#1710): the row was missing while only a node had Codex sessions.
+    const remoteCodex = others?.devices.filter(d => d.id !== LOCAL && !d.revoked).map(d => d.status?.codexLimits) ?? []
+    const codexLimits = pickCodexLimits([readCodexLimits(items), ...remoteCodex])
     const held = others ? heldByDevice(schedules) : null
     const {
       items: relayedItems,
@@ -998,6 +1004,7 @@ export function createBoardState({
     shownWork: () => lastWork,
     decisions: () => lastDecisions,
     items: () => items,
+    codexLimits: () => readCodexLimits(items),
     observation: () => (lastSuccessfulRefreshAt && !isStale() ? { items, observedAt: lastSuccessfulRefreshAt } : null),
     find: key => items.find(i => i.key === key),
     findAny: key => items.find(i => i.key === key) ?? (parseNodeKey(key) ? nodes?.()?.find(key) : undefined),

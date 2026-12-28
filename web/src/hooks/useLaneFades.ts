@@ -1,6 +1,6 @@
 // The lanes control fades out at an edge with more lanes past it (models/toolbar.ts laneFades), so
 // the strip reads as one that scrolls: after every draw, as it scrolls, and as the window resizes.
-import { type RefObject, useEffect, useLayoutEffect } from 'react'
+import { type RefObject, useLayoutEffect, useRef } from 'react'
 import { laneFades } from '../models/toolbar.ts'
 
 /** The strip's fade-start and fade-end classes for where it is scrolled to now. */
@@ -22,10 +22,19 @@ export function followLaneFades(seg: HTMLElement): () => void {
 }
 
 export function useLaneFades(control: RefObject<HTMLElement | null>): void {
+  const active = useRef<{ node: HTMLElement; stop: () => void } | null>(null)
   useLayoutEffect(() => {
-    if (control.current) fadeLanes(control.current)
+    const node = control.current
+    if (node) fadeLanes(node)
+    if (node === active.current?.node) return
+    active.current?.stop()
+    active.current = node ? { node, stop: followLaneFades(node) } : null
   })
-  useEffect(() => {
-    if (control.current) return followLaneFades(control.current)
-  }, [control])
+  useLayoutEffect(
+    () => () => {
+      active.current?.stop()
+      active.current = null
+    },
+    [],
+  )
 }

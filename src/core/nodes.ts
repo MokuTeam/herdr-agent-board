@@ -8,6 +8,7 @@
 //   "node": { "id": "server-1", "port": 12430, "workRoot": "~/work" }
 //   optional on a node: "repos": { "<host>/<path>": "<folder>" }, "worktreeRoot": "<folder>" (#816)
 import { type BoardAgyLimits, boardAgyLimitsOf } from './agy-limits.ts'
+import { type BoardCodexLimit, codexLimitsOf } from './codex-limits.ts'
 import { normalizeDeviceColor } from './device-color.ts'
 import { type DeviceMarker, deviceMarkerOf, markerConfigOf } from './device-marker.ts'
 import { type GitFacts, gitFactsOf } from './git-access.ts'
@@ -718,6 +719,24 @@ export function statusShown(s: NodeStatus | null): string {
             : null,
         ]
       : []),
+    // Only from a node with a Codex reading (#1710), in the same steps as agy's above.
+    ...(s.codexLimits
+      ? [
+          [
+            'codex',
+            s.codexLimits.map(r => [
+              r.profile,
+              Math.floor(r.observedAt / 300_000),
+              r.stale,
+              r.windows.map(w => [
+                w.minutes,
+                Math.round(w.usedPercentage),
+                w.resetsAt === null ? null : Math.round(w.resetsAt / 60_000),
+              ]),
+            ]),
+          ],
+        ]
+      : []),
     // Only from a node that says it (#793): a status without it keys as before.
     ...(s.updates ? [s.updates] : []),
     // Only from a node with its own profiles (#802): a status without it keys as before.
@@ -757,6 +776,8 @@ export interface NodeStatus {
   git?: GitFacts
   /** Antigravity (Gemini) usage reading (#647), only when agy is installed on this node; null when unknown. */
   agyLimits?: BoardAgyLimits | null
+  /** Its Codex usage readings (#1710); absent without one, and from a node of an older board. */
+  codexLimits?: BoardCodexLimit[]
   /** Non-internal interface addresses of this node (#700); absent from a node of an older board. */
   addresses?: string[]
   /**
@@ -797,6 +818,12 @@ const agyLimitsOf = (v: unknown): { agyLimits?: BoardAgyLimits | null } => {
   if (v === null) return { agyLimits: null }
   if (!isObject(v)) return {}
   return { agyLimits: boardAgyLimitsOf(v) }
+}
+
+/** A status's `codexLimits` (#1710), checked; nothing for a node without a reading or of an older board. */
+const codexOf = (v: unknown): { codexLimits?: BoardCodexLimit[] } => {
+  const codexLimits = codexLimitsOf(v)
+  return codexLimits.length ? { codexLimits } : {}
 }
 
 /** A status's `git` (#609), checked; nothing for a node of an older board. */
@@ -866,6 +893,7 @@ export function nodeStatusOf(raw: unknown): NodeStatus | null {
       s.programs.every(p => typeof p === 'string') && { programs: [...(s.programs as string[])] }),
     ...gitOf(s.git),
     ...agyLimitsOf(s.agyLimits),
+    ...codexOf(s.codexLimits),
     ...(Array.isArray(s.addresses) &&
       s.addresses.length <= 32 &&
       s.addresses.every(a => typeof a === 'string' && a.length > 0 && a.length <= 64) && {

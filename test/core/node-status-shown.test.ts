@@ -56,6 +56,24 @@ test('a figure past its rounding, null against a value, a login, a bundle, the c
   expect(statusShown(null)).toBe('')
 })
 
+test('its Codex usage (#1710): a new figure moves the key, a few seconds do not; without it the key is as before', () => {
+  const codex = (used: number, observedAt = 600_000) =>
+    status({
+      codexLimits: [
+        {
+          profile: 'default',
+          observedAt,
+          stale: false,
+          windows: [{ minutes: 300, usedPercentage: used, resetsAt: null }],
+        },
+      ],
+    })
+  const one = statusShown(codex(12))
+  expect(statusShown(codex(12.2, 630_000))).toBe(one)
+  expect(statusShown(codex(13))).not.toBe(one)
+  expect(statusShown(status())).not.toContain('codex')
+})
+
 test('its git facts (#609): a login or an identity coming moves the key; a status without them keys as before', () => {
   const before = status({ programs: ['git', 'gh'], git: { identity: false, logins: [] } })
   const key = statusShown(before)

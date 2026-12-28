@@ -9,6 +9,7 @@ import { archiveStamp, headCommit } from '../../adapters/git.ts'
 import { ROOT } from '../../adapters/paths.ts'
 import { type SysLoad, sysLoad } from '../../adapters/sysload.ts'
 import type { BoardAgyLimits } from '../../core/agy-limits.ts'
+import type { BoardCodexLimit } from '../../core/codex-limits.ts'
 import type { GitFacts } from '../../core/git-access.ts'
 import { CLAUDE_AGENT, launchAgents } from '../../core/launch/agents.ts'
 import { NODE_API } from '../../core/node-door.ts'
@@ -61,6 +62,8 @@ export interface StatusSources {
    * omits the field (no agy), null reports installed-but-unknown, else the reading.
    */
   agyLimits?: () => BoardAgyLimits | null | undefined
+  /** Codex usage readings of this node's sessions (#1710). No `codexLimits` in the status without one. */
+  codexLimits?: () => BoardCodexLimit[]
   /** Non-internal interface addresses of this node (#700). */
   addresses?: () => readonly string[]
   /** How this board takes an update (#793): by git in a checkout, else from an archive. No `updates` without it. */
@@ -143,6 +146,7 @@ export function createNodeStatus(src: StatusSources): { answer(): Promise<NodeSt
       const awake = items.filter(i => !i.sleeping)
       const [load, sha, git] = await Promise.all([(src.load ?? sysLoad)(), commitOnce(), src.git?.()])
       const agyLimits = src.agyLimits?.()
+      const codexLimits = src.codexLimits?.() ?? []
       const functions = src.functions?.()
       return {
         api: NODE_API,
@@ -185,6 +189,7 @@ export function createNodeStatus(src: StatusSources): { answer(): Promise<NodeSt
         ...(src.programs && { programs: programsOnce(src.programs) }),
         ...(git && { git }),
         ...(agyLimits !== undefined && { agyLimits }),
+        ...(codexLimits.length > 0 && { codexLimits }),
         ...(src.addresses && { addresses: [...src.addresses()].slice(0, 32) }),
         ...(src.updates && { updates: src.updates() }),
         // Its own profiles (#802): the master starts here without a bundle. Absent: as before.

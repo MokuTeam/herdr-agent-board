@@ -1158,6 +1158,7 @@ export function categoriesEdited(raw: Raw, body: unknown): EditResult {
         id,
         title: cleanTitle(b.title) || id,
         ...(group && { group }),
+        ...(b.alwaysShow === true && { alwaysShow: true }),
         color: validColor(b.color) ? String(b.color) : 'blue',
         paths: cleanPaths(b.paths) ?? [],
       }
@@ -1176,6 +1177,8 @@ export function categoriesEdited(raw: Raw, body: unknown): EditResult {
       if (b.paths !== undefined) cat.paths = cleanPaths(b.paths) ?? cat.paths
       if (group) cat.group = group
       else if (typeof b.group === 'string') delete cat.group
+      if (b.alwaysShow === true) cat.alwaysShow = true
+      else if (b.alwaysShow === false) delete cat.alwaysShow
       // The lane's usual profile: '' clears it; one that is no id is ignored.
       if (b.profile === '') delete cat.profile
       else if (typeof b.profile === 'string' && ID.test(b.profile)) cat.profile = b.profile

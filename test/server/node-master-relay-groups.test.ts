@@ -98,11 +98,13 @@ test("a node's page and its sessionless terminal reach the master's time, calend
   // Settings and categories land in the master's config.json (the node's own stays without them).
   expect((await post(`${node.url}/api/feature-settings`, { watches: true })).status).toBe(200)
   expect((await post(`${node.url}/api/categories`, { op: 'create', id: 'atlas', title: 'Atlas' })).status).toBe(200)
+  expect((await post(`${node.url}/api/categories`, { op: 'update', id: 'atlas', alwaysShow: true })).status).toBe(200)
   const masterFile = JSON.parse(
     readFileSync(join(pair.master.box.env.APPDATA as string, 'herdr/plugins/config/agent-board/config.json'), 'utf8'),
   )
   expect(masterFile.watches).toBeTruthy()
   expect((masterFile.categories as { id: string }[]).map(c => c.id)).toContain('atlas')
+  expect(masterFile.categories).toContainEqual(expect.objectContaining({ id: 'atlas', alwaysShow: true }))
   const updates = await post(`${node.url}/api/self-update`, { op: 'settings', on: false, every: 'day', at: '06:40' })
   expect(updates.status).toBe(200)
   const masterUpdates = await getJson(`${master}/api/self-update`)
