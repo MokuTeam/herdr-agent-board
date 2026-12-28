@@ -511,6 +511,11 @@
 }
 .lane-frame [data-group] { font-weight: 600; }
 .lane-frame .lane-tab:hover { background: var(--fill-2); }
+.lane-open .lane-more.on {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.lane-open .lane-more.on::after { left: 3px; right: 3px; }
 .lane-frame svg, .lane-frame .lane-dot, .lane-frame .lane-wait { flex: none; }
 .lane-projects { font-variant-numeric: tabular-nums; }
 .lane-back svg, .lane-frame .lane-switch { display: none; }

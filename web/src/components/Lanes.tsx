@@ -235,11 +235,13 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
   }
 
   const menu = (kind: 'lane-others' | 'lane-switch' | 'lane-projects', list: LaneOption[], title?: string) => {
-    const label = title ? t('tb.groupMembers', { title }) : t('tb.otherGroups')
+    const name = title ? t('tb.groupMembers', { title }) : t('tb.otherGroups')
+    const selected = list.filter(o => lit.includes(o.id)).length
+    const label = selected ? t('tb.menuSelected', { name, n: selected }) : name
     return (
       <button
         type="button"
-        className={`lane-tab lane-more ${kind}`}
+        className={classNames('lane-tab lane-more', kind, selected > 0 && 'on')}
         aria-label={label}
         title={label}
         aria-haspopup="menu"

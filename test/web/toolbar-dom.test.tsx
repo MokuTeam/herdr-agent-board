@@ -545,3 +545,53 @@ test('without groups the phone still scrolls every original tab, even with the l
   )
   expect(q('#lanes-more, .lane-frame')).toBeNull()
 })
+
+for (const phone of [false, true]) {
+  test(`hidden picks are marked on the ${phone ? 'phone' : 'narrow desktop'} menus`, async () => {
+    world.phone = phone
+    world.lanesWidth = 390
+    const { laneOptions } = await import('../../web/src/models/toolbar.ts')
+    const { translator } = await import('../../src/core/i18n/translator.ts')
+    const categories = ['Fir', 'Elm', 'Ash', 'Fog', 'Bay'].map((id, i) => ({
+      id,
+      title: id,
+      color: '#008080',
+      colorName: 'teal',
+      configured: true,
+      fallback: false,
+      paths: [],
+      ...(i < 3 ? { group: 'Forest' } : id === 'Bay' ? { group: 'Coast' } : {}),
+    }))
+    const items = categories.map(({ id }) => support.item({ key: id, category: id }))
+    const root = createRoot(need('#root'))
+    mounted.push(() => act(async () => root.unmount()))
+    const draw = async (picked: string[]) => {
+      const options = laneOptions(categories, items, picked, it => it.category, translator('en'))
+      await act(async () =>
+        root.render(
+          <I18nProvider lang="en">
+            <Lanes options={options} picked={picked} onPick={() => {}} />
+          </I18nProvider>,
+        ),
+      )
+    }
+    const outside = phone ? '.lane-frame:not([hidden]) .lane-switch' : '.lane-others'
+    const inside = '.lane-frame:not([hidden]) .lane-projects'
+    const marked = (selector: string, on: boolean) => {
+      const button = need(selector)
+      expect(button.hidden).toBe(false)
+      expect(button.classList.contains('on')).toBe(on)
+      expect(button.getAttribute('aria-label')?.includes('1 selected')).toBe(on)
+    }
+    await draw(['Fir', 'Fog'])
+    marked(outside, true)
+    marked(inside, false)
+    await draw(['Bay', 'Fir'])
+    marked(outside, true)
+    await draw(['Fir', 'Ash'])
+    marked(outside, false)
+    marked(inside, true)
+    await draw(['Ash'])
+    marked(inside, false)
+  })
+}
