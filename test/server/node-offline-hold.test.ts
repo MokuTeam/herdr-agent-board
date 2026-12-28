@@ -599,7 +599,10 @@ describe('offline node hold (#695)', () => {
     }
   })
 
-  test('#1689 a node resume refusal holds the queue past scheduleWaitMin and new work retries the head once', async () => {
+  test('#1689 a node resume refusal holds the queue past scheduleWaitMin and new work retries the head once', () =>
+    refusedResume(false))
+  test('#1689 a refused node wake holds a lane message without a backup', () => refusedResume(true))
+  async function refusedResume(lane: boolean) {
     const box = await sandbox()
     enterSandbox(box)
     showPanes(box, [])
@@ -610,7 +613,15 @@ describe('offline node hold (#695)', () => {
       scheduleWaitMin: 0.005,
       nodes: { id: 'master', devices: { 'server-1': { link: { kind: 'direct', url: 'http://127.0.0.1:1' } } } },
     }
-    const item = { key: S1, session: 's-server-1', name: 'Remote', agent: 'claude', status: 'idle', sleeping: true }
+    const item = {
+      key: S1,
+      pane: 'p1',
+      session: 's-server-1',
+      name: 'Remote',
+      agent: 'claude',
+      status: 'idle',
+      sleeping: true,
+    }
     const tried: string[] = []
     const error = 'board resume: not available to sessions of this profile'
     const link = {
@@ -634,7 +645,12 @@ describe('offline node hold (#695)', () => {
       remote: remoteItems,
       local: [],
     })
-    putEntry(box, { id: 'a16891', text: 'one', next: Date.now() - 1000 })
+    putEntry(box, {
+      id: 'a16891',
+      text: 'one',
+      next: Date.now() - 1000,
+      ...(lane && { laneRoute: { lane: 'other' } }),
+    })
     const sched = startScheduler({ deps: defaultDeps(cfg as never), remote: () => proxy, remoteItems })
     try {
       const first = () => readEntry(box, 'a16891')
@@ -656,7 +672,7 @@ describe('offline node hold (#695)', () => {
     } finally {
       sched.stop()
     }
-  })
+  }
 
   test('a node that takes a delivery and never answers does not hold its session for good (#876)', async () => {
     // The laptop's update restarts its board in seconds: its link stays online, and a request the
@@ -1025,4 +1041,15 @@ test('category delivery at a node distinguishes failed wake from unknown deliver
   await until(() => prompts(pair.master.box).some(p => p.includes('unconfirmed')), 10000)
   expect(prompts(pair.master.box).filter(p => p.includes('uncertain test'))).toEqual([])
   expect(calls).toBe(2)
+  failure = { wakeFailed: true, wakeRefused: true }
+  putEntry(pair.master.box, {
+    id: 'fe0103',
+    text: 'permanent refusal',
+    from: { key: 'sender', name: 'Sender' },
+    next: Date.now(),
+    laneRoute: { lane: 'atlas' },
+  })
+  await until(() => calls > 3 || prompts(pair.master.box).some(p => p.includes('permanent refusal')))
+  expect(calls).toBe(3)
+  expect(prompts(pair.master.box).filter(p => p.includes('permanent refusal'))).toHaveLength(1)
 }, 30000)

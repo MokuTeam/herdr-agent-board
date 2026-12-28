@@ -22,7 +22,6 @@ async function before(): Promise<typeof brief> {
 
 const legacyBrief = (text: string) =>
   text
-    .replace(/^- To contact a category master use .*\n/m, '')
     .replace(/^- For a long-running external process,.*\n/m, '')
     .replace(
       "  Claude's CronCreate and ScheduleWakeup reminders disappear when the Claude session sleeps or restarts. Board reminders survive both. Use Board reminders for anything due later than a few minutes.",
@@ -45,7 +44,7 @@ test('the brief for Claude is byte for byte what it was, with and without thread
 
 test('the brief for Codex: threads where they are on for agents, no wake from sleep promised', () => {
   const on = brief(cfg, null, 'C:\\X', env, 'Codex', null, null, [], false, threads)
-  expect(on).toContain('board send --lane')
+  expect(on).not.toContain('board send --lane')
   expect(on).toContain('board thread post <key>')
   expect(on).toContain('agent-board-threads')
   expect(on).toContain('into this session as a prompt; on time')
@@ -82,5 +81,33 @@ test("Codex with the board's MCP tools: its fallback runs board as a call of its
       expect(other).toContain('- Fallback: if the MCP server is unavailable or inside a shell probe/script, use ')
       expect(other).not.toContain(bare)
     }
+  }
+})
+
+test('review: the lane address appears only with a master, for shell and MCP', () => {
+  for (const mcp of [false, true]) {
+    const text = (master: string) =>
+      brief(
+        {
+          ...cfg,
+          categories: [
+            { id: 'atlas', paths: [], color: 'blue', laneMaster: { master, backup: 'x', by: 'owner', at: 1 } },
+          ],
+        },
+        null,
+        '',
+        {},
+        'Claude',
+        null,
+        null,
+        [],
+        false,
+        null,
+        false,
+        null,
+        { mcp },
+      )
+    expect(text('')).not.toContain('board send --lane')
+    expect(text('a')).toContain('board send --lane')
   }
 })

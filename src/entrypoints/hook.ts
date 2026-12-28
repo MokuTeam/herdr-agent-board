@@ -292,7 +292,13 @@ async function main(): Promise<void> {
       watchesConfig(gated.watches) !== null,
       // Decisions (#487), likewise.
       closed ? null : decisionsConfig(gated.decisions),
-      { mcp, team: !closed && team, workdeskSession: sid, services: !closed && serviceBriefFor() },
+      {
+        mcp,
+        team: !closed && team,
+        workdeskSession: sid,
+        hasLaneMaster: !closed && flags?.hasLaneMaster === true,
+        services: !closed && serviceBriefFor(),
+      },
     )
     if (closed) context = `${context}\n${closedBriefLine}`
     // The presence a node's master last said, when it has not been heard from for a while: its age.

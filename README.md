@@ -2393,14 +2393,16 @@ an hour to sleep, when it is on). The board's entries are files, and the board k
   this computer's loopback clients reach it: not a remote listener, the master door or a relayed
   request. Stateless: each POST is one message, answered with JSON (202 for a notification).
 - `board lane-master <id[/sub]>` shows a category’s master and backup. Set either with
-  `--master <session>` or `--backup <session>`, or use `-` to clear it. A subcategory with
-  neither inherits both. Any open session can make the first assignment. Later changes require
+  `--master <session>` or `--backup <session>`, or use `-` to clear it. A subcategory inherits
+  each unset role independently. Any open session can make the first assignment. Later changes require
   the master, backup or owner. Use `--force` only at the owner’s request. The board records who
   changed the assignment and when, including overrides. Both roles protect the session from
   cleanup. Team access still requires the manual mark.
-- `board send --lane <id[/sub]> "<text>"` queues a message for the assigned master. A missing
-  master session sends it to the backup immediately. An offline device or failed wake gets ten
-  minutes to recover. A busy session keeps its message. An uncertain delivery is reported to
+- `board send --lane <id[/sub]> "<text>"` queues a message for the assigned master. If the master
+  stays off the board for a minute, the message goes to the backup. Without a backup, ordinary
+  queue rules apply. Confirmed removal, archival or a refused wake triggers immediate fallback.
+  An offline device or temporary wake failure gets ten minutes to recover.
+  A busy session keeps its message. An uncertain delivery is reported to
   the sender and never forwarded. Plain names still address sessions. In MCP use `agents` with
   `op: master` and `lane` for assignments, or `op: send` with `lane` in place of `to`.
 - `board send <name|key> "<text>"` (#619) sends a message to any session on the board, this

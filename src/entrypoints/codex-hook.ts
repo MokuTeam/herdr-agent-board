@@ -99,6 +99,7 @@ async function main(): Promise<void> {
         mcp: true,
         team,
         session: key,
+        hasLaneMaster: flags?.hasLaneMaster === true,
         services: serviceBriefFor(),
       })
     } else {
@@ -108,6 +109,7 @@ async function main(): Promise<void> {
       context = [
         brief(gated, card, cwd, process.env, 'Codex', presence, null, [], false, threads, false, null, {
           workdeskSession: key,
+          hasLaneMaster: flags?.hasLaneMaster === true,
           services: serviceBriefFor(),
         }),
         sendNote,

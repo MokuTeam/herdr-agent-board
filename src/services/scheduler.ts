@@ -141,6 +141,7 @@ import { veiledContinuation, veiledEntry } from './closed-veil.ts'
 import { type CodexTyped, codexTookIn, codexTyped } from './codex-delivery.ts'
 import { defaultDue, recordDefault } from './decisions.ts'
 import type { Deps } from './deps.ts'
+import { locallyRemoved } from './lane-master.ts'
 import { moveAsleep, moveTarget } from './move.ts'
 import type { Link } from './nodes/link.ts'
 import {
@@ -299,6 +300,7 @@ export type RemoteSent =
  */
 export interface RemoteDelivery {
   deviceState?(device: string): RemoteDeviceState
+  archived?(device: string, key: string): boolean
   agyReceipt?(key: string, digest: string): Promise<boolean | undefined>
   /**
    * Whether the node's Codex took in what was typed then (#1151); undefined while the node cannot be asked,
@@ -606,7 +608,6 @@ export function startScheduler({
         // Keep FIFO: a new message gives the oldest held one a fresh attempt.
         const refused = refusedThrough.get(entry.key)
         if (
-          !entry.laneRoute &&
           refused !== undefined &&
           remoteItem?.sleeping &&
           !ready.some(e => e.key === entry.key && !e.noWake && Math.max(e.next, e.created ?? 0) > refused)
@@ -654,28 +655,30 @@ export function startScheduler({
           const state = node ? remote?.()?.deviceState?.(node.device) : 'online'
           const offline = node && (!state || state === 'offline')
           const target = targetsOf(onBoard).find(t => t.key === entry.key)
-          if (target && !offline && !entry.laneRoute.attempted) {
-            // When the computer was away it may have supplied no card at enqueue time.
-            if (waitsUntilFree(target)) entry.idle = true
-            if (
-              entry.laneRoute.since !== undefined &&
-              !target.sleeping &&
-              (target.status === 'working' || target.status === 'blocked')
-            ) {
-              const { since: _since, ...available } = entry.laneRoute
-              entry.laneRoute = available
-              updateEntry(entry.id, e =>
-                e.key === entry.key && e.laneRoute && !e.laneRoute.attempted
-                  ? { ...e, laneRoute: available }
-                  : undefined,
-              )
-            }
-          }
-          const gone = state === 'forgotten' || state === 'revoked' || !target || sendBlocked(target)
-          if (entry.laneRoute.attempted || offline || gone) {
-            if (claim(entry.id, now, {}, entry)) laneFailure(entry, now, offline ? 'offline' : 'gone')
+          const gone =
+            state === 'forgotten' ||
+            state === 'revoked' ||
+            (target
+              ? sendBlocked(target)
+              : node
+                ? remote?.()?.archived?.(node.device, node.key)
+                : locallyRemoved(entry.key))
+          if (entry.laneRoute.attempted || offline || gone || !target) {
+            if (claim(entry.id, now, {}, entry))
+              laneFailure(entry, now, offline ? 'offline' : gone ? 'gone' : 'missing')
             changed = true
             continue
+          }
+          // When the computer was away it may have supplied no card at enqueue time.
+          if (waitsUntilFree(target)) entry.idle = true
+          const busy = !target.sleeping && (target.status === 'working' || target.status === 'blocked')
+          if (entry.laneRoute.missingSince !== undefined || (busy && entry.laneRoute.since !== undefined)) {
+            const { missingSince: _, since, ...rest } = entry.laneRoute
+            const available = { ...rest, ...(!busy && since !== undefined && { since }) }
+            entry.laneRoute = available
+            updateEntry(entry.id, e =>
+              e.key === entry.key && e.laneRoute && !e.laneRoute.attempted ? { ...e, laneRoute: available } : undefined,
+            )
           }
         }
         // A verifier's time limit, then its archive (#492): the board's own, nothing is typed.
@@ -788,12 +791,7 @@ export function startScheduler({
         }
         if (item && !item.sleeping) refusedThrough.delete(item.key)
         const refused = item && refusedThrough.get(item.key)
-        if (
-          !entry.laneRoute &&
-          item?.sleeping &&
-          refused !== undefined &&
-          Math.max(entry.next, entry.created ?? 0) <= refused
-        ) {
+        if (item?.sleeping && refused !== undefined && Math.max(entry.next, entry.created ?? 0) <= refused) {
           updateEntry(entry.id, e => ({ ...e, tried: now }))
           continue
         }
@@ -988,7 +986,7 @@ export function startScheduler({
           for (const e of batch) hold(e, now)
           return
         }
-        if (!r.ok && entry.laneRoute) return laneFailure(entry, now, 'offline')
+        if (!r.ok && entry.laneRoute) return laneFailure(entry, now, r.wakeRefused ? 'refused' : 'offline', r.error)
         if (!r.ok && r.wakeRefused) {
           refusedThrough.set(item.key, now)
           for (const e of batch) holdRefused(e, now, r.error)
@@ -1146,6 +1144,7 @@ export function startScheduler({
   function holdRefused(entry: ScheduleEntry, now: number, why: string): void {
     updateEntry(entry.id, e => ({
       ...e,
+      ...(entry.laneRoute && { laneRoute: entry.laneRoute }),
       ...stretchFields(e, cleanText(why, 300), { now, step: 0, limit: stuckMs(), atOnce: true }),
       pendingSince: e.pendingSince ?? now,
       tried: now,
@@ -1662,11 +1661,15 @@ export function startScheduler({
   }
   function laneRejected(entry: ScheduleEntry, now: number, r: Extract<RemoteSent | ActionResult, { ok: false }>) {
     if (!r.unsent && !r.deliveryUnknown) {
-      if (r.replaced || ('gone' in r && r.gone)) {
-        laneFailure(entry, now, 'gone')
+      if (r.wakeRefused) {
+        laneFailure(entry, now, 'refused', r.error)
         return true
       }
-      if (r.wakeFailed || r.wakeRefused || ('beforeSend' in r && r.beforeSend && r.offline)) {
+      if (r.replaced || ('gone' in r && r.gone)) {
+        laneFailure(entry, now, r.replaced ? 'gone' : 'missing')
+        return true
+      }
+      if (r.wakeFailed || ('beforeSend' in r && r.beforeSend && r.offline)) {
         laneFailure(entry, now, 'offline')
         return true
       }
@@ -1685,14 +1688,21 @@ export function startScheduler({
     laneFailure(entry, now, 'unknown')
     return true
   }
-  function laneFailure(entry: ScheduleEntry, now: number, state: 'offline' | 'gone' | 'unknown') {
+  function laneFailure(
+    entry: ScheduleEntry,
+    now: number,
+    state: 'offline' | 'gone' | 'missing' | 'refused' | 'unknown',
+    reason = '',
+  ) {
     const route = entry.laneRoute
     if (!route) return
-    const action = state === 'unknown' ? 'unknown' : routeAction(route, state, now)
-    if (action === 'hold') {
+    const action = state === 'unknown' ? 'unknown' : routeAction(route, state === 'refused' ? 'gone' : state, now)
+    if (state === 'refused') refusedThrough.set(entry.key, now)
+    if (action === 'hold' && state === 'offline') {
+      const { missingSince: _, ...away } = route
       updateEntry(entry.id, e =>
         e.key === entry.key
-          ? { ...e, claim: undefined, tried: now, laneRoute: { ...route, since: route.since ?? now } }
+          ? { ...e, claim: undefined, tried: now, laneRoute: { ...away, since: route.since ?? now } }
           : undefined,
       )
       return
@@ -1730,6 +1740,26 @@ export function startScheduler({
                 laneRoute: { lane: route.lane, closed: !!route.closed, backup: true },
               }
             : undefined,
+        )
+        return
+      }
+    }
+    // A refusal stays held until a fresh message or a manual wake (#1689).
+    // A gap without a usable backup follows the ordinary gone wait policy.
+    if (action !== 'unknown') {
+      if (state === 'refused') return holdRefused(entry, now, reason)
+      if (state === 'missing')
+        return wait(entry, now, 'gone', true, {
+          laneRoute: {
+            lane: route.lane,
+            closed: route.closed,
+            backup: route.backup,
+            missingSince: route.missingSince ?? now,
+          },
+        })
+      if (state === 'offline') {
+        updateEntry(entry.id, e =>
+          e.key === entry.key ? { ...e, claim: undefined, tried: now, laneRoute: route } : undefined,
         )
         return
       }

@@ -50,3 +50,66 @@ test('category editing persists roles independently of Team and sends one notice
   expect(run('a', '--master', '-', '--backup', '-', '--force').out[0]).toContain('--force')
   expect(isProjectMaster('d')).toBe(false)
 })
+
+test('review: no notices to the actor or for backup-only edits', () => {
+  isolatedHome()
+  mkdirSync(configDir(), { recursive: true })
+  writeFileSync(
+    configFile(),
+    JSON.stringify({ categories: [{ id: 'atlas', paths: [], color: 'blue', title: 'Atlas' }] }),
+  )
+  const all = ['a', 'b', 'c'].map(
+    key => ({ key, name: key, session: key, agent: 'claude', pane: `p${key}`, status: 'idle' }) as Item,
+  )
+  for (const args of [
+    ['--master', 'a'],
+    ['--backup', 'b'],
+    ['--master', 'c'],
+  ])
+    expect(runLaneMaster(['atlas', ...args], 'a', all).code).toBe(0)
+  expect(listEntries().map(e => e.key)).toEqual(['c'])
+})
+
+test('review: confirmed archival or removal uses the backup without a grace period', async () => {
+  isolatedHome()
+  mkdirSync(configDir(), { recursive: true })
+  writeFileSync(
+    configFile(),
+    JSON.stringify({
+      categories: [
+        { id: 'atlas', paths: [], color: 'blue', laneMaster: { master: 'gone', backup: 'b', by: 'owner', at: 1 } },
+      ],
+    }),
+  )
+  const all = ['author', 'b'].map(
+    key => ({ key, name: key, session: key, agent: 'claude', pane: `p${key}`, status: 'idle' }) as Item,
+  )
+  const { updateArchived, logArchive } = await import('../../src/adapters/archive-store.ts')
+  updateArchived('gone', () => ({
+    key: 'gone',
+    session: 'gone',
+    name: 'Gone',
+    autoName: '',
+    category: 'atlas',
+    cwd: '',
+    workspace: '',
+    workspaceId: '',
+    pane: '',
+    tab: '',
+    note: '',
+    title: '',
+    sleeping: false,
+    activity: 0,
+    archivedAt: 1,
+    by: 'user',
+    state: 'archived',
+    closeAt: 1,
+    held: [],
+  }))
+  const send = () => queueLane('atlas', 'hello', 'author', all, '', new Set(), false)
+  expect(send().out[0]).toContain('backup')
+  updateArchived('gone', () => null)
+  logArchive({ key: 'gone', result: 'removed', at: Date.now(), name: 'Gone' })
+  expect(send().out[0]).toContain('backup')
+  expect(listEntries().map(e => e.key)).toEqual(['b', 'b'])
+})

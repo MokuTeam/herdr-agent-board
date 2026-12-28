@@ -777,6 +777,11 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
   return {
     route,
     deviceState,
+    archived(device, key) {
+      const log = app.links.link(device)?.payload()?.archive?.log
+      const last = Array.isArray(log) ? log.find(e => e?.key === key) : undefined
+      return last?.result === 'removed' || last?.result === 'closed'
+    },
     async agyReceipt(key, digest) {
       const at = parseNodeKey(key)
       if (!at || deviceState(at.device) !== 'online') return

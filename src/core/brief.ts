@@ -1,5 +1,5 @@
 // What a session is told about the board (see entrypoints/hook.ts and codex-hook.ts).
-import { laneFor, subLanesIn } from './categories.ts'
+import { hasLaneMaster, laneFor, subLanesIn } from './categories.ts'
 import type { DecisionsConfig } from './decisions.ts'
 import { languageName } from './lang.ts'
 import { type Presence, presenceBrief } from './presence.ts'
@@ -20,6 +20,8 @@ export const CODEX_BRIEF_VERSION = 10
 export interface BriefOptions {
   /** Whether the `agent-board` MCP server is registered for this session's harness. */
   mcp?: boolean
+  /** A paired main board has a category master. */
+  hasLaneMaster?: boolean
   /** Session ID to match against the local Workdesk executor allowlist. */
   workdeskSession?: string
   /** An owner service holds the answer grant (#1402): agents hear of `--service-ok`. */
@@ -114,6 +116,7 @@ export function brief(
   // Sub-lanes (#1251), only while on: the card's with its lane, the folder's with the folder's, and
   // each lane's own after its title.
   const subs = subLanesOn(cfg)
+  const hasMaster = opts.hasLaneMaster || hasLaneMaster(cfg)
   const folder = laneFor(cfg, cwd)
   const guess = folder.lane
   const sub = !subs ? undefined : cat ? subId(card?.subLane) : folder.sub
@@ -155,7 +158,8 @@ export function brief(
       full && watches && watchesBrief(true),
       `- schedule: op \`remind\` (when: in 30m, in 2h, at 15:30, tomorrow 9:00, fri 17:00, 2026-10-20 14:00; text: instruction to yourself; idle: true to wait until free), \`every\` (5-field cron, >=5m), \`list\`, \`unschedule\` (id). Fires as "[board reminder] <text>"${agent === 'Claude' ? ', waking if asleep' : ''}.`,
       reminder,
-      '- To contact a category master use `board send --lane <id[/sub]> "<text>"` or agents op `send` with lane instead of to. Check assignments with `board lane-master <id[/sub]>`. Never retry an unconfirmed delivery without checking.',
+      hasMaster &&
+        '- To contact a category master use `board send --lane <id[/sub]> "<text>"` or agents op `send` with lane instead of to. Check assignments with `board lane-master <id[/sub]>`. Never retry an unconfirmed delivery without checking.',
       '- agents: op `list` (all sessions across harnesses and devices), `send` (to, message, optional files; pass files with `files` or `board send --file`, not as bare paths; wakes if asleep, reply comes as a board reminder).',
       '- spawn: start another session in a new herdr tab (name, cwd, brief, profile, device, lane, agent, trust).',
       full && todos?.agents && todosBrief(true),
@@ -192,7 +196,8 @@ export function brief(
     '- board done ["<result>"]: task finished; clears doing, wait and ask.',
     `- board remind <when> "<text>": at that time the board types "[board reminder] <text>" into this session as a prompt${agent === 'Claude' ? ', waking it if it sleeps' : ''}; on time, so a working session gets it queued into its turn (add --idle to wait until it is free, for work that needs a fresh turn rather than a time). when: in 30m, in 2h, at 15:30, tomorrow 9:00, fri 17:00, 2026-10-20 14:00 (local time). board every "<cron, 5 fields>" "<text>" repeats it (runs at least 5 minutes apart); board schedule lists this session's entries, board unschedule <id> removes one. Write the text as an instruction to yourself.`,
     reminder,
-    '- To contact a category master use `board send --lane <id[/sub]> "<text>"`. Check assignments with `board lane-master <id[/sub]>`. Check before retrying an unconfirmed delivery.',
+    hasMaster &&
+      '- To contact a category master use `board send --lane <id[/sub]> "<text>"`. Check assignments with `board lane-master <id[/sub]>`. Check before retrying an unconfirmed delivery.',
     full && todos?.agents && todosBrief(),
     full && sinks.length > 0 && secretsBrief(sinks),
     full && calendar && calendarBrief(),

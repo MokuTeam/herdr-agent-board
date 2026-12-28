@@ -1443,6 +1443,7 @@ describe('category delivery', () => {
       const key = scenario === 'gone' ? 'missing' : '@desk:remote'
       const laneRoute = {
         lane: 'other',
+        ...(scenario === 'gone' && { missingSince: now - 60001 }),
         since: scenario === 'waiting' ? now : now - 610000,
         attempted: scenario === 'uncertain',
       }
@@ -1482,3 +1483,30 @@ describe('category delivery', () => {
     })
   }
 })
+
+for (const backup of [undefined, 's1']) {
+  test(`review: a snapshot gap leaves the message for the master (backup ${backup})`, async () => {
+    const box = await sandbox()
+    herdrWith(box, 'idle')
+    const now = Date.now()
+    put(box, {
+      id: 'abc171',
+      key: 's2',
+      text: 'gap',
+      from: { key: 'author', name: 'Author' },
+      next: now,
+      laneRoute: { lane: 'other' },
+    })
+    await scheduler(box, { categories: [{ id: 'other', color: 'blue', laneMaster: { master: 's2', backup } }] })
+    await until(() => read(box, 'abc171')?.why === 'gone' || read(box, 'abc171')?.key !== 's2')
+    expect(read(box, 'abc171')).toMatchObject({ key: 's2', why: 'gone' })
+    twoSessions(box, 's2')
+    await until(() => prompts(box).length > 0)
+    expect(
+      box
+        .calls()
+        .filter(c => c[1] === 'prompt')
+        .map(c => c[2]),
+    ).toEqual(['p2'])
+  })
+}
