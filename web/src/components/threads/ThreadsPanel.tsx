@@ -405,7 +405,7 @@ export function ThreadsPanel({ open, onClose, menu }: ThreadsPanelProps) {
         >
           {selected && view ? (
             <ThreadPane
-              active={open && selected === view.head.key && (wide || pane === 'thread')}
+              active={open && (wide || pane === 'thread')}
               view={view}
               onOpen={openKey}
               onBack={() => setPane('list')}
