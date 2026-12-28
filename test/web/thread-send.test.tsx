@@ -336,7 +336,7 @@ test('the agent: queued is not delivered, an older board says unknown, Russian w
   await ui.close()
 })
 
-test('voice typing is in the box where this page can, and Enter does not send what is still heard', async () => {
+test('voice typing is in the thread box where this page can', async () => {
   const marker = dom.window.document.createElement('meta')
   marker.name = 'board-local-dictation'
   dom.window.document.head.append(marker)

@@ -9,7 +9,7 @@ import { sharingOf } from '../../../../src/core/work-threads.ts'
 import { ApiError, api, errorText } from '../../api/client.ts'
 import { useHoldReload } from '../../hooks/useHoldReload.ts'
 import { useTeamRoster } from '../../hooks/useTeamRoster.ts'
-import { useThreadFiles } from '../../hooks/useThreadFiles.ts'
+import { type ThreadFiles, useThreadFiles } from '../../hooks/useThreadFiles.ts'
 import { rereadThread, settleOutbox, takenFrom, useThreadOutbox } from '../../hooks/useThreadOutbox.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import type { ThreadLine } from '../../models/team.ts'
@@ -49,6 +49,7 @@ const SHARE_OPS = new Set(['share', 'unshare', 'decline-share', 'take', 'decline
 
 export interface ThreadPaneProps {
   view: ThreadView
+  active?: boolean
   onOpen(key: string): void
   onBack(): void
 }
@@ -184,15 +185,41 @@ function NotifiedMark({ entry }: { entry: ThreadEntryView }) {
   )
 }
 
-export function ThreadPane({ view, onOpen, onBack }: ThreadPaneProps) {
+export function ThreadPane(props: ThreadPaneProps) {
+  const files = useThreadFiles()
+  return <ThreadBody key={props.view.head.id} files={files} {...props} />
+}
+
+function ThreadBody({ view, active = true, onOpen, onBack, files }: ThreadPaneProps & { files: ThreadFiles }) {
   const t = useT()
   const { data, canEdit, toast } = useBoardContext()
   const { head } = view
-  const [draft, setDraft] = useState('')
+  // Only local dictation drafts survive a panel change or reload. Never persist a send.
+  const storageKey = `board.voice.thread.${head.id}`
+  const [draft, changeDraft] = useState(() => {
+    try {
+      return document.querySelector('meta[name="board-local-dictation"]')
+        ? (window.sessionStorage.getItem(storageKey) ?? '')
+        : ''
+    } catch {
+      return ''
+    }
+  })
+  const voiceDraft = useRef(!!draft)
+  function setDraft(value: string) {
+    changeDraft(value)
+    if (!voiceDraft.current && !dictation.live) return
+    voiceDraft.current = !!value
+    try {
+      if (value) window.sessionStorage.setItem(storageKey, value)
+      else window.sessionStorage.removeItem(storageKey)
+    } catch {
+      /* Storage can be unavailable in a private window. */
+    }
+  }
   const [reply, setReply] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [picking, setPicking] = useState(false)
-  const files = useThreadFiles()
   const attached = files.of(head.key)
   useHoldReload(draft.trim() !== '')
   const scroll = useRef<HTMLDivElement | null>(null)
@@ -214,7 +241,20 @@ export function ThreadPane({ view, onOpen, onBack }: ThreadPaneProps) {
     head.status === 'owner' &&
     !head.proposed &&
     !coming.some(m => m.op === 'answer' && (m.state === 'sending' || m.state === 'sent'))
-  const dictation = useDictationBox({ target: `thread:${head.key}`, boxRef: box, text: draft, setText: setDraft })
+  const dictation = useDictationBox({
+    target: `thread:${head.key}`,
+    boxRef: box,
+    text: draft,
+    setText: setDraft,
+    intent: JSON.stringify([asking, view.ask, reply]),
+    blocked: !active || !canEdit || busy || attached.some(f => f.status === 'uploading'),
+    canSend: !!draft.trim() || (!asking && attached.some(f => f.status === 'done')),
+    send,
+  })
+  // Save typed text too if the user leaves before even a partial transcript arrived.
+  useLayoutEffect(() => {
+    if (dictation.live && draft && !voiceDraft.current) setDraft(draft)
+  })
   const waiting = view.entries.some(e => e.delivery === 'waiting')
   useEffect(() => {
     if (!waiting) return
@@ -263,11 +303,9 @@ export function ThreadPane({ view, onOpen, onBack }: ThreadPaneProps) {
     }
   }
   const sendOut = (entry: string) => void write({ op: 'send', entry })
-  const send = () => {
+  function send() {
     const text = draft.trim()
     const sent = asking ? [] : attached.filter(f => f.status === 'done')
-    if (dictation.live || (!text && !sent.length) || attached.some(f => f.status === 'uploading')) return
-    dictation.dictated.current = false
     outbox.send(
       {
         thread: head.key,
@@ -290,7 +328,7 @@ export function ThreadPane({ view, onOpen, onBack }: ThreadPaneProps) {
   const takeBack = (id: string) => {
     const m = outbox.remove(id)
     if (!m) return
-    setDraft(d => [m.text, d].filter(Boolean).join('\n'))
+    setDraft([m.text, draft].filter(Boolean).join('\n'))
     files.restore(head.key, m.files)
     setReply(m.replyTo ?? null)
     box.current?.focus()
@@ -610,23 +648,19 @@ export function ThreadPane({ view, onOpen, onBack }: ThreadPaneProps) {
           value={dictation.value}
           placeholder={asking ? t('wt.answer') : t('wt.note')}
           disabled={!canEdit || busy}
-          canSend={!dictation.live && (!!draft.trim() || (!asking && attached.some(f => f.status === 'done')))}
+          canSend={dictation.canSubmit}
           onChange={(value, typed) => (typed ? dictation.change(typed) : setDraft(value))}
-          onSend={send}
+          onSend={dictation.submit}
           inputRef={box}
           onBoxKey={e => {
-            // As the session sheet's box: nothing goes while words are heard, and dictated ones go by the button.
-            if (dictation.live && e.key === 'Escape') {
-              e.preventDefault()
-              e.stopPropagation()
-              dictation.cancelRef.current?.()
-              return true
-            }
-            if (e.key !== 'Enter' || e.shiftKey || !(dictation.live || dictation.dictated.current)) return false
+            if (!dictation.live || e.key !== 'Escape') return false
             e.preventDefault()
+            e.stopPropagation()
+            dictation.cancelRef.current?.()
             return true
           }}
           {...(dictation.available &&
+            active &&
             canEdit && {
               tail: (
                 <Dictation
