@@ -5,8 +5,8 @@ import { AGY_AGENT } from '../core/agy.ts'
 import { CLAUDE_EVENT_TURN, CONTINUATION_HEADER } from '../core/codex.ts'
 import { CLAUDE_AGENT } from '../core/launch/agents.ts'
 import { nodeConfig, parseNodeKey } from '../core/nodes.ts'
-import { codeModeEvent, reminderNotice } from '../core/notices.ts'
-import { EVENT_FROM, threadsConfig } from '../core/work-threads.ts'
+import { nobodyTyped } from '../core/notices.ts'
+import { threadsConfig } from '../core/work-threads.ts'
 import { beginThreadTurn, hasThreadWait, stopThreadTurn, type Unprompted } from '../services/thread-stop.ts'
 import { callBoard } from './node-call.ts'
 
@@ -26,21 +26,6 @@ export function markPutToSleep(cfg: Settings, key: string): void {
   try {
     if (threadTurnsEnabled(cfg)) writeCard(key, { putToSleep: true })
   } catch {}
-}
-
-const TASK_BLOCK = /<task-notification>[\s\S]*?<\/task-notification>/g
-const EVENT_BLOCK = /<event\s[^>]*>[\s\S]*?<\/event>/g
-
-/**
- * A prompt nobody typed (#1397): nothing in it but a background task or a Monitor reporting back, Code Mode's delivery,
- * and the board's own lines on threads. Anything beside them may be somebody's words, so in doubt it was typed: also
- * the further lines of a post that a line on a thread quotes.
- */
-function nobodyTyped(prompt: string): boolean {
-  const text = prompt.trim()
-  const rest = (codeModeEvent(text) ? text.replace(EVENT_BLOCK, '') : text).replace(TASK_BLOCK, '')
-  const lines = rest.split('\n').filter(l => l.trim())
-  return !!text && lines.every(l => reminderNotice(l)?.from === EVENT_FROM.name)
 }
 
 /** The hook supplies its own verified session key. The node checks native identity before forwarding the card key. */

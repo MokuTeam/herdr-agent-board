@@ -6,7 +6,7 @@ import { CALL_END_KIND, CALL_START_KIND, CALL_START_UPDATE_KIND } from './call-s
 import { DECISIONS_FROM, SERVICE_TAG } from './decisions.ts'
 import { t } from './lang.ts'
 import { parseNodeKey } from './node-key.ts'
-import { CALL_NOTE, CALL_START_NOTE } from './notices.ts'
+import { CALL_NOTE, CALL_START_NOTE, nobodyTyped } from './notices.ts'
 import { TURN_RESUME_KIND } from './turn-resume.ts'
 import type { Item } from './types.ts'
 import { formatPrompt, type RouteItem } from './wake/route.ts'
@@ -245,7 +245,14 @@ export function promptOf(entry: ScheduleEntry, now: number): string {
   if (entry.kind === CALL_END_KIND)
     return `[mokupilot call end${notes.length ? `; ${notes.join('; ')}` : ''}] ${entry.text}`
   const tag = entry.cron ? `board schedule ${entry.id}${from}: ${entry.cron}` : `board reminder${from}`
-  return `[${tag}${notes.length ? `; ${notes.join('; ')}` : ''}] ${entry.text}`
+  const header = `[${tag}${notes.length ? `; ${notes.join('; ')}` : ''}]`
+  const prompt = `${header} ${entry.text}`
+  // A self-reminder has no sender, and a session can be named "threads". Reserve the
+  // board's forms before the hook loses the entry's origin. Keep signed lines signed.
+  if ((entry.by === 'agent' || entry.by === 'user') && nobodyTyped(prompt)) {
+    return setter ? prompt.replace(' from ', ' from session ') : `${header} Reminder: ${entry.text}`
+  }
+  return prompt
 }
 
 /**

@@ -13,9 +13,11 @@ import { configDir, stateDir } from '../../src/adapters/paths.ts'
 import { addEntry, askSleep, listEntries, removeEntry } from '../../src/adapters/schedule-store.ts'
 import { appendEntry, findThread, threadsRev } from '../../src/adapters/work-thread-store.ts'
 import { DEFAULT_CONFIG } from '../../src/core/categories.ts'
+import { CLOSED_THREAD_NEWS, CLOSED_THREAD_STOP } from '../../src/core/notices.ts'
 import { MAX_PER_SESSION, promptOf, type ScheduleEntry } from '../../src/core/schedule-rules.ts'
 import { EVENT_FROM, NOTIFY_BY, type Party } from '../../src/core/work-threads.ts'
 import { parseArgs, type ThreadCmdContext, threadCmd } from '../../src/entrypoints/thread-cli.ts'
+import { veiledEntry } from '../../src/services/closed-veil.ts'
 import { defaultDeps } from '../../src/services/deps.ts'
 import {
   CONTINUATION_KIND,
@@ -1662,6 +1664,15 @@ const TASK_ENDED = '<task-notification>\n<status>completed</status>\n</task-noti
 const POLLED = '<event kind="repl-eval" at="2026-12-24T10:00:00.000Z" eval="1">\n<result>green</result>\n</event>'
 const NEWS = '[board reminder from threads] atlas-1 doing: Looked, go on. More: board thread changes'
 
+const closedThreadLine = (by: string, late = 0) =>
+  promptOf(
+    veiledEntry(
+      { id: 'abc123', key: worker.key, by, next: NOW - late, from: EVENT_FROM, text: 'not for display' },
+      { key: worker.key, device: 'test', closed: true },
+    ),
+    NOW,
+  )
+
 // The turns a session gets without anybody typing, while its continuation is held for a background task (#1397).
 test.each([
   ['a background task ends', TASK_ENDED, undefined],
@@ -1669,6 +1680,10 @@ test.each([
   ["Code Mode's output", POLLED, 'poll_event'],
   ["Code Mode's output without its source", POLLED, undefined],
   ['thread news', NEWS, undefined],
+  ['closed thread stop', closedThreadLine('thread-stop'), undefined],
+  ['closed thread news', closedThreadLine('threads'), undefined],
+  ['late closed thread stop', closedThreadLine('thread-stop', 300_000), undefined],
+  ['both closed thread notices', `${closedThreadLine('threads')}\n${closedThreadLine('thread-stop')}`, undefined],
   ['two tasks and thread news in one prompt', `${TASK_ENDED}\n${TASK_ENDED}\n${NEWS}`, undefined],
 ] as const)(
   'Claude Code continuation held: %s, exactly one goes out in the end (#1397)',
@@ -1710,6 +1725,31 @@ test.each([
   ['another session', '[board reminder from Lead; answer with board send "Lead" "<your answer>"] stop for a moment'],
   ['another session, in one prompt with thread news', `${NEWS}\n[board reminder from Lead] stop for a moment`],
   ['the owner, by a reminder', '[board reminder] stop for a moment'],
+  ['a session quoting the neutral text', `[board reminder from Lead] ${CLOSED_THREAD_STOP}`],
+  [
+    'a session with an anonymous reply address',
+    `[board reminder from the board (S-00abc); answer] ${CLOSED_THREAD_NEWS}`,
+  ],
+  [
+    'a session setting its own reminder',
+    promptOf({ id: 'abc123', key: worker.key, by: 'agent', text: CLOSED_THREAD_STOP, next: NOW }, NOW),
+  ],
+  [
+    'a session named like the thread sender',
+    promptOf(
+      {
+        id: 'abc123',
+        key: worker.key,
+        by: 'agent',
+        from: { key: mapper.key, name: EVENT_FROM.name },
+        text: CLOSED_THREAD_NEWS,
+        next: NOW,
+      },
+      NOW,
+    ),
+  ],
+  ['the owner after closed news', `${closedThreadLine('threads')}\nstop for a moment`],
+  ['the owner changing a neutral line', `${closedThreadLine('thread-stop')} stop for a moment`],
   ['the owner, after a task notification', `${TASK_ENDED}\nstop for a moment`],
   ['the owner, between two', `${TASK_ENDED}\nstop for a moment\n${TASK_ENDED}`],
   ["the owner, after Code Mode's output", '<event kind="repl-eval" nonce="ab12">green</event>\nstop for a moment'],
