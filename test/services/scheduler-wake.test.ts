@@ -5,7 +5,7 @@
 // sent. A restart in the new wake needs no wakeUrl; the old path gives one up as today, saying wake
 // is off only where config.json turns it off (H1). The scheduler runs in a child process against
 // the fake herdr; wake is a stand-in on a port of the test's own, or nothing at all.
-import { setDefaultTimeout, test } from 'bun:test'
+import { expect, setDefaultTimeout, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -503,3 +503,44 @@ for (const scenario of ['finish', 'sleep', 'Codex master', 'ambiguous after wake
     assert.equal(promptCalls().length, ambiguous ? 0 : 1)
   })
 }
+
+test('#1689 an exact lane wake refused in the shell waits for manual wake', async () => {
+  const box = await sandbox()
+  const { cwd, list } = workSleeper(box)
+  const shell = { pane_id: 'p1', workspace_id: 'w1', tab_id: 't1', cwd }
+  const error = 'board resume: not available to sessions of this profile'
+  herdrAsleep(box, cwd, {
+    extra: {
+      'api snapshot': {
+        result: {
+          snapshot: {
+            workspaces: [{ workspace_id: 'w1' }],
+            tabs: [{ tab_id: 't1', workspace_id: 'w1' }],
+            panes: [shell],
+          },
+        },
+      },
+      'pane get': { result: { pane: shell } },
+      'agent get': { result: { agent: null } },
+      'pane process-info': {
+        result: { process_info: { shell_pid: 4242, foreground_processes: [{ pid: 4242, name: 'pwsh.exe' }] } },
+      },
+      'pane read': {
+        text: '',
+        until: ['pane run'],
+        // biome-ignore lint/suspicious/noThenProperty: fake herdr changes its screen after pane run
+        then: { text: `board resume ${SID} --profile work\nboard: ${error}` },
+      },
+    },
+  })
+  put(box, { id: 'eeee03', text: 'lane message', laneRoute: { lane: 'other' } })
+  await scheduler(box, { wake: false, profiles: list.map(p => ({ ...p, closed: p.id === 'work' })) }, boardOnPath(box))
+  const entry = () => read(box, 'eeee03')
+  await until(() => String(entry()?.why).includes(error), 10000)
+  const tried = entry()?.tried
+  await until(() => entry()?.tried !== tried)
+  expect(box.calls().filter(c => c[0] === 'pane' && c[1] === 'run')).toHaveLength(1)
+  herdrAwake(box, cwd)
+  await until(() => prompts(box).length === 1, 10000)
+  expect(prompts(box)).toEqual(['[board reminder] lane message'])
+})

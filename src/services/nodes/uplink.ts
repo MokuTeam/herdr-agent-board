@@ -615,7 +615,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
 
   /** What of a node's commands a closed session keeps: its own card, reminders, threads and messages. */
   const closedMay = (call: UplinkCall): boolean =>
-    ['send', 'thread', 'ask', 'workdesk'].includes(call.cmd) ||
+    ['send', 'lane-send', 'thread', 'ask', 'workdesk'].includes(call.cmd) ||
     (['remind', 'every', 'unschedule'].includes(call.cmd) && !call.argv.includes('--session'))
 
   /** The call run, or null when a file it names could not be had for now. */
@@ -633,6 +633,12 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
         const stands = !!who && confirmPermits(who.key, call.argv)
         return { code: stands ? 0 : 1, out: [], err: [] }
       }
+      case 'lane-master': {
+        const { runLaneMaster } = await import('../lane-master.ts')
+        return runLaneMaster(call.argv, nodeKey(id, call.session), visibleItems())
+      }
+      case 'lane-send':
+        return sendFrom(id, call, shut)
       case 'send': {
         // An answer to an address (#1642): one send at a time goes by it, and only one that was taken
         // uses it up.
@@ -999,6 +1005,29 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
     const parsed = parseSendArgs(call.argv)
     if ('error' in parsed) return failed(parsed.error)
     const own = nodesConfig(o.cfg.nodes, hostname())?.id ?? ''
+    if (parsed.lane || call.cmd === 'lane-send') {
+      if (!parsed.lane || call.cmd !== 'lane-send' || !item) return failed('Unavailable lane address')
+      const { queueLane } = await import('../lane-master.ts')
+      let attachments: string[] = []
+      if (call.files.length) {
+        const [f] = call.files
+        if (!f || call.files.length !== 1 || f.size > MAX_UPLOAD) return failed('Invalid files')
+        const bytes = await pullBytes(id, call.id, f, MAX_UPLOAD)
+        if (bytes === null) return null
+        if (!(bytes instanceof Uint8Array)) return failed(bytes.error)
+        const result = storeUploadBytes(bytes, 'send.tar', { unpack: true })
+        if (!result.ok || !result.paths?.length || result.paths.some(p => !lstatSync(p).isFile()))
+          return failed('Attachment unavailable')
+        attachments = result.paths
+      }
+      const offline = new Set(
+        o.links
+          .view?.()
+          .devices.filter(d => !online(d.id))
+          .map(d => d.id) ?? [],
+      )
+      return queueLane(parsed.to, parsed.message, key, visibleItems(), own, offline, !!shut, attachments)
+    }
     // A closed session's answer to the address it was given (#1642).
     const answers = peekReply(parsed.to, key)
     const all = targetsOf(visibleItems(), own)

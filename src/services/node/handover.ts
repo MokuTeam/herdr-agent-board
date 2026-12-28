@@ -2,6 +2,7 @@
 // Handles preflight inspection, pre-handover local backup, receiving/unsealing/applying the
 // master bundle + rekeying, live verification, commit (closing node role), rollback, and
 // multi-node re-pairing/unpairing.
+
 import { Database } from 'bun:sqlite'
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -40,6 +41,8 @@ import {
   sshBin,
   sshVersion,
 } from '../../adapters/ssh.ts'
+import { rekeyKey } from '../../core/db-rekey.ts'
+import { remapAssignments } from '../../core/lane-roles.ts'
 import { t } from '../../core/lang.ts'
 import {
   buildTargetMasterConfig,
@@ -573,6 +576,8 @@ export function createNodeHandover(o: NodeHandoverOptions): NodeHandover {
           normalizeTunnelKey: body.normalizeTunnelKey === true,
           carryBackupServer: body.carryBackupServer === true,
         })
+        if (Array.isArray(targetConfig.categories))
+          remapAssignments(targetConfig.categories, key => rekeyKey(key, unpacked.manifest.from, unpacked.manifest.to))
         await o.beforeDbReplace()
         let applied: Awaited<ReturnType<typeof applyHandoverFiles>>
         try {

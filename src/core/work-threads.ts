@@ -1217,8 +1217,7 @@ export function digestLine(items: readonly DigestItem[]): string {
   return clip(line, lineMax)
 }
 
-/** The tag a thread event is typed with, from the scheduler's `from`: `[board reminder from threads]`. */
-export const EVENT_FROM = { key: 'threads', name: 'threads' } as const
+export { EVENT_FROM } from './notices.ts'
 /** The `by` of a direct `--notify` delivery (#1192): does not collide with the watch digest's pending entry. */
 export const NOTIFY_BY = 'threads-notify'
 

@@ -1,7 +1,9 @@
 // The master's side of the feature flags (#775, core/master-flags.ts): which of its master-owned
 // features are on, as its own readers take its config.json, for its nodes. Sent over the relay's link
 // (services/nodes/master-relay.ts) when the stream opens and whenever config.json changes.
+
 import { calendarConfig } from '../../core/calendar.ts'
+import { hasLaneMaster } from '../../core/categories.ts'
 import { decisionsConfig } from '../../core/decisions.ts'
 import { journalConfig } from '../../core/journal.ts'
 import type { MasterFlagKey, MasterFlagsWire } from '../../core/master-flags.ts'
@@ -70,6 +72,7 @@ export function masterFlagsFor(
         presence: { state: presence.state, since: presence.since, by: presence.by, mode: presenceOn.mode },
       }),
     ...(pageOpen && { pageOpen: true as const }),
+    ...(hasLaneMaster(cfg) && { hasLaneMaster: true as const }),
     closedRule: true as const,
     ...(closedOpen.length > 0 && { closedOpen: [...closedOpen] }),
     ...(zone && { zone }),

@@ -777,6 +777,11 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
   return {
     route,
     deviceState,
+    archived(device, key) {
+      const log = app.links.link(device)?.payload()?.archive?.log
+      const last = Array.isArray(log) ? log.find(e => e?.key === key) : undefined
+      return last?.result === 'removed' || last?.result === 'closed'
+    },
     async agyReceipt(key, digest) {
       const at = parseNodeKey(key)
       if (!at || deviceState(at.device) !== 'online') return
@@ -831,7 +836,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
       return typeof answer.session === 'string' && isCodexSession(answer.session) ? answer.session : undefined
     },
     async send(key, text, o): Promise<RemoteSent> {
-      const beforeSend = o.continuationBudgetMs !== undefined ? { beforeSend: true as const } : {}
+      const beforeSend = o.lane || o.continuationBudgetMs !== undefined ? { beforeSend: true as const } : {}
       const at = parseNodeKey(key)
       if (!at) return { ok: false, gone: true, ...beforeSend, error: 'gone' }
       // Device and link state come before cached session data so an offline snapshot never expires entries.
@@ -898,6 +903,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
         limit,
       )
       const answer = await answerOf(res)
+      if (o.lane && isRecord(answer) && answer.deliveryUnknown === true) return uncertain
       if (res.ok && isRecord(answer) && answer.ok === true)
         return !verifyDelivery || answer.codexDeliveryConfirmed === true ? { ok: true } : uncertain
       if (

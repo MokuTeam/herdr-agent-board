@@ -6,6 +6,7 @@
 // whose banner (#744) says the master is offline; a master whose owner turned this computer off
 // (`owner: false`) leaves none. Made by server/app.ts only once config.json has
 // `node`; nothing of it runs on any other board.
+import { saveAssignedKeys } from '../../adapters/cards.ts'
 import { knobMs, pace } from '../../adapters/pacing.ts'
 import { type BoardSlices, boardSlicesOf } from '../../core/board-slices.ts'
 import type { MasterFlags } from '../../core/master-flags.ts'
@@ -61,6 +62,8 @@ export function createNodeMasterSlices(deps: NodeMasterSlicesDeps): NodeMasterSl
   function take(next: BoardSlices | null): void {
     const text = JSON.stringify(next)
     if (text === lastText) return
+    if (next?.laneMasters && JSON.stringify(last?.laneMasters) !== JSON.stringify(next.laneMasters))
+      saveAssignedKeys(next.laneMasters)
     last = next
     lastText = text
     deps.changed()

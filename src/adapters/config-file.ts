@@ -16,6 +16,8 @@ import { decisionsConfig } from '../core/decisions.ts'
 import { switched, withField } from '../core/feature-switch.ts'
 import { isFoldMode } from '../core/fold-mode.ts'
 import { LANGUAGES } from '../core/i18n/translator.ts'
+import { changeMaster, type MasterPatch, type MasterResult } from '../core/lane-master.ts'
+import { remapAssignments } from '../core/lane-roles.ts'
 import { t, useLanguage } from '../core/lang.ts'
 import { profileCommand } from '../core/launch/spawn-args.ts'
 import { isMokupilotMode } from '../core/mokupilot-mode.ts'
@@ -43,7 +45,7 @@ import { type ServiceAgent, serviceAgents } from '../core/team-services.ts'
 import { projectKey } from '../core/time.ts'
 import { isTodoMode } from '../core/todos.ts'
 import { fieldProblem, type TunnelField } from '../core/tunnel.ts'
-import type { Category, Config } from '../core/types.ts'
+import type { Category, Config, Item } from '../core/types.ts'
 import { RESUME_LARGE, wakeConfig } from '../core/wake/config.ts'
 import {
   applyVerifyPatch,
@@ -1089,6 +1091,36 @@ function ordered(cats: unknown[], ids: unknown[]): unknown[] {
  * named it, so those sessions fall back to the folder guess. "other" is the fallback lane and stays.
  */
 export const editCategories = (body: unknown): EditResult => editConfig(raw => categoriesEdited(raw, body))
+
+// Assignment authority depends on the previous value. Decide it inside the
+// same lock as the write. Ordinary category updates cannot set these fields.
+export function editLaneMaster(
+  address: string,
+  patch: MasterPatch,
+  actor: string | null,
+  items: readonly Item[],
+): MasterResult {
+  let result: MasterResult | undefined
+  const saved = editConfig(raw => {
+    const categories = categoriesOf(raw) as Category[]
+    result = changeMaster(categories, address, patch, actor, items, Date.now())
+    if (result.ok) raw.categories = categories
+    return result
+  })
+  if (!saved.ok) return saved
+  if (!result) throw new Error('No assignment written')
+  return result
+}
+
+export function rekeyLaneMasters(from: string, to: string) {
+  const state = inspectConfigFile()
+  if (state.kind !== 'ok' || state.raw.node || !Array.isArray(state.raw.categories)) return
+  const map = (k: string) => (k === from ? to : k)
+  if (!remapAssignments(state.raw.categories, map)) return
+  withConfigFile((raw, save) => {
+    if (raw && !raw.node && Array.isArray(raw.categories) && remapAssignments(raw.categories, map)) save(raw)
+  })
+}
 
 /**
  * Marks a word of a lane's name an everyday one, or unmarks it (#1676). The word itself is kept:

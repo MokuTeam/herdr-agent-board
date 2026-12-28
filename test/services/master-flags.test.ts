@@ -353,3 +353,23 @@ describe('Settings on a node: set on the master', () => {
     expect(existsSync(masterFlagsFile())).toBe(false)
   })
 })
+
+test('the category delivery hint travels to nodes without any session keys', async () => {
+  const { normalizeConfig } = await import('../../src/core/categories.ts')
+  const { masterFlagsWireOf } = await import('../../src/core/master-flags.ts')
+  const flags = (master: string) =>
+    masterFlagsWireOf(
+      masterFlagsFor(
+        normalizeConfig({
+          categories: [
+            { id: 'atlas', color: 'blue', paths: [], laneMaster: { master, backup: 'reserve', by: 'owner', at: 1 } },
+          ],
+        }),
+        'laptop',
+      ),
+    )
+  expect(flags('')).not.toHaveProperty('hasLaneMaster')
+  const enabled = flags('primary')
+  expect(enabled?.hasLaneMaster).toBe(true)
+  expect(JSON.stringify(enabled)).not.toMatch(/primary|reserve|atlas/)
+})

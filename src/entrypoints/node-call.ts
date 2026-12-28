@@ -12,6 +12,8 @@ export interface NodeCall {
   cmd:
     | 'thread'
     | 'send'
+    | 'lane-master'
+    | 'lane-send'
     | 'agents'
     | 'time'
     | 'cal'

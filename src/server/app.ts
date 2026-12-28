@@ -22,6 +22,7 @@ import {
   editNodesAdding,
   loadConfig,
   readConfigFile,
+  rekeyLaneMasters,
   saveFoundProfiles,
   withConfigFile,
 } from '../adapters/config-file.ts'
@@ -128,6 +129,7 @@ import { CODEX_AGENT } from '../core/codex.ts'
 import { answerText, decisionsConfig } from '../core/decisions.ts'
 import { DICTATION_PATH } from '../core/dictation.ts'
 import { journalConfig } from '../core/journal.ts'
+import { assignedKeys } from '../core/lane-roles.ts'
 import { lang, t } from '../core/lang.ts'
 import { agyCommand } from '../core/launch/agents.ts'
 import {
@@ -1387,6 +1389,7 @@ export async function startServer({
       ...movers(),
       items: () => dropMovedCards([...board.items(), ...(nodeAggregate?.part()?.items ?? [])], moveNodes()?.id ?? ''),
       rekeyThreads: (from, to) => {
+        rekeyLaneMasters(from, to)
         withThreadsDb(false, db => db?.write('board', tx => rekeySession(tx, from, to)))
       },
       masterSchedule: {
@@ -2459,6 +2462,10 @@ export async function startServer({
       const shown = withNodeItems(slices, board.shownItems(), from.device, selfId)
       const all = withNodeWork(shown, board.shownWork(), from.device, selfId)
       // With Team on, the marks this board has of that node's own sessions too (#1579).
+      all.laneMasters = [...assignedKeys(cfg.categories)].flatMap(key => {
+        const at = parseNodeKey(key)
+        return at?.device === from.device ? [at.key] : []
+      })
       const marks = teamConfig(cfg.team) !== null
       return json(200, { ok: true, slices: marks ? withNodeMasters(all, board.shownItems(), from.device) : all })
     }
