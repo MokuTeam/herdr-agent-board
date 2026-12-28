@@ -150,7 +150,7 @@ const rowOf = (nodes: Node[], id: string): Element =>
 function withoutFolderField(nodes: Node[]): Node[] {
   const field = (n: Node) =>
     n.kind === 'element' &&
-    ['cat-group', 'path-add', 'cat-folder', 'field-note', 'folder-cols'].some(c => hasClass(n, c))
+    ['cat-group', 'cat-always', 'path-add', 'cat-folder', 'field-note', 'folder-cols'].some(c => hasClass(n, c))
   return nodes
     .filter(n => !field(n))
     .map(n => (n.kind === 'element' ? { ...n, children: withoutFolderField(n.children) } : n))
@@ -567,6 +567,25 @@ function liveRow(category: BoardCategory, profiles: { id: string; title: string 
   return { world, select, posts, el }
 }
 
+test('Always show saves either choice and is only offered for main board categories', async () => {
+  for (const alwaysShow of [true, false]) {
+    const { world, el, posts } = liveRow({ ...proj, alwaysShow }, profileChoices(PROFILES))
+    const box = el.querySelector('.cat-always input')
+    if (!box) throw new Error('missing Always show')
+    expect(box.checked).toBe(alwaysShow)
+    box.checked = !alwaysShow
+    await world.fire(box, 'click')
+    expect(posts).toEqual([{ op: 'update', id: proj.id, alwaysShow: !alwaysShow }])
+  }
+  const rows = reactBody({
+    categories: [proj, cat({ id: 'moss', nodeOnly: true }), cat({ id: 'pine', configured: false })],
+    canEdit: false,
+  })
+  const controls = findAll(rows, el => hasClass(el, 'cat-always'))
+  expect(controls).toHaveLength(1)
+  expect(find(controls, el => el.tag === 'input').attrs.has('disabled')).toBe(true)
+})
+
 test('a configured lane saves and clears its group on blur', async () => {
   const { world, el, posts } = liveRow(proj, profileChoices(PROFILES))
   const input = el.querySelector('.cat-group input')
@@ -606,6 +625,7 @@ describe('a lane’s usual profile', () => {
       'field-note',
       'folder-cols',
       'cat-group',
+      'cat-always',
       'cat-profile',
       'palette',
     ])
@@ -737,6 +757,7 @@ const NO_ROW: Omit<RowHandlers, 'folder'> = {
   titleKey() {},
   titleBlur() {},
   profile() {},
+  alwaysShow() {},
   async group() {
     return true
   },
@@ -917,6 +938,7 @@ describe('a lane’s "+ folder": the new-session window’s folder field', () =>
       'field-note',
       'folder-cols',
       'cat-group',
+      'cat-always',
       'palette',
     ])
     expect(canonical(elementsIn(row).slice(2, 4))).toBe(

@@ -2490,6 +2490,12 @@ is saved in this browser. All in the upper row shows the entire board. All in th
 shows every category in the open group. In Terminal style, digits count the upper tabs first,
 then the lower categories. The second All has no number.
 
+To keep a category visible beside any group or manual pick, right-click its tab and choose
+**Always show**, or turn it on in **Categories**. Pinned tabs come first after All. Click a
+pinned tab to see just that category, then pick a group to return. Pins are saved with the
+category on the main board (`"alwaysShow": true`). They do not change the saved filter,
+the group’s count or where a new session starts.
+
 ## Sub-lanes
 
 Off unless you turn them on (#1251), in Settings → Sub-lanes on the computer's own page, or with

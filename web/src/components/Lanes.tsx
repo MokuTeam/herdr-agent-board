@@ -11,7 +11,7 @@ import { useT } from '../i18n/I18nProvider.tsx'
 import { type LanePicks, litLanes, toggledLane } from '../models/lane-picks.ts'
 import type { LaneOption } from '../models/toolbar.ts'
 import { classNames } from './class-names.ts'
-import { ChevIcon, ChevLeftIcon, DownIcon, LayersIcon, MoreIcon } from './icons.tsx'
+import { ChevIcon, ChevLeftIcon, DownIcon, LayersIcon, MoreIcon, PinGlyph } from './icons.tsx'
 import { SegmentPick } from './SegmentPick.tsx'
 
 interface Props {
@@ -69,7 +69,7 @@ function fitGroups(el: HTMLElement, phone: boolean, last: string | undefined, st
     const omit = new Set<string>()
     if (stacked) {
       for (const level of el.querySelectorAll<HTMLElement>('.lane-level')) {
-        const tabs = [...level.querySelectorAll<HTMLElement>('[data-id]:not([data-id="all"])')]
+        const tabs = [...level.querySelectorAll<HTMLElement>('[data-id]:not([data-id="all"],[data-pinned])')]
         const keep =
           level.querySelector<HTMLElement>('.lane-current') ??
           tabs.find(b => b.dataset.id === last) ??
@@ -111,9 +111,11 @@ function fitGroups(el: HTMLElement, phone: boolean, last: string | undefined, st
     const keep = members.find(b => b.dataset.id === last) ?? members.find(selected) ?? members[0]
     const group = frame.querySelector<HTMLElement>('[data-group]')?.dataset.id
     if (!keep || !group) return null
-    const others = row.length > 2
+    const pins = row.filter(node => node.hasAttribute('data-pinned'))
+    const others = row.length > 2 + pins.length
     const outside = others ? width(el.querySelector('.lane-others')) : 0
     let used = width(row[0] ?? null) + gap + natural(frame) + outside + (outside ? gap : 0)
+    for (const pin of pins) used += width(pin) + gap
     if (others) used += width(frame.querySelector('.lane-switch'))
     fitTabs(members, keep, el.clientWidth, used, frame.querySelector('.lane-projects'), omit)
     return { group, hidden: omit }
@@ -128,6 +130,7 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
   const control = useRef<HTMLDivElement>(null)
   const [visibleCount, setVisibleCount] = useState<number | null>(null)
   const grouped = options?.some(o => o.group)
+  const pinCount = options?.filter(o => o.alwaysShow).length ?? 0
   const stacked = !!(twoRows && grouped && !folded)
   const framed = !stacked && !!options?.some(o => o.memberOf)
   const [layout, setLayout] = useState<Compact | null>(null)
@@ -165,7 +168,9 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
       // measurements see every tab's true width without oscillation.
       const prevHidden = buttons.map(b => b.hidden)
       for (const b of buttons) b.hidden = false
+      if (pinCount) el.dataset.sizing = ''
       const widths = buttons.map(b => b.offsetWidth)
+      if (pinCount) delete el.dataset.sizing
       buttons.forEach((b, i) => {
         b.hidden = prevHidden[i] ?? false
       })
@@ -183,6 +188,7 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
         used = next
         fit = i + 1
       }
+      fit = Math.max(fit, 1 + pinCount)
       setVisibleCount(fit < widths.length ? fit : null)
     }
     measure()
@@ -192,7 +198,7 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
       for (const row of el.querySelectorAll('.lane-level')) ro.observe(row)
     } else ro.observe(el)
     return () => ro.disconnect()
-  }, [optionKey, folded, total, framed, stacked])
+  }, [optionKey, folded, total, framed, stacked, pinCount])
 
   const hiddenCount = visibleCount !== null && options ? Math.max(0, options.length - visibleCount) : 0
   const hiddenActive =
@@ -220,7 +226,7 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
           : options,
         picked: lit,
         tint: false,
-        ...(!grouped && { toggled }),
+        ...(!grouped && !pinCount && { toggled }),
         onPick: grouped ? menuPick : onPick,
       }
     : null
@@ -236,19 +242,21 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
   const compact = framed && layout?.group ? layout : null
   const others =
     compact && options
-      ? options.filter(o => o.id !== 'all' && o.id !== compact.group && o.memberOf !== compact.group)
+      ? options.filter(o => !o.alwaysShow && o.id !== 'all' && o.id !== compact.group && o.memberOf !== compact.group)
       : []
   const tab = (o: LaneOption, overflowed: boolean) => {
     const active = lit.includes(o.id)
     const current = openId === o.id
     const back = framed && o.id === 'all'
-    const label = o.group
-      ? t('tb.laneGroup', { title: o.title })
-      : o.memberOf
-        ? t('tb.lanesPick', { title: o.title })
-        : back
-          ? t('tb.allGroups')
-          : ''
+    const label = o.alwaysShow
+      ? t('tb.pinnedLane', { title: o.title })
+      : o.group
+        ? t('tb.laneGroup', { title: o.title })
+        : o.memberOf
+          ? t('tb.lanesPick', { title: o.title })
+          : back
+            ? t('tb.allGroups')
+            : ''
     const waiting = o.waiting ? `${o.waiting} ${t('sum.needYou', { n: o.waiting })}` : ''
     return (
       <button
@@ -264,6 +272,7 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
         )}
         data-id={o.id}
         data-group={o.group ? '' : undefined}
+        data-pinned={o.alwaysShow ? '' : undefined}
         aria-label={label ? [label, waiting].filter(Boolean).join(', ') : undefined}
         aria-pressed={active}
         aria-expanded={stacked && o.group ? current : undefined}
@@ -272,7 +281,8 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
       >
         {back && <ChevLeftIcon />}
         {o.group && <LayersIcon />}
-        {o.color && <span className="lane-dot" style={{ '--lane': o.color }} aria-hidden="true" />}
+        {o.alwaysShow && <PinGlyph />}
+        {o.color && !o.alwaysShow && <span className="lane-dot" style={{ '--lane': o.color }} aria-hidden="true" />}
         <span className="lane-tab-title">{o.title}</span>
         {!!o.waiting && (
           <span className="lane-wait" title={waiting}>
@@ -370,11 +380,11 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
           const hidden = compact
             ? o.id !== 'all' && o.id !== compact.group
             : !framed && visibleCount !== null && idx >= visibleCount
-          if (o.id === 'all')
+          if (o.id === 'all' || o.alwaysShow)
             return (
               <Fragment key={o.id}>
                 {tab(o, false)}
-                {framed && menu('lane-others', others)}
+                {framed && idx === pinCount && menu('lane-others', others)}
               </Fragment>
             )
           if (!o.group) return tab(o, hidden)
@@ -397,7 +407,14 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
             id="lanes-more"
             aria-haspopup="menu"
             aria-expanded={picks?.expanded === 'lanes'}
-            onClick={e => picks?.open('lanes', e.currentTarget, e.detail === 0, choices)}
+            onClick={e =>
+              picks?.open(
+                'lanes',
+                e.currentTarget,
+                e.detail === 0,
+                pinCount ? { ...choices, options: choices.options.filter(o => !o.alwaysShow) } : choices,
+              )
+            }
           >
             <span>{t('tb.moreLanes', { n: hiddenCount })}</span>
             <DownIcon />

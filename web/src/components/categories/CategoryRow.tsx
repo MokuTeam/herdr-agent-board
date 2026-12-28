@@ -147,6 +147,7 @@ export function CategoryRow({ category: c, count, edit, onPicked, folders, subCo
             if (!ok) setTitle(old => (!old?.focused && old?.base === c ? null : old))
           })
         },
+        alwaysShow: alwaysShow => void edit({ op: 'update', id: c.id, alwaysShow }),
         group: group => edit({ op: 'move', id: c.id, group, before: null }),
         profile: id => void edit({ op: 'update', id: c.id, profile: id }),
         plainName: (word, on) => void edit({ op: 'plain-name', id: c.id, word, on }),
@@ -167,6 +168,7 @@ export interface RowHandlers {
   titleBlur(e: FocusEvent<HTMLInputElement>): void
   /** A usual profile picked: its id, or '' for none. */
   profile(id: string): void
+  alwaysShow(on: boolean): void
   group(title: string): Promise<boolean>
   /** Its name marked an everyday word, or not (#1676). */
   plainName(word: string, on: boolean): void
@@ -348,6 +350,17 @@ export function CategoryRowView(props: CategoryRowViewProps) {
                 input.value = c.group ?? ''
             }}
           />
+        </label>
+      )}
+      {c.configured && !c.nodeOnly && (
+        <label className="cat-always">
+          <input
+            type="checkbox"
+            checked={!!c.alwaysShow}
+            disabled={disabled}
+            onChange={e => on?.alwaysShow(e.currentTarget.checked)}
+          />
+          <span>{t('cat.alwaysShow')}</span>
         </label>
       )}
       {profiles && c.configured && (

@@ -122,6 +122,7 @@ export interface BoardMenuActions {
   cats(id?: string, part?: 'subs'): unknown
   /** That lane alone on show ('all': every lane). */
   filter(id: string): unknown
+  alwaysShow(id: string, on: boolean): unknown
   sleepers(): unknown
   search(): unknown
   copy(text: string | null | undefined, done: string): unknown
@@ -275,6 +276,11 @@ export function menuFor(target: unknown, at: Point, board: BoardMenuDeps): Board
     const m = forColumn(board, col, colHead.closest<HTMLElement>('.lane[data-cat]')?.dataset.cat ?? null)
     if (m) return m
   }
+  const tab = el.closest<HTMLElement>('.lane-tab[data-id]')
+  if (tab && tab.dataset.id !== 'all' && !tab.hasAttribute('data-group')) {
+    const cat = board.state().data.categories.find(c => c.id === tab.dataset.id)
+    if (cat) return forLane(board, cat, at, true)
+  }
   const lane = el.closest<HTMLElement>('.lane[data-cat]')
   if (lane) {
     const cat = board.state().data.categories.find(c => c.id === lane.dataset.cat)
@@ -426,7 +432,7 @@ function forColumn(board: BoardMenuDeps, col: string | undefined, lane: string |
   }
 }
 
-function forLane(board: BoardMenuDeps, cat: MenuCategory, at: Point): BoardMenu {
+function forLane(board: BoardMenuDeps, cat: MenuCategory, at: Point, tab = false): BoardMenu {
   const state = board.state()
   const profiles = movable(board)
   // The lane's Claude sessions, and the check its move offers (only for a lane in the config).
@@ -440,6 +446,7 @@ function forLane(board: BoardMenuDeps, cat: MenuCategory, at: Point): BoardMenu 
     laneMenu(cat, {
       ...ctxOf(board),
       filter: state.filter,
+      tab,
       tidyCount: days => board.tidyCount(days, cat.id),
       ...(state.data.subLanes && { subLanes: true }),
       ...(profiles && {
@@ -471,6 +478,7 @@ function forLane(board: BoardMenuDeps, cat: MenuCategory, at: Point): BoardMenu 
       else if (id === 'newWorkspace') board.do.newSession({ category: cat.id, newWorkspace: true }, from)
       else if (id === 'editCat') board.do.cats(cat.id)
       else if (id === 'subLanes') board.do.cats(cat.id, 'subs')
+      else if (id === 'alwaysShow') board.do.alwaysShow(cat.id, !cat.alwaysShow)
       else if (id === 'showOnly') board.do.filter(cat.id)
       else if (id === 'showAll') board.do.filter('all')
     },

@@ -219,6 +219,18 @@ describe('which menu opens', () => {
     expect(menus(log)).toHaveLength(4)
   })
 
+  test('the category tab offers Always show and Show only even with another lane picked', async () => {
+    const log = await run(
+      () => reactBoardMenus({ ...BOARD, filter: 'other' }),
+      [right('lane-tab'), pick('alwaysShow'), pick('showOnly')],
+    )
+    expect(menus(log)[0]).toContain('alwaysShow')
+    expect(log).toContain('do.alwaysShow("acme", true)')
+    expect(log).toContain('do.filter("acme")')
+    const offline = await run(() => reactBoardMenus({ ...BOARD, canEdit: false }), [right('lane-tab')])
+    expect(menus(offline)[0]).toContain('alwaysShow (gray)')
+  })
+
   test('a lane’s and the board’s, at the point; the filter and sleepers in them', async () => {
     const steps: Step[] = [right('lane-head')]
     for (const id of ['new', 'newWorkspace', 'editCat', 'showOnly']) steps.push(pick(id))
@@ -468,6 +480,7 @@ describe('without the launch window', () => {
           newSession: none,
           cats: none,
           filter: none,
+          alwaysShow: none,
           sleepers: none,
           search: none,
           copy: none,

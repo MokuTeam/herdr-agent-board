@@ -8,7 +8,7 @@ import { splitLane } from '../../../src/core/sub-lanes.ts'
 /** The lanes on show in the order they were picked; empty: every lane. */
 export type LanePicks = readonly string[] & { readonly group?: string }
 
-type Lane = { id: string; group?: string }
+type Lane = { id: string; group?: string; alwaysShow?: boolean }
 
 /** A node can draw its own lanes before the main board's arrive. Empty picks show All
  * while keeping the name. Keep the same filter for effects until the ordered IDs change. */
@@ -24,9 +24,18 @@ export const groupId = (group: string): string => `group:${group}`
 /** No lane picked: the board shows every lane. */
 export const ALL_LANES: LanePicks = []
 
+/** Extra lanes for display only. Picking a pin itself isolates it, even with several pins.
+ * A named group stays a group even if its only member happens to be pinned. */
+export function pinnedLanes(picks: LanePicks, categories: readonly Lane[]): ReadonlySet<string> | undefined {
+  if (!picks.length) return
+  const pins = categories.filter(c => c.alwaysShow)
+  if (!pins.length || (!picks.group && picks.length === 1 && pins.some(c => c.id === picks[0]))) return
+  return new Set(pins.map(c => c.id))
+}
+
 /** Whether the lanes control shows lane `category`: picked whole, or some of its sub-lanes (#1251). */
-export const laneShown = (picks: LanePicks, category: string): boolean =>
-  !picks.length || picks.includes(category) || picks.some(p => p.startsWith(`${category}/`))
+export const laneShown = (picks: LanePicks, category: string, pins?: ReadonlySet<string>): boolean =>
+  !picks.length || !!pins?.has(category) || picks.includes(category) || picks.some(p => p.startsWith(`${category}/`))
 
 /**
  * The sub-lanes of `lane` picked (#1251) when only they show it; null when the lane shows whole (or
@@ -42,8 +51,8 @@ export function pickedSubs(picks: LanePicks, lane: string): string[] | null {
  * Whether the lanes control shows a card in `lane` and its sub-lane `sub` ('' for the lane itself),
  * #1251: its lane picked whole, or its sub-lane. `sub` null: sub-lanes are off, as laneShown.
  */
-export function itemShown(picks: LanePicks, lane: string, sub: string | null): boolean {
-  if (!laneShown(picks, lane)) return false
+export function itemShown(picks: LanePicks, lane: string, sub: string | null, pins?: ReadonlySet<string>): boolean {
+  if (!laneShown(picks, lane, pins)) return false
   const subs = sub === null ? null : pickedSubs(picks, lane)
   return !subs || subs.includes(sub ?? '')
 }

@@ -491,6 +491,7 @@ export function createBoardState({
           configured,
           fallback: id === 'other',
           ...(group && { group }),
+          ...(c.alwaysShow === true && { alwaysShow: true }),
           // The lane's usual profile, when the config gives it one.
           ...(typeof c.profile === 'string' && c.profile !== '' ? { profile: c.profile } : {}),
           ...(plainWords(c).length > 0 && { plainWords: plainWords(c) }),

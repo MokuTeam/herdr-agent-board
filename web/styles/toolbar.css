@@ -482,6 +482,19 @@
 
 /* An open group occupies one place in the strip. Only the pressed tab gets the underline. */
 .lane-closed { display: contents; }
+.lane-tab[data-pinned] { flex: 0 1 auto; min-width: 32px; color: var(--label); }
+.lane-tab[data-pinned] svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-linecap: round;
+  transform: rotate(30deg);
+}
+.lane-tab[data-pinned] .lane-tab-title { overflow: hidden; text-overflow: ellipsis; }
+.lane-tabs[data-sizing] [data-pinned] { flex: none; }
 .lane-frame {
   display: inline-flex;
   align-items: stretch;
@@ -716,6 +729,7 @@
   .lane-tabs.fade-start.fade-end {
     mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent);
   }
+  .lane-tabs:not(.lane-open) > [data-pinned] { flex: none; }
   .lane-tabs.lane-open {
     overflow-x: hidden;
     mask-image: none;
@@ -725,6 +739,9 @@
   .lane-frame .lane-switch { display: inline-flex; padding: 0 6px; }
   .lane-frame [data-group]:has(+ .lane-switch:not([hidden])) { border-right: 0; padding-right: 2px; }
   .lane-frame { height: 32px; }
+  .lane-open:has([data-pinned]) .lane-tab { padding-inline: 4px; gap: 3px; }
+  .lane-open:has([data-pinned]) .lane-switch { padding-inline: 6px; }
+  .lane-open:has([data-pinned]) .lane-wait { padding-inline: 4px; }
 
 }
 

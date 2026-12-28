@@ -254,6 +254,8 @@ export interface MenuCategory {
   color: string
   /** In the config (the board's own lanes), so it can have a usual profile. */
   configured?: boolean | undefined
+  alwaysShow?: boolean
+  nodeOnly?: true
   /** Its sub-lanes (#1251), only while sub-lanes are on and it has any. */
   subLanes?: readonly { id: string; title: string; color: string }[] | undefined
 }
@@ -665,6 +667,7 @@ export function columnMenu(col: string | undefined, ctx: TidyContext): MenuEntry
 }
 
 export interface LaneMenuContext extends MenuContext {
+  tab?: boolean
   /** The lanes picked (models/lane-picks.ts); none: every lane is on show. */
   filter: LanePicks
   /** The lane's sleeping sessions a tidy-up takes (its menu then offers it). */
@@ -688,7 +691,7 @@ export function laneMenu(cat: MenuCategory, ctx: LaneMenuContext): MenuEntry[] {
   const { t } = ctx
   const herdr = ctx.canMutate ? {} : { disabled: true, reason: ctx.canEdit ? t('mobile.readOnly') : t('live.off') }
   const picked = ctx.filter.includes(cat.id)
-  const alone = picked && ctx.filter.length === 1
+  const alone = picked && ctx.filter.length === 1 && !(ctx.filter.group && cat.alwaysShow)
   return tidy<MenuEntry>([
     { id: 'new', label: t('menu.newIn', { lane: cat.title }), hint: 'Shift+N', ...herdr },
     { id: 'newWorkspace', label: t('menu.newWorkspace'), ...herdr },
@@ -702,6 +705,14 @@ export function laneMenu(cat: MenuCategory, ctx: LaneMenuContext): MenuEntry[] {
       cat.configured && {
         id: 'subLanes',
         label: t('menu.subLanes'),
+        ...(ctx.canEdit ? {} : { disabled: true, reason: t('live.off') }),
+      },
+    ctx.tab &&
+      cat.configured &&
+      !cat.nodeOnly && {
+        id: 'alwaysShow',
+        label: t('cat.alwaysShow'),
+        checked: !!cat.alwaysShow,
         ...(ctx.canEdit ? {} : { disabled: true, reason: t('live.off') }),
       },
     !alone && { id: 'showOnly', label: t('menu.showOnly', { lane: cat.title }) },
