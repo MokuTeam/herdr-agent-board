@@ -567,11 +567,12 @@ function liveRow(category: BoardCategory, profiles: { id: string; title: string 
   return { world, select, posts, el }
 }
 
-test('Always show saves either choice and is only offered for main board categories', async () => {
+test('The pin checkbox saves either choice and is only offered for main board categories', async () => {
   for (const alwaysShow of [true, false]) {
     const { world, el, posts } = liveRow({ ...proj, alwaysShow }, profileChoices(PROFILES))
     const box = el.querySelector('.cat-always input')
-    if (!box) throw new Error('missing Always show')
+    if (!box) throw new Error('missing pin checkbox')
+    expect(el.querySelector('.cat-always')?.textContent).toContain('Pin: in view with any group')
     expect(box.checked).toBe(alwaysShow)
     box.checked = !alwaysShow
     await world.fire(box, 'click')

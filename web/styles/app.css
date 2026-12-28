@@ -332,6 +332,18 @@ h1 {
 .col { display: flex; flex-direction: column; gap: 8px; min-width: 0; border-radius: var(--radius); transition: background 160ms ease, box-shadow 160ms ease; }
 .col-label { display: none; }
 .lane.filtered, .lane.empty-lane { display: none; }
+.lane[data-pin-highlight] .card, .lane-tab[data-pin-highlight] {
+  outline: 2px solid color-mix(in srgb, var(--accent) 80%, transparent);
+  outline-offset: 2px;
+}
+/* The tab strip clips outlines outside the tab when the lane itself is empty. */
+.lane-tab[data-pin-highlight] { outline-offset: -3px; border-radius: 6px; }
+.lane[data-pin-highlight] .lane-tag {
+  color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 4px var(--accent-soft);
+  border-radius: 3px;
+}
 /* While a card is dragged, empty lanes come back as drop targets, and every column of a lane
    reaches down to the lane's bottom, so an empty one can take a card too. */
 body.dragging .lane.empty-lane:not(.filtered) { display: block; }
