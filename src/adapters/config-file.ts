@@ -1207,6 +1207,73 @@ export function categoriesEdited(raw: Raw, body: unknown): EditResult {
       else delete cat.subLanes
       break
     }
+    // Resolve a single insertion against the current file under the edit lock. A stale
+    // destination must not change even the project's group, or undo another row's move.
+    case 'move': {
+      const cat = find(b.id)
+      if (!cat || typeof b.id !== 'string' || typeof b.group !== 'string')
+        return { ok: false, error: t('err.cat.changed') }
+      const others = cats.filter(editable).filter(c => c !== cat)
+      const same = others.filter(c => laneGroup(c.group) === group)
+      const before = same.find(c => c.id === b.before)
+      if (b.before !== null && (typeof b.before !== 'string' || !before))
+        return { ok: false, error: t('err.cat.changed') }
+      // A group's position in the toolbar is its first member's slot. When
+      // reordering inside it, leave any interleaved projects in their own slots.
+      if (laneGroup(cat.group) === group) {
+        same.splice(before ? same.indexOf(before) : same.length, 0, cat)
+        let slot = 0
+        cats = cats.map(c => (editable(c) && laneGroup(c.group) === group ? same[slot++] : c))
+        break
+      }
+      const last = same.at(-1)
+      const at = before ? others.indexOf(before) : last ? others.indexOf(last) + 1 : others.length
+      if (group) cat.group = group
+      else delete cat.group
+      others.splice(at, 0, cat)
+      let n = 0
+      cats = cats.map(c => (editable(c) ? others[n++] : c))
+      break
+    }
+    case 'group': {
+      const from = laneGroup(b.from)
+      const members = cats.filter(editable).filter(c => laneGroup(c.group) === from)
+      if (!from || !members.length || typeof b.group !== 'string' || (b.group && !group))
+        return { ok: false, error: t('err.cat.changed') }
+      if (group && group !== from && cats.some(c => editable(c) && laneGroup(c.group) === group))
+        return { ok: false, error: t('err.cat.groupExists') }
+      for (const cat of members) {
+        if (group) cat.group = group
+        else delete cat.group
+      }
+      break
+    }
+    case 'top-step': {
+      // As in the top row, a group stands at its first member. Recheck the
+      // requested neighbour under the lock before moving either whole block.
+      const { block, neighbor, direction } = b
+      const stale = { ok: false, error: t('err.cat.changed') } as const
+      if (typeof block !== 'string' || typeof neighbor !== 'string' || (direction !== 1 && direction !== -1))
+        return stale
+      const listed = cats.filter(editable)
+      const key = (c: Raw) => (laneGroup(c.group) ? `group:${laneGroup(c.group)}` : `category:${String(c.id)}`)
+      const order = [...new Set(listed.map(key))]
+      const at = order.indexOf(block)
+      if (at < 0 || order[at + direction] !== neighbor) return stale
+      const first = direction === 1 ? neighbor : block
+      const second = direction === 1 ? block : neighbor
+      const involved = (c: Raw) => key(c) === first || key(c) === second
+      const rest = listed.filter(c => !involved(c))
+      rest.splice(
+        listed.findIndex(involved),
+        0,
+        ...listed.filter(c => key(c) === first),
+        ...listed.filter(c => key(c) === second),
+      )
+      let n = 0
+      cats = cats.map(c => (editable(c) ? rest[n++] : c))
+      break
+    }
     case 'order': {
       cats = ordered(cats, Array.isArray(b.ids) ? b.ids : [])
       break

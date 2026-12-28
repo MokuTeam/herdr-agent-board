@@ -183,25 +183,30 @@ function reactRow(props: Partial<Parameters<typeof CategoryRowView>[0]> & { cate
 
 const proj = CATEGORIES[0] as BoardCategory
 
-describe('categories panel markup parity', () => {
+// The settings in each disclosure retain their old fields; the summary and toolbar are new.
+function settings(nodes: Node[]) {
+  return canonical(withoutFolderField(findAll(nodes, n => hasClass(n, 'cat-row'))))
+}
+
+describe('project settings parity', () => {
   test('every kind of lane: folders, colors by name or hex, made by an agent, the fallback; counts with a card moved', () => {
     const scene: Scene = { moved: [['b', 'ops']] }
-    expect(canonical(withoutFolderField(reactBody(scene)))).toBe(canonical(withoutFolderField(oldSide(scene).body())))
+    expect(settings(reactBody(scene))).toBe(settings(oldSide(scene).body()))
   })
 
   test('in Russian', () => {
     const scene: Scene = { lang: 'ru' }
-    expect(canonical(withoutFolderField(reactBody(scene)))).toBe(canonical(withoutFolderField(oldSide(scene).body())))
+    expect(settings(reactBody(scene))).toBe(settings(oldSide(scene).body()))
   })
 
   test('without the board its buttons and fields do nothing', () => {
     const scene: Scene = { canEdit: false }
-    expect(canonical(withoutFolderField(reactBody(scene)))).toBe(canonical(withoutFolderField(oldSide(scene).body())))
+    expect(settings(reactBody(scene))).toBe(settings(oldSide(scene).body()))
   })
 
   test('no lanes yet', () => {
     const scene: Scene = { categories: [] }
-    expect(canonical(withoutFolderField(reactBody(scene)))).toBe(canonical(withoutFolderField(oldSide(scene).body())))
+    expect(settings(reactBody(scene))).toBe(settings(oldSide(scene).body()))
   })
 })
 
@@ -393,6 +398,8 @@ async function newDrag(...gestures: Gesture[]): Promise<string[]> {
   try {
     const body = reactBody({})
     const listNode = find(body, el => el.attrs.get('id') === 'cats-list')
+    // Exercise the original single-list engine (also used for devices) with its flat row fixture.
+    listNode.children = findAll(body, n => hasClass(n, 'cat-row'))
     addButtonTypes([listNode])
     const list = world.mount(listNode)
     // The world is installed: its HTMLElement is the fake one.
@@ -566,14 +573,14 @@ test('a configured lane saves and clears its group on blur', async () => {
   if (!input) throw new Error('no group field')
   input.value = '  Garden  '
   await world.fire(input, 'focusout')
-  expect(posts).toEqual([{ op: 'update', id: proj.id, group: 'Garden' }])
+  expect(posts).toEqual([{ op: 'move', id: proj.id, group: 'Garden', before: null }])
   const saved = liveRow({ ...proj, group: 'Garden' }, profileChoices(PROFILES))
   const field = saved.el.querySelector('.cat-group input')
   if (!field) throw new Error('no group field')
   expect(field.value).toBe('Garden')
   field.value = ''
   await saved.world.fire(field, 'focusout')
-  expect(saved.posts).toEqual([{ op: 'update', id: proj.id, group: '' }])
+  expect(saved.posts).toEqual([{ op: 'move', id: proj.id, group: '', before: null }])
 })
 
 describe('a lane’s usual profile', () => {
@@ -1046,4 +1053,27 @@ describe('a lane’s "+ folder": the new-session window’s folder field', () =>
       expect(side.posts).toEqual([])
     }),
   )
+})
+
+test('compact projects start closed, with optional groups and the ungrouped rows last', () => {
+  const plain = reactBody({})
+  expect(findAll(plain, n => hasClass(n, 'cat-section-title'))).toHaveLength(0)
+  expect(findAll(plain, n => hasClass(n, 'cat-summary')).map(n => n.attrs.get('aria-expanded'))).toEqual([
+    'false',
+    'false',
+    'false',
+    'false',
+  ])
+  const grouped = reactBody({
+    categories: [...CATEGORIES, cat({ id: 'ivy', group: 'Garden' }), cat({ id: 'rose', group: 'Garden' })],
+  })
+  expect(findAll(grouped, n => hasClass(n, 'cat-section')).map(n => n.attrs.get('data-group'))).toEqual(['Garden', ''])
+  expect(findAll(grouped, n => hasClass(n, 'cat-project')).map(n => n.attrs.get('data-id'))).toEqual([
+    'ivy',
+    'rose',
+    'proj',
+    'ops',
+    'agent-made',
+    'other',
+  ])
 })
