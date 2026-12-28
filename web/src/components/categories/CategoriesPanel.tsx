@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { inheritedRoles } from '../../../../src/core/lane-roles.ts'
+import { assignedKeys, inheritedRoles } from '../../../../src/core/lane-roles.ts'
 import type { BoardCategory, Swatch } from '../../../../src/core/payload.ts'
 import { ApiError, api, errorText } from '../../api/client.ts'
 import { launchApi } from '../../api/launch.ts'
@@ -280,7 +280,7 @@ export function CategoriesPanel({ open, focus, onClose, onOpen }: CategoriesPane
           </button>
           <span>{t('cats.count', { n: projects.length })}</span>
         </div>
-        <p className="cat-role-hint">{t('cats.roleHint')}</p>
+        {assignedKeys(projects).size > 0 && <p className="cat-role-hint">{t('cats.roleHint')}</p>}
         {error && (
           <p className="cat-error" role="alert">
             {error}

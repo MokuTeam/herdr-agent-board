@@ -155,12 +155,12 @@ export function Picker({
   directory: Directory
   row: Row
   role: Role
-  parent: LaneMaster | undefined
+  parent: Row | undefined
   choose(key: string): void
 }) {
   const t = useT()
   const [q, setQ] = useState('')
-  const lane = row.id.split('/')[0]
+  const [lane, sub] = row.id.split('/')
   const query = q.trim().toLowerCase()
   const names = new Set<string>()
   const duplicates = new Set<string>()
@@ -179,7 +179,21 @@ export function Picker({
       i.status !== 'no-pane' &&
       `${i.name} ${i.autoName ?? ''} ${key} ${i.device ?? ''}`.toLowerCase().includes(query),
   )
-  const a = inheritedRoles(parent, row.laneMaster)
+  const a = inheritedRoles(parent?.laneMaster, row.laneMaster)
+  const local: typeof list = []
+  const rest: typeof list = []
+  const other: typeof list = []
+  for (const entry of list) {
+    const item = entry[1]
+    if (item.category !== lane) other.push(entry)
+    else if (sub && item.subLane !== sub) rest.push(entry)
+    else local.push(entry)
+  }
+  const groups = [
+    { id: 'local', title: t('cats.localSessions', { title: row.title }), items: local },
+    { id: 'rest', title: t('cats.restOfCategory', { title: parent?.title ?? lane ?? '' }), items: rest },
+    { id: 'other', title: t('cats.otherSessions'), items: other },
+  ]
   return (
     <div className="cat-picker">
       <label>
@@ -193,12 +207,11 @@ export function Picker({
         />
       </label>
       <div className="cat-options">
-        {[true, false].map(own => {
-          const group = list.filter(([, i]) => (i.category === lane) === own)
+        {groups.map(({ id, title, items: group }) => {
           return (
             group.length > 0 && (
-              <div key={String(own)}>
-                <p>{own ? t('cats.localSessions', { title: row.title }) : t('cats.otherSessions')}</p>
+              <div key={id}>
+                <p>{title}</p>
                 {group.map(([key, i]) => {
                   const info =
                     a?.master === key

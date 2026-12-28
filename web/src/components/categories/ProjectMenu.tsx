@@ -141,7 +141,7 @@ export function ProjectMenu({
           {row && choice && role ? (
             <Picker
               row={row}
-              parent={sub ? project?.laneMaster : undefined}
+              parent={sub ? project : undefined}
               role={role}
               directory={directory}
               choose={key =>
