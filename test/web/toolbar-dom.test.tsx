@@ -810,7 +810,7 @@ for (const twoLaneRows of [false, true]) {
     const { MenuEngine } = await import('../../web/src/components/menu/menu-engine.ts')
     const data = sampleData()
     data.categories = data.categories.map(c =>
-      c.id === 'web' ? { ...c, alwaysShow: true } : { ...c, group: 'Garden' },
+      c.id === 'web' || c.id === 'ops' ? { ...c, alwaysShow: true } : { ...c, group: 'Garden' },
     )
     const group = groupPicks('Garden', data.categories)
     const notices: string[] = []
@@ -867,6 +867,20 @@ for (const twoLaneRows of [false, true]) {
       key(new KeyboardEvent('keydown', { key: '1' }), { typing: false, quickLook: false })
       expect(context.ui.filter).toBe(group)
       expect(scrolls).toHaveLength(2)
+      // A solo pin hides the other pin. Both a click and its digit must open it.
+      for (const byDigit of [false, true]) {
+        need('#lanes [data-id="all"]').click()
+        await draw()
+        need('#lanes [data-id="web"]').click()
+        await draw()
+        expect(context.ui.filter).toEqual(['web'])
+        if (byDigit) key(new KeyboardEvent('keydown', { key: '2' }), { typing: false, quickLook: false })
+        else need('#lanes [data-id="ops"]').click()
+        expect(context.ui.filter).toEqual(['ops'])
+        expect(notices).toEqual([])
+        await draw()
+      }
+
       const manual = ['core', 'docs']
       context.ui = { ...context.ui, filter: manual }
       await draw()
