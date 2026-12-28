@@ -739,7 +739,7 @@ test('scroll listeners move when the same ref points at a new strip', async () =
   }
 })
 
-test('Next opens a waiting card beside a manual pick, clicking its pin isolates the category', async () => {
+test('Next opens a waiting card beside a manual pick, clicking its pin keeps the pick', async () => {
   const { boardUi } = await import('../../web/src/state/board-ui.ts')
   const root = createRoot(need('#root'))
   mounted.push(() => act(async () => root.unmount()))
@@ -765,11 +765,16 @@ test('Next opens a waiting card beside a manual pick, clicking its pin isolates 
   await draw()
   need('#next-attention').click()
   expect(context.ui.open).toBe('b')
+  const manual = context.ui.filter
+  need('#lanes [data-id="web"]').click()
+  expect(context.ui.filter).toBe(manual)
+  need('#lanes [data-id="all"]').click()
+  await draw()
   need('#lanes [data-id="web"]').click()
   expect(context.ui.filter).toEqual(['web'])
   await draw()
-  need('#lanes [data-id="core"]').click()
-  expect(context.ui.filter).toEqual(['core'])
+  need('#lanes [data-id="web"]').click()
+  expect(context.ui.filter).toEqual([])
 })
 
 test('on a narrow desktop a pin stays on the strip and out of the overflow list', async () => {
@@ -796,3 +801,84 @@ test('on a narrow desktop a pin stays on the strip and out of the overflow list'
   expect(menu).toContain('moss')
   expect(menu).not.toContain('fog')
 })
+
+for (const twoLaneRows of [false, true]) {
+  test(`pin click and digit preserve the group, scroll and highlight in ${twoLaneRows ? 'two rows' : 'one row'}`, async () => {
+    const { boardUi } = await import('../../web/src/state/board-ui.ts')
+    const { groupPicks } = await import('../../web/src/models/lane-picks.ts')
+    const { useTerminalKeys } = await import('../../web/src/hooks/useTerminalKeys.ts')
+    const { MenuEngine } = await import('../../web/src/components/menu/menu-engine.ts')
+    const data = sampleData()
+    data.categories = data.categories.map(c =>
+      c.id === 'web' ? { ...c, alwaysShow: true } : { ...c, group: 'Garden' },
+    )
+    const group = groupPicks('Garden', data.categories)
+    const notices: string[] = []
+    const context = support.board({
+      data,
+      ui: { filter: group, twoLaneRows },
+      toast: text => notices.push(text),
+      dispatch: action => {
+        context.ui = boardUi(context.ui, action)
+      },
+    })
+    let key: ReturnType<typeof useTerminalKeys> = () => false
+    function Keys() {
+      key = useTerminalKeys({ menu: new MenuEngine(), cardMenu: () => null })
+      return null
+    }
+    const root = createRoot(need('#root'))
+    mounted.push(() => act(async () => root.unmount()))
+    world.phone = true
+    world.reduce = twoLaneRows
+    world.lanesWidth = 390
+    const draw = async () =>
+      act(async () =>
+        root.render(
+          <I18nProvider lang="en">
+            <BoardContext.Provider value={{ ...context }}>
+              <Keys />
+              <Toolbar limitsAnchor={{ current: null }} />
+              <main id="board">
+                <section className="lane" data-cat="web">
+                  <div className="card" />
+                </section>
+              </main>
+            </BoardContext.Provider>
+          </I18nProvider>,
+        ),
+      )
+    await draw()
+    const lane = need('.lane')
+    const pin = need('#lanes [data-id="web"]')
+    const scrolls: ScrollToOptions[] = []
+    const old = window.scrollBy
+    window.scrollBy = ((opts: ScrollToOptions) => scrolls.push(opts)) as typeof window.scrollBy
+    document.documentElement.dataset.look = 'terminal'
+    try {
+      lane.getBoundingClientRect = () => new dom.window.DOMRect(0, 1300, 280, 150)
+      need('.toolbar').getBoundingClientRect = () => new dom.window.DOMRect(0, 0, 390, 120)
+      pin.click()
+      expect(context.ui.filter).toBe(group)
+      expect(lane.hasAttribute('data-pin-highlight')).toBe(true)
+      expect(scrolls[0]?.behavior).toBe(world.reduce ? 'instant' : 'smooth')
+      expect(scrolls[0]?.top).toBeGreaterThan(1000)
+      expect(scrolls[0]?.top).toBeLessThanOrEqual(1180)
+      key(new KeyboardEvent('keydown', { key: '1' }), { typing: false, quickLook: false })
+      expect(context.ui.filter).toBe(group)
+      expect(scrolls).toHaveLength(2)
+      const manual = ['core', 'docs']
+      context.ui = { ...context.ui, filter: manual }
+      await draw()
+      lane.classList.add('empty-lane')
+      pin.click()
+      expect(context.ui.filter).toBe(manual)
+      expect(notices.at(-1)).toContain('Web')
+      expect(scrolls).toHaveLength(2)
+    } finally {
+      world.reduce = false
+      window.scrollBy = old
+      delete document.documentElement.dataset.look
+    }
+  })
+}

@@ -711,8 +711,7 @@ export function laneMenu(cat: MenuCategory, ctx: LaneMenuContext): MenuEntry[] {
       cat.configured &&
       !cat.nodeOnly && {
         id: 'alwaysShow',
-        label: t('cat.alwaysShow'),
-        checked: !!cat.alwaysShow,
+        label: t(cat.alwaysShow ? 'cat.unpin' : 'cat.alwaysShow'),
         ...(ctx.canEdit ? {} : { disabled: true, reason: t('live.off') }),
       },
     !alone && { id: 'showOnly', label: t('menu.showOnly', { lane: cat.title }) },

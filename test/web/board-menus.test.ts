@@ -219,7 +219,7 @@ describe('which menu opens', () => {
     expect(menus(log)).toHaveLength(4)
   })
 
-  test('the category tab offers Always show and Show only even with another lane picked', async () => {
+  test('the category tab offers Pin and Show only even with another lane picked', async () => {
     const log = await run(
       () => reactBoardMenus({ ...BOARD, filter: 'other' }),
       [right('lane-tab'), pick('alwaysShow'), pick('showOnly')],

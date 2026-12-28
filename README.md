@@ -2491,10 +2491,13 @@ shows every category in the open group. In Terminal style, digits count the uppe
 then the lower categories. The second All has no number.
 
 To keep a category visible beside any group or manual pick, right-click its tab and choose
-**Always show**, or turn it on in **Categories**. Pinned tabs come first after All. Click a
-pinned tab to see just that category, then pick a group to return. Pins are saved with the
-category on the main board (`"alwaysShow": true`). They do not change the saved filter,
-the group’s count or where a new session starts.
+**Pin: in view with any group**, or check the same option in **Categories**. Pinned tabs
+come first after All. While a group or another category is selected, clicking a pinned tab
+or pressing its digit in Terminal style scrolls to its cards and briefly highlights them.
+The selection stays in place. To see the pinned category alone, right-click its tab and
+choose **Show only**. From All, the tab works like any other category. Choose **Unpin**
+to remove the pin. Pins are saved with the category on the main board (`"alwaysShow": true`).
+They do not change the saved filter, the group’s count or where a new session starts.
 
 ## Sub-lanes
 
