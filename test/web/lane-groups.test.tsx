@@ -47,7 +47,7 @@ test('one pick drives Next and launch, opens its lanes and leaves the other grou
   expect(options.map(o => o.title)).toEqual(['All', 'Forest', 'fir', 'oak', 'mist', 'Цветы 100%'])
   const nodes = renderInBoard(<Lanes options={options} picked={ui.filter} onPick={() => {}} />, board(), 'ru')
   const badges = findAll(nodes, e => hasClass(e, 'lane-wait'))
-  expect(badges.map(b => b.attrs.get('title'))).toEqual(['1 ждёт тебя', '1 ждёт тебя'])
+  expect(badges.map(b => b.attrs.get('title'))).toEqual(['1 ждёт тебя', '1 ждёт тебя', '1 ждёт тебя'])
   const single = boardUi(ui, { type: 'toggleLane', id: 'oak' })
   expect(single.filter).toEqual(['oak'])
   expect(litLanes(single.filter)).toEqual(['oak'])
@@ -112,4 +112,20 @@ test('a stored sub-lane keeps its group open and still filters by sub-lane', () 
     'group:Цветы 100%',
   ])
   expect(attentionCount(items, ui.filter, of, {}, () => '')).toBe(0)
+})
+
+test('the frame stops at the next lane, with separate group and member counts', () => {
+  const waiting = [...items, item({ key: 'extra', category: 'fir', column: 'me' })]
+  const options = laneOptions(categories, waiting, ['oak'], of, translator('en'))
+  const nodes = renderInBoard(<Lanes options={options} picked={['oak']} onPick={() => {}} />, board())
+  const frames = findAll(nodes, e => hasClass(e, 'lane-frame'))
+  expect(frames).toHaveLength(1)
+  const tabs = findAll(frames, e => e.attrs.has('data-id'))
+  expect(tabs.map(b => b.attrs.get('data-id'))).toEqual(['group:Forest', 'fir', 'oak'])
+  expect(tabs.map(b => b.attrs.get('aria-pressed'))).toEqual(['false', 'false', 'true'])
+  expect(findAll(frames, e => hasClass(e, 'lane-wait')).map(b => b.attrs.get('title'))).toEqual([
+    '2 need you',
+    '1 needs you',
+    '1 needs you',
+  ])
 })
