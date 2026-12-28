@@ -1,14 +1,13 @@
 import { lstatSync, realpathSync, type Stats } from 'node:fs'
 import { relative } from 'node:path'
 import { isCodexItem } from '../core/codex.ts'
-import type { BoardCodexLimit } from '../core/payload.ts'
+import { type BoardCodexLimit, CODEX_PROFILES, CODEX_STALE_MS } from '../core/codex-limits.ts'
 import type { Item } from '../core/types.ts'
 import { readTail } from './claude-home.ts'
 import type { CodexHome } from './codex-home.ts'
 import { isRecord } from './json-store.ts'
 
 type Quota = Pick<BoardCodexLimit, 'observedAt' | 'windows'>
-const STALE_MS = 30 * 60_000
 const MAX_FILE_AGE = 7 * 86_400_000
 const TAIL_BYTES = 128 * 1024
 
@@ -95,7 +94,7 @@ export function createCodexLimits(home: Pick<CodexHome, 'knownRollout' | 'quotaH
       } catch {} // Rollout removed or rotated since the card collector saw it.
     }
     const readings: BoardCodexLimit[] = []
-    for (const profile of ['default', 'dedicated'] as const) {
+    for (const profile of CODEX_PROFILES) {
       const current = selected.get(profile)
       if (!current) {
         cache.delete(profile)
@@ -116,7 +115,7 @@ export function createCodexLimits(home: Pick<CodexHome, 'knownRollout' | 'quotaH
         } catch {} // Local metadata is optional when a rollout cannot be read.
         cache.set(profile, { file, ino: st.ino, mtime: st.mtimeMs, size: st.size, quota })
       }
-      if (quota) readings.push({ profile, ...quota, stale: now - quota.observedAt > STALE_MS })
+      if (quota) readings.push({ profile, ...quota, stale: now - quota.observedAt > CODEX_STALE_MS })
     }
     return readings
   }

@@ -2,6 +2,7 @@
 // builds it; the web board reads it). One type for both sides, so they cannot drift apart.
 import type { AgyLimitWindow, BoardAgyLimits } from './agy-limits.ts'
 import type { BoardArchive } from './archive.ts'
+import type { BoardCodexLimit } from './codex-limits.ts'
 import type { DecisionsPayload } from './decisions.ts'
 import type { DeviceMarker } from './device-marker.ts'
 import type { FoldMode } from './fold-mode.ts'
@@ -73,7 +74,7 @@ export interface HousekeepingPayload {
   profiles?: boolean
 }
 
-export type { AgyLimitWindow, BoardAgyLimits }
+export type { AgyLimitWindow, BoardAgyLimits, BoardCodexLimit }
 
 /** Claude's usage windows from the board's status line or the usagebar cache. */
 export interface BoardLimits {
@@ -81,14 +82,6 @@ export interface BoardLimits {
   observedAt: number | null
   stale: boolean
   windows: LimitWindow[]
-}
-
-/** Observed Codex subscription quota for one local Codex home. */
-export interface BoardCodexLimit {
-  profile: 'default' | 'dedicated'
-  observedAt: number
-  stale: boolean
-  windows: { minutes: 300 | 10080; usedPercentage: number; resetsAt: number | null }[]
 }
 
 /** A Claude profile (a config folder sessions run in, core/profiles.ts) as the page shows it. */
@@ -143,6 +136,7 @@ export interface BoardPayload {
    * node. Omitted when agy is not installed anywhere; null when installed with no reading yet.
    */
   agyLimits?: BoardAgyLimits | null
+  /** Codex usage windows (#1278), the freshest reading of each Codex home here or on a node (#1710). Omitted without one. */
   codexLimits?: BoardCodexLimit[]
   items: Item[]
   launches: LaunchView[]
