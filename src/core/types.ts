@@ -178,6 +178,8 @@ export interface Category {
   title?: string
   color: string
   paths: string[]
+  /** A named pick in the web board's lane tabs (#1692). */
+  group?: string
   /** The lane's usual profile. */
   profile?: string
   /** Words of its id or title the owner marked everyday ones (#1676): in Team only a reference to the lane

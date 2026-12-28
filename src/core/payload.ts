@@ -33,6 +33,8 @@ export interface BoardCategory {
   paths: string[]
   configured: boolean
   fallback: boolean
+  /** A named pick in the web board's lane tabs (#1692). */
+  group?: string
   /** The lane's usual profile, when the config gives it one. */
   profile?: string
   /** Words of its names marked everyday ones (#1676). */

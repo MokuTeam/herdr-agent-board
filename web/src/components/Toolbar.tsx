@@ -323,7 +323,17 @@ export function Toolbar({
           data-picks={1 + (profiles ? 1 : 0) + (devices ? 1 : 0)}
           data-folded={collapse.collapsed ? '' : undefined}
         >
-          <Lanes options={lanes} picked={ui.filter} onPick={id => dispatch({ type: 'toggleLane', id })} picks={picks} />
+          <Lanes
+            options={lanes}
+            picked={ui.filter}
+            onPick={id => {
+              const tab = lanes?.find(o => o.id === id)
+              if (data && tab?.waiting !== undefined)
+                dispatch({ type: 'pickGroup', group: tab.title, categories: data.categories })
+              else dispatch({ type: 'toggleLane', id })
+            }}
+            picks={picks}
+          />
           <LocalConditions />
           <Summary parts={parts} />
         </div>

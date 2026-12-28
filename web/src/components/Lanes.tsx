@@ -10,7 +10,7 @@ import { useT } from '../i18n/I18nProvider.tsx'
 import { type LanePicks, litLanes, toggledLane } from '../models/lane-picks.ts'
 import type { LaneOption } from '../models/toolbar.ts'
 import { classNames } from './class-names.ts'
-import { DownIcon } from './icons.tsx'
+import { DownIcon, LayersIcon } from './icons.tsx'
 import { SegmentPick } from './SegmentPick.tsx'
 
 interface Props {
@@ -43,7 +43,7 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
 
   // On desktop (> 760px), compute how many tabs fit before showing "+N more".
   // On phone (<= 760px), show all tabs in the horizontal scroll strip.
-  const optionKey = options ? options.map(o => `${o.id}:${o.title}`).join('|') : ''
+  const optionKey = options ? options.map(o => `${o.id}:${o.title}:${o.waiting ?? ''}`).join('|') : ''
   // biome-ignore lint/correctness/useExhaustiveDependencies: optionKey tracks option titles/count
   useLayoutEffect(() => {
     const el = control.current
@@ -94,7 +94,22 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
   const hiddenCount = visibleCount !== null && options ? Math.max(0, options.length - visibleCount) : 0
   const hiddenActive =
     visibleCount !== null && options ? options.slice(visibleCount).some(o => lit.includes(o.id)) : false
-  const choices = options ? { label: t('tb.lanes'), options, picked: lit, tint: false, toggled, onPick } : null
+  // Picking a group changes the menu itself. Close it so the next open has the new lanes.
+  const grouped = options?.some(o => o.waiting !== undefined)
+  const choices = options
+    ? {
+        label: t('tb.lanes'),
+        options: grouped
+          ? options.map(o =>
+              o.waiting ? { ...o, title: `${o.title} · ${o.waiting} ${t('sum.needYou', { n: o.waiting })}` } : o,
+            )
+          : options,
+        picked: lit,
+        tint: false,
+        ...(!grouped && { toggled }),
+        onPick,
+      }
+    : null
 
   return (
     <>
@@ -109,12 +124,20 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
               key={o.id}
               className={classNames('lane-tab', active && 'on', overflowed && 'lane-over', o.sub && 'lane-sub')}
               data-id={o.id}
+              data-group={o.waiting !== undefined ? '' : undefined}
               aria-pressed={active}
               hidden={overflowed}
               onClick={() => onPick(o.id)}
             >
+              {o.waiting !== undefined && <LayersIcon />}
               {o.color && <span className="lane-dot" style={{ '--lane': o.color }} aria-hidden="true" />}
               <span className="lane-tab-title">{o.title}</span>
+              {!!o.waiting && (
+                <span className="lane-wait" title={`${o.waiting} ${t('sum.needYou', { n: o.waiting })}`}>
+                  {o.waiting}
+                  <span className="sr-only"> {t('sum.needYou', { n: o.waiting })}</span>
+                </span>
+              )}
             </button>
           )
         })}

@@ -1,0 +1,115 @@
+import { expect, test } from 'bun:test'
+import { translator } from '../../src/core/i18n/translator.ts'
+import type { BoardCategory } from '../../src/core/payload.ts'
+import { Lanes } from '../../web/src/components/Lanes.tsx'
+import { type LanePicks, lanesText, litLanes } from '../../web/src/models/lane-picks.ts'
+import { formStart } from '../../web/src/models/launch-form.ts'
+import { attentionCount, laneOptions } from '../../web/src/models/toolbar.ts'
+import { boardUi, initialUi } from '../../web/src/state/board-ui.ts'
+import { board, item, renderInBoard } from './support/board.tsx'
+import { findAll, hasClass } from './support/markup.ts'
+
+const lane = (id: string, group?: string): BoardCategory => ({
+  id,
+  title: id,
+  paths: [],
+  color: '#123456',
+  colorName: 'blue',
+  configured: true,
+  fallback: false,
+  ...(group && { group }),
+})
+const categories = [lane('fir', 'Forest'), lane('mist'), lane('rose', 'Цветы 100%'), lane('oak', 'Forest')]
+const items = categories.map(({ id }) => item({ key: id, category: id, column: id === 'fir' ? 'work' : 'me' }))
+const of = (i: (typeof items)[number]) => i.category
+const row = (filter: LanePicks, cats = categories) => laneOptions(cats, items, filter, of, translator('en'))
+const initial = (stored = 'all') => initialUi((key, fallback) => (key === 'board.filter' ? stored : fallback))
+const pick = (group: string) => boardUi(initial(), { type: 'pickGroup', group, categories })
+const settle = (stored: string, cats: BoardCategory[]) =>
+  boardUi(initial(stored), { type: 'settle', categories: cats, items, now: 1 }).filter
+
+test('a group occupies its first lane’s place, including beside a lane without one', () => {
+  expect(row([]).map(o => o.title)).toEqual(['All', 'Forest', 'mist', 'Цветы 100%'])
+  expect(
+    row(
+      [],
+      categories.map(c => lane(c.id)),
+    ).map(o => o.id),
+  ).toEqual(['all', 'fir', 'mist', 'rose', 'oak'])
+})
+
+test('one pick drives Next and launch, opens its lanes and leaves the other group’s waiting count visible', () => {
+  const ui = pick('Forest')
+  expect([...ui.filter]).toEqual(['fir', 'oak'])
+  expect(formStart({}, null, { items, filter: ui.filter })).toMatchObject({ category: 'fir', lanes: ['fir', 'oak'] })
+  expect(attentionCount(items, ui.filter, of, {})).toBe(1)
+  const options = row(ui.filter)
+  expect(options.map(o => o.title)).toEqual(['All', 'Forest', 'fir', 'oak', 'mist', 'Цветы 100%'])
+  const nodes = renderInBoard(<Lanes options={options} picked={ui.filter} onPick={() => {}} />, board(), 'ru')
+  const badges = findAll(nodes, e => hasClass(e, 'lane-wait'))
+  expect(badges.map(b => b.attrs.get('title'))).toEqual(['1 ждёт тебя', '1 ждёт тебя'])
+  const single = boardUi(ui, { type: 'toggleLane', id: 'oak' })
+  expect(single.filter).toEqual(['oak'])
+  expect(litLanes(single.filter)).toEqual(['oak'])
+  expect(row(single.filter).map(o => o.id)).toContain('fir')
+  expect(boardUi(ui, { type: 'toggleLane', id: 'all' }).filter).toEqual([])
+  expect(lanesText(pick('Цветы 100%').filter)).not.toBe('rose')
+})
+
+test('only a named pick follows membership across reloads, edits, moves and removals', () => {
+  const text = lanesText(pick('Forest').filter)
+  const added = [...categories, lane('pine', 'Forest')]
+  expect([...settle(text, added)]).toEqual(['fir', 'oak', 'pine'])
+  expect(settle('["fir","oak"]', added)).toEqual(['fir', 'oak'])
+  expect(settle('fir', added)).toEqual(['fir'])
+  expect([...settle(text, [lane('fir', 'Park'), lane('oak', 'Forest')])]).toEqual(['oak'])
+  expect([...settle(text, [lane('fir', 'Forest')])]).toEqual(['fir'])
+  for (const cats of [[], [lane('fir')], [lane('fir', 'Pines')]]) {
+    const missing = settle(text, cats)
+    expect(litLanes(missing)).toEqual(['all'])
+    expect(lanesText(missing)).toBe(text)
+  }
+})
+
+test('a restarting node shows All until the main board sends the picked group again', () => {
+  const stored = lanesText(pick('Forest').filter)
+  const local = boardUi(initial(stored), { type: 'settle', categories: [lane('mist')], items, now: 1 })
+  expect(local.filter).toHaveLength(0)
+  expect(litLanes(local.filter)).toEqual(['all'])
+  expect(lanesText(local.filter)).toBe(stored)
+  const back = { type: 'settle', categories, items, now: 2 } as const
+  const restored = boardUi(local, back)
+  expect([...restored.filter]).toEqual(['fir', 'oak'])
+  expect(litLanes(restored.filter)).toEqual(['group:Forest'])
+  for (const id of ['all', 'mist']) {
+    const chosen = boardUi(local, { type: 'toggleLane', id })
+    expect(lanesText(boardUi(chosen, back).filter)).toBe(id)
+  }
+})
+
+test('settling the same group in the same order preserves the filter and the entire UI state', () => {
+  const ui = pick('Forest')
+  const snapshot = { type: 'settle', items, now: 1, categories: structuredClone(categories) } as const
+  const same = boardUi(ui, snapshot)
+  expect(same.filter).toBe(ui.filter)
+  expect(same).toBe(ui)
+  const reordered = boardUi(ui, { ...snapshot, categories: [...categories].reverse() })
+  expect([...reordered.filter]).toEqual(['oak', 'fir'])
+  const absent = boardUi(ui, { ...snapshot, categories: [] })
+  expect(boardUi(absent, { ...snapshot, categories: [] })).toBe(absent)
+})
+
+test('a stored sub-lane keeps its group open and still filters by sub-lane', () => {
+  const cats = [{ ...lane('fir', 'Forest'), subLanes: [{ ...lane('cone'), title: 'Cone' }] }, ...categories.slice(1)]
+  const ui = initial('fir/cone')
+  expect(laneOptions(cats, items, ui.filter, of, translator('en'), () => '').map(o => o.id)).toEqual([
+    'all',
+    'group:Forest',
+    'fir',
+    'fir/cone',
+    'oak',
+    'mist',
+    'group:Цветы 100%',
+  ])
+  expect(attentionCount(items, ui.filter, of, {}, () => '')).toBe(0)
+})

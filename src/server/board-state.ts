@@ -31,7 +31,7 @@ import {
 } from '../core/board-slices.ts'
 import { browserViewOn } from '../core/browser-view.ts'
 import { besideParents } from '../core/call-agent.ts'
-import { categoryInfo, colorHex, laneRank, PALETTE, subLanesIn, validColor } from '../core/categories.ts'
+import { categoryInfo, colorHex, laneGroup, laneRank, PALETTE, subLanesIn, validColor } from '../core/categories.ts'
 import { isCodexItem } from '../core/codex.ts'
 import { compactDefaultText } from '../core/compact.ts'
 import type { DecisionsPayload } from '../core/decisions.ts'
@@ -477,6 +477,7 @@ export function createBoardState({
       .sort((a, b) => laneRank(cfg, a) - laneRank(cfg, b) || a.localeCompare(b))
       .map(id => {
         const c = categoryInfo(cfg, id)
+        const group = laneGroup(c.group)
         const configured = cfg.categories.some(x => x.id === id)
         return {
           id,
@@ -486,6 +487,7 @@ export function createBoardState({
           paths: c.paths ?? [],
           configured,
           fallback: id === 'other',
+          ...(group && { group }),
           // The lane's usual profile, when the config gives it one.
           ...(typeof c.profile === 'string' && c.profile !== '' ? { profile: c.profile } : {}),
           ...(plainWords(c).length > 0 && { plainWords: plainWords(c) }),

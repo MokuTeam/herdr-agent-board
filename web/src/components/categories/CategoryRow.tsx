@@ -143,6 +143,7 @@ export function CategoryRow({ category: c, count, edit, onPicked, folders, subCo
           setTitle({ text: value, focused: false, base: c })
           void edit({ op: 'update', id: c.id, title: next })
         },
+        group: group => edit({ op: 'update', id: c.id, group }),
         profile: id => void edit({ op: 'update', id: c.id, profile: id }),
         plainName: (word, on) => void edit({ op: 'plain-name', id: c.id, word, on }),
         folder: lane,
@@ -162,6 +163,7 @@ export interface RowHandlers {
   titleBlur(e: FocusEvent<HTMLInputElement>): void
   /** A usual profile picked: its id, or '' for none. */
   profile(id: string): void
+  group(title: string): Promise<boolean>
   /** Its name marked an everyday word, or not (#1676). */
   plainName(word: string, on: boolean): void
   /** Its "+ folder" (lane-folder.ts). */
@@ -316,6 +318,33 @@ export function CategoryRowView(props: CategoryRowViewProps) {
           <Note field="cwd" note={note} />
           <FolderColumns view={folder} on={on?.folder} />
         </>
+      )}
+      {c.configured && !c.nodeOnly && (
+        <label className="cat-group">
+          <span>{t('cat.group')}</span>
+          <input
+            key={c.group ?? ''}
+            defaultValue={c.group ?? ''}
+            maxLength={40}
+            placeholder={t('cat.noGroup')}
+            disabled={disabled}
+            onKeyDown={e => {
+              if (e.key === 'Enter') e.currentTarget.blur()
+              if (e.key === 'Escape') {
+                e.stopPropagation()
+                e.currentTarget.value = c.group ?? ''
+                e.currentTarget.blur()
+              }
+            }}
+            onBlur={async e => {
+              const input = e.currentTarget
+              const group = input.value.trim()
+              input.value = group
+              if (group !== (c.group ?? '') && !(await on?.group(group)) && input.value === group)
+                input.value = c.group ?? ''
+            }}
+          />
+        </label>
       )}
       {profiles && c.configured && (
         <label className="cat-profile">

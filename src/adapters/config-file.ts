@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, watch } from
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { BG_TASK_STUCK_DEFAULT_MIN, BG_TASK_STUCK_MAX_MIN } from '../core/bg-task.ts'
-import { builtinTitle, DEFAULT_CONFIG, normalizeConfig, validColor } from '../core/categories.ts'
+import { builtinTitle, DEFAULT_CONFIG, laneGroup, normalizeConfig, validColor } from '../core/categories.ts'
 import { hasClosedProfile } from '../core/closed-view.ts'
 import { limitText, parseCompactLimit } from '../core/compact.ts'
 import { decisionsConfig } from '../core/decisions.ts'
@@ -1114,6 +1114,7 @@ export function categoriesEdited(raw: Raw, body: unknown): EditResult {
   let cats = categoriesOf(raw)
   const find = (id: unknown) => cats.filter(editable).find(c => c.id === id)
   const b: Raw = isRecord(body) ? body : {}
+  const group = laneGroup(b.group)
   switch (b.op) {
     case 'create': {
       const id = String(b.id ?? '')
@@ -1124,6 +1125,7 @@ export function categoriesEdited(raw: Raw, body: unknown): EditResult {
       const cat: Category = {
         id,
         title: cleanTitle(b.title) || id,
+        ...(group && { group }),
         color: validColor(b.color) ? String(b.color) : 'blue',
         paths: cleanPaths(b.paths) ?? [],
       }
@@ -1140,6 +1142,8 @@ export function categoriesEdited(raw: Raw, body: unknown): EditResult {
       }
       if (b.color !== undefined && validColor(b.color)) cat.color = String(b.color)
       if (b.paths !== undefined) cat.paths = cleanPaths(b.paths) ?? cat.paths
+      if (group) cat.group = group
+      else if (typeof b.group === 'string') delete cat.group
       // The lane's usual profile: '' clears it; one that is no id is ignored.
       if (b.profile === '') delete cat.profile
       else if (typeof b.profile === 'string' && ID.test(b.profile)) cat.profile = b.profile

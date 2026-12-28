@@ -6,7 +6,20 @@
 import { splitLane } from '../../../src/core/sub-lanes.ts'
 
 /** The lanes on show in the order they were picked; empty: every lane. */
-export type LanePicks = readonly string[]
+export type LanePicks = readonly string[] & { readonly group?: string }
+
+type Lane = { id: string; group?: string }
+
+/** A node can draw its own lanes before the main board's arrive. Empty picks show All
+ * while keeping the name. Keep the same filter for effects until the ordered IDs change. */
+export function groupPicks(group: string, categories?: readonly Lane[], previous?: LanePicks): LanePicks {
+  const ids = categories?.filter(c => c.group === group).map(c => c.id) ?? []
+  if (previous?.group === group && previous.length === ids.length && ids.every((id, i) => previous[i] === id))
+    return previous
+  return Object.assign(ids, { group })
+}
+
+export const groupId = (group: string): string => `group:${group}`
 
 /** No lane picked: the board shows every lane. */
 export const ALL_LANES: LanePicks = []
@@ -39,7 +52,8 @@ export function itemShown(picks: LanePicks, lane: string, sub: string | null): b
  * A click on the lanes control: "All" (`id` 'all') shows every lane; a lane joins the picks, or
  * leaves them. `picks` may be the segments lit (litLanes), "All" among them.
  */
-export function toggledLane(picks: readonly string[], id: string): LanePicks {
+export function toggledLane(picks: LanePicks, id: string): LanePicks {
+  if (picks.group) return onlyLane(id)
   if (id === 'all') return ALL_LANES
   const own = picks.filter(p => p !== 'all')
   if (own.includes(id)) return own.filter(p => p !== id)
@@ -49,7 +63,8 @@ export function toggledLane(picks: readonly string[], id: string): LanePicks {
 }
 
 /** The lanes control's segments lit: the lanes picked, else "All". */
-export const litLanes = (picks: LanePicks): readonly string[] => (picks.length ? picks : ['all'])
+export const litLanes = (picks: LanePicks): readonly string[] =>
+  !picks.length ? ['all'] : picks.group ? [groupId(picks.group)] : picks
 
 /** "Show only", a digit key: that lane alone ('all': every lane). */
 export const onlyLane = (id: string): LanePicks => (id === 'all' ? ALL_LANES : [id])
@@ -69,25 +84,27 @@ export const firstPicked = (picks: LanePicks): string | null =>
   picks[0] === undefined ? null : splitLane(picks[0]).lane
 
 /**
- * board.filter as stored: 'all', one lane's id (as before), or a JSON list of them. Text that is
- * no such list is one lane's id, whatever it starts with.
+ * board.filter holds 'all', a lane id, a list of ids or a named group. An old lane id
+ * that merely starts like JSON still picks the lane.
  */
 export function parseLanes(text: string): LanePicks {
   if (!text || text === 'all') return ALL_LANES
-  const list = text.startsWith('[') ? jsonList(text) : null
-  if (!list) return [text]
-  return [...new Set(list.filter(id => id !== '' && id !== 'all'))]
-}
-
-function jsonList(text: string): string[] | null {
-  try {
-    const value: unknown = JSON.parse(text)
-    return Array.isArray(value) && value.every(id => typeof id === 'string') ? value : null
-  } catch {
-    return null
+  if (text.startsWith('[') || text.startsWith('{')) {
+    try {
+      const value: unknown = JSON.parse(text)
+      if (Array.isArray(value) && value.every(id => typeof id === 'string'))
+        return [...new Set(value.filter(id => id !== '' && id !== 'all'))]
+      if (value && typeof value === 'object' && 'group' in value && typeof value.group === 'string' && value.group)
+        return groupPicks(value.group)
+    } catch {
+      // A lane id, as before.
+    }
   }
+  return [text]
 }
 
-/** The picks for board.filter: 'all' and one lane's id as before, several as a JSON list. */
-export const lanesText = (picks: LanePicks): string =>
-  picks.length === 0 ? 'all' : picks.length === 1 ? (picks[0] ?? 'all') : JSON.stringify(picks)
+/** Keep a group by name. Even a one-lane group can gain more lanes. */
+export function lanesText(picks: LanePicks): string {
+  if (picks.group) return JSON.stringify({ group: picks.group })
+  return picks.length === 0 ? 'all' : picks.length === 1 ? (picks[0] ?? 'all') : JSON.stringify(picks)
+}

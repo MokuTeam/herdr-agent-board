@@ -58,7 +58,14 @@ export function BoardProvider({ children }: { children: ReactNode }) {
   const [settled, setSettled] = useState(live.data)
   if (settled !== live.data) {
     setSettled(live.data)
-    if (live.data) dispatch({ type: 'settle', items: live.data.items, launches: live.data.launches, now: Date.now() })
+    if (live.data)
+      dispatch({
+        type: 'settle',
+        categories: live.data.categories,
+        items: live.data.items,
+        launches: live.data.launches,
+        now: Date.now(),
+      })
     // A master's devices (#502): their titles, for the words of a node-offline answer.
     if (live.data?.devices) knowDevices(live.data.devices)
   }

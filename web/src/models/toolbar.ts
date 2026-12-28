@@ -7,7 +7,7 @@ import type { ColumnId, Item, Translator } from '../../../src/core/types.ts'
 import { type Seen, unseenResult } from './attention.ts'
 import { colOf, type PendingMoves } from './board-view.ts'
 import { liveCount } from './helper-model.ts'
-import { itemShown, type LanePicks } from './lane-picks.ts'
+import { groupId, itemShown, type LanePicks } from './lane-picks.ts'
 
 type CategoryOf = (item: Item) => string
 /** A card's sub-lane (#1251), given only while sub-lanes are on. */
@@ -57,8 +57,8 @@ export function attentionCount(
   return visible.filter(it => !it.launchOnly && shown(it) && (it.column === 'me' || unseenResult(it, viewed))).length
 }
 
-/** `sub`: a sub-lane (#1251, its id "lane/sub"), a small option right after its lane. */
-export type LaneOption = { id: string; title: string; n: number; color?: string; sub?: true }
+/** `sub`: a sub-lane (#1251). Only a group has `waiting`, even if the count is zero. */
+export type LaneOption = { id: string; title: string; n: number; color?: string; sub?: true; waiting?: number }
 
 /**
  * The lanes control: "All", then the categories with sessions on show and those picked. With
@@ -73,21 +73,39 @@ export function laneOptions(
   subOf?: SubOf,
 ): LaneOption[] {
   const picked = (id: string) => filter.includes(id) || filter.some(p => p.startsWith(`${id}/`))
-  const used = categories.filter(c => visible.some(i => categoryOf(i) === c.id) || picked(c.id))
-  return [
-    { id: 'all', title: t('all'), n: visible.length },
-    ...used.flatMap(c => {
-      const own = visible.filter(i => categoryOf(i) === c.id)
-      const lane: LaneOption = { id: c.id, title: c.title, n: own.length, ...(c.color && { color: c.color }) }
-      if (!subOf || !c.subLanes?.length) return [lane]
-      const subs = c.subLanes.flatMap((s): LaneOption[] => {
-        const id = `${c.id}/${s.id}`
-        const n = own.filter(i => subOf(i) === s.id).length
-        return n || filter.includes(id) ? [{ id, title: s.title, n, color: s.color, sub: true }] : []
-      })
-      return [lane, ...subs]
-    }),
-  ]
+  const tabs = (c: BoardCategory): LaneOption[] => {
+    const own = visible.filter(i => categoryOf(i) === c.id)
+    const lane: LaneOption = { id: c.id, title: c.title, n: own.length, ...(c.color && { color: c.color }) }
+    if (!subOf || !c.subLanes?.length) return [lane]
+    const subs = c.subLanes.flatMap((s): LaneOption[] => {
+      const id = `${c.id}/${s.id}`
+      const n = own.filter(i => subOf(i) === s.id).length
+      return n || filter.includes(id) ? [{ id, title: s.title, n, color: s.color, sub: true }] : []
+    })
+    return [lane, ...subs]
+  }
+  const options: LaneOption[] = [{ id: 'all', title: t('all'), n: visible.length }]
+  // One tab at the first member, with the others beside it when any member is picked.
+  const groups = new Map<string, BoardCategory[]>()
+  for (const c of categories) {
+    if (!c.group) continue
+    const members = groups.get(c.group) ?? []
+    members.push(c)
+    groups.set(c.group, members)
+  }
+  for (const c of categories) {
+    if (!c.group) {
+      if (visible.some(i => categoryOf(i) === c.id) || picked(c.id)) options.push(...tabs(c))
+      continue
+    }
+    const members = groups.get(c.group)
+    if (!members || members[0] !== c) continue
+    const cards = visible.filter(i => members.some(m => m.id === categoryOf(i)))
+    const waiting = cards.filter(i => !i.launchOnly && i.column === 'me').length
+    options.push({ id: groupId(c.group), title: c.group, n: cards.length, waiting })
+    if (members.some(m => picked(m.id))) options.push(...members.flatMap(tabs))
+  }
+  return options
 }
 
 export const COLUMN_COLORS: Record<ColumnId, string> = {
