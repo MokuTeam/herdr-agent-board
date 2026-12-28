@@ -791,3 +791,58 @@ html.perf-no-glass *::backdrop {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }
+
+/* Optional second row. Keep both levels in the same folding toolbar as the summary and weather. */
+.toolbar-filters:has(> .lane-rows) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-rows: 35px auto;
+  gap: 0;
+  height: auto;
+}
+.toolbar-filters:has(> .lane-rows) > :is(.summary, .season-here) { margin-left: 12px; }
+.lane-tabs.lane-rows { display: contents; }
+.lane-level {
+  margin: 0;
+  border: 0;
+  padding: 0;
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  overflow: hidden;
+}
+.lane-upper { grid-area: 1 / 1; height: 35px; }
+.lane-lower {
+  grid-area: 2 / 1 / 3 / -1;
+  height: 36px;
+  background: var(--fill);
+  box-shadow: inset 0 1px var(--border);
+  transition: height 160ms ease;
+}
+.lane-lower[aria-hidden=true] { height: 0; }
+.lane-parent {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--label);
+}
+.lane-parent svg { width: 15px; height: 15px; }
+.lane-parent, .lane-level [data-id]:not([data-id="all"]) { min-width: 0; flex: 0 1 auto; }
+.lane-rows[data-sizing] .lane-level > * { flex: none; }
+.lane-level .lane-tab-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lane-level :is(svg,.lane-wait,.lane-dot) { flex: none; }
+.lane-upper .lane-current {
+  height: 28px;
+  background: var(--fill-2);
+  border-radius: 6px;
+  color: var(--label);
+  font-weight: 600;
+}
+.lane-upper .lane-current.on::after { display: none; }
+.lane-rows .lane-more.on { color: var(--accent); background: var(--accent-soft); }
+@media (prefers-reduced-motion: reduce) {
+  .lane-lower { transition: none; }
+}

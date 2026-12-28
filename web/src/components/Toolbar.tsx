@@ -325,6 +325,7 @@ export function Toolbar({
         >
           <Lanes
             options={lanes}
+            twoRows={ui.twoLaneRows}
             picked={ui.filter}
             onPick={id => {
               const tab = lanes?.find(o => o.id === id)

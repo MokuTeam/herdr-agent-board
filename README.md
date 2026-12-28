@@ -2484,6 +2484,12 @@ has that name, the board shows All and remembers the group. When its lanes retur
 after a node restarts), the group is selected again unless you picked something else in the
 meantime. Groups do not change Team sharing.
 
+The default layout keeps an open group and its categories in one frame. To put the categories
+below the groups, choose **Settings → Display → Groups and categories → Two rows**. The choice
+is saved in this browser. All in the upper row shows the entire board. All in the lower row
+shows every category in the open group. In Terminal style, digits count the upper tabs first,
+then the lower categories. The second All has no number.
+
 ## Sub-lanes
 
 Off unless you turn them on (#1251), in Settings → Sub-lanes on the computer's own page, or with
