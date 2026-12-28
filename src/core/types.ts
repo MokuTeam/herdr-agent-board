@@ -164,8 +164,18 @@ export interface HeldQuestion {
   at: number
 }
 
+/** Exact keys on the main board. An empty record keeps the last edit. */
+export interface LaneMaster {
+  master?: string
+  backup?: string
+  by: string
+  at: number
+  forced?: true
+}
+
 /** A sub-lane of a lane (#1251): a light grouping inside it, its folders routing sessions to it. */
 export interface SubLane {
+  laneMaster?: LaneMaster
   id: string
   title?: string
   /** A color name as lanes have them; without one it takes its lane's. */
@@ -174,6 +184,7 @@ export interface SubLane {
 }
 
 export interface Category {
+  laneMaster?: LaneMaster
   id: string
   title?: string
   color: string

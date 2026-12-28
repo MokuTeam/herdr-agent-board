@@ -968,3 +968,53 @@ describe('one-time recovery of bare node keys held as gone (#869)', () => {
     }
   })
 })
+
+test('category delivery at a node distinguishes failed wake from unknown delivery', async () => {
+  const pair = await nodePair({
+    masterPanes: box =>
+      ['sender', 'reserve'].map((value, n) => ({
+        pane_id: `m${n}`,
+        agent: 'claude',
+        agent_session: { value },
+        agent_status: 'idle',
+        cwd: box.dir,
+      })),
+    masterCfg: {
+      scheduleTickSec: 0.2,
+      categories: [
+        {
+          id: 'atlas',
+          title: 'Atlas',
+          color: 'blue',
+          paths: [],
+          laneMaster: { master: S1, backup: 'reserve', by: 'owner', at: 1 },
+        },
+      ],
+    },
+  })
+  const node = pair.nodes[0]
+  if (!node) throw new Error('no node')
+  await waitOnline(pair)
+  let calls = 0
+  let failure: Record<string, unknown> = { wakeFailed: true }
+  node.proxy.intercept = async (_method, path) => {
+    if (!path.endsWith('/message')) return null
+    calls++
+    return Response.json({ ok: false, error: 'failed', ...failure }, { status: 409 })
+  }
+  const put = (id: string, text: string) =>
+    putEntry(pair.master.box, {
+      id,
+      text,
+      from: { key: 'sender', name: 'Sender' },
+      next: Date.now(),
+      laneRoute: { lane: 'atlas', since: Date.now() - 610000 },
+    })
+  put('fe0101', 'wake test')
+  await until(() => prompts(pair.master.box).some(p => p.includes('wake test')), 10000)
+  failure = { deliveryUnknown: true }
+  put('fe0102', 'uncertain test')
+  await until(() => prompts(pair.master.box).some(p => p.includes('unconfirmed')), 10000)
+  expect(prompts(pair.master.box).filter(p => p.includes('uncertain test'))).toEqual([])
+  expect(calls).toBe(2)
+}, 30000)

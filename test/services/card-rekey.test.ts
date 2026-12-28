@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path'
 import { updateArchived } from '../../src/adapters/archive-store.ts'
 import { addBoardEvent as addCalEvent } from '../../src/adapters/calendar-store.ts'
 import { allCards, readCard, writeCard } from '../../src/adapters/cards.ts'
+import { configFile, loadConfig } from '../../src/adapters/config-file.ts'
 import { dbFile, openDb, type Tx } from '../../src/adapters/db.ts'
 import { insertDecision } from '../../src/adapters/decision-store.ts'
 import { journalStore, openJournalDb } from '../../src/adapters/journal-store.ts'
@@ -748,4 +749,32 @@ test('a marker that does not read as a move is left as it is, and the log says w
   ])
   expect(readFileSync(cardRekeyFile(), 'utf8')).toBe('{"from":')
   expect(rekeyCard(ctx, moveOf(from, to))).toMatchObject({ ok: false, why: 'refused' })
+})
+
+test('category assignments follow the native card through switch and clear', () => {
+  isolatedHome()
+  const from = '0f8fad5b-d9cb-469f-a165-70867728950e',
+    to = NEW
+  mkdirSync(dirname(configFile()), { recursive: true })
+  writeFileSync(
+    configFile(),
+    JSON.stringify({
+      categories: [
+        {
+          id: 'atlas',
+          paths: [],
+          color: 'blue',
+          laneMaster: { master: from, by: 'owner', at: 1 },
+          subLanes: [{ id: 'art', laneMaster: { backup: from, by: 'owner', at: 1 } }],
+        },
+      ],
+    }),
+  )
+  writeCard(from, { name: 'Example' })
+  expect(rekeyCard(ctx, moveOf(from, to))).toMatchObject({ ok: true })
+  expect(loadConfig().categories[0]).toMatchObject({
+    laneMaster: { master: to },
+    subLanes: [{ laneMaster: { backup: to } }],
+  })
+  expect(readCard(to)?.teamMaster).toBeUndefined()
 })

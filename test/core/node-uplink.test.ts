@@ -78,6 +78,8 @@ test('what the master takes, what a node keeps, and what is never run for a node
     'thread',
     'threads',
     'send',
+    'lane-master',
+    'lane-send',
     'agents',
     'time',
     'cal',

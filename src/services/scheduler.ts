@@ -57,6 +57,7 @@
 //
 // It also closes the panes of sessions put in the archive once their time to come back from the
 // page's toast is over (archive.ts closeDue): a board that restarts meanwhile does it on start.
+
 import { type FSWatcher, mkdirSync, watch } from 'node:fs'
 import { beginReport, deferReport, followReport, settleReport, verifyReport } from '../adapters/call-receipts.ts'
 import { readCard } from '../adapters/cards.ts'
@@ -77,13 +78,14 @@ import {
 } from '../adapters/schedule-store.ts'
 import { serviceAnswer } from '../adapters/service-answers.ts'
 import { switchUnderWay } from '../adapters/switch-records.ts'
-import { appendSendFiles } from '../core/agent-send.ts'
+import { appendSendFiles, messageEntry, sendBlocked, targetsOf } from '../core/agent-send.ts'
 import { AGY_AGENT } from '../core/agy.ts'
 import { busyForIdle } from '../core/board.ts'
 import { CODEX_AGENT, isCodexItem, isCodexSession, sameCodexRun } from '../core/codex.ts'
 import { SYNTHETIC_FROM_KEYS } from '../core/db-rekey.ts'
 import { CODEX_UPDATE_DIALOG } from '../core/dialogs/codex-input.ts'
 import { itemProfile } from '../core/item-profile.ts'
+import { assignment, routeAction } from '../core/lane-master.ts'
 import { t } from '../core/lang.ts'
 import { rekeyMovedEntry } from '../core/move-device.ts'
 import { matchNodeKey, nodeConfig, nodeKey, parseNodeKey } from '../core/nodes.ts'
@@ -223,11 +225,11 @@ type StuckAs = { why?: string; atOnce?: boolean }
 
 /** A plain one-off reminder, which goes in one prompt with others due beside it (#306). */
 const joins = (e: ScheduleEntry): boolean =>
-  !e.kind && !e.cron && !e.receipt && !e.attachments?.length && e.decision === undefined
+  !e.laneRoute && !e.kind && !e.cron && !e.receipt && !e.attachments?.length && e.decision === undefined
 /** What only the session it is for can take, so it does not follow a MokuPilot day to its next conversation (#1498). */
 const OWN_KINDS: ReadonlySet<unknown> = new Set(['restart', 'sleep', 'verify', TURN_RESUME_KIND, CONTINUATION_KIND])
 const followsDay = (e: ScheduleEntry): boolean =>
-  !OWN_KINDS.has(e.kind) && !e.codexRun && !e.terminal && e.decision === undefined
+  !e.laneRoute && !OWN_KINDS.has(e.kind) && !e.codexRun && !e.terminal && e.decision === undefined
 
 /**
  * Whether something older that waited while the MokuPilot day `item` was away (#1498) still has to go before
@@ -312,6 +314,7 @@ export interface RemoteDelivery {
     key: string,
     text: string,
     o: {
+      lane?: true
       requestId: string
       attachments?: string[]
       idle: boolean
@@ -603,6 +606,7 @@ export function startScheduler({
         // Keep FIFO: a new message gives the oldest held one a fresh attempt.
         const refused = refusedThrough.get(entry.key)
         if (
+          !entry.laneRoute &&
           refused !== undefined &&
           remoteItem?.sleeping &&
           !ready.some(e => e.key === entry.key && !e.noWake && Math.max(e.next, e.created ?? 0) > refused)
@@ -643,6 +647,19 @@ export function startScheduler({
         if (delivered.get(entry.id) === entry.next) {
           finish(entry)
           continue
+        }
+        if (entry.laneRoute) {
+          if (onItsWay(entry, now) || switchUnderWay(entry.key)) continue
+          const node = parseNodeKey(entry.key)
+          const state = node ? remote?.()?.deviceState?.(node.device) : 'online'
+          const target = targetsOf(onBoard).find(t => t.key === entry.key)
+          const offline = node && (!state || state === 'offline')
+          const gone = state === 'forgotten' || state === 'revoked' || !target || sendBlocked(target)
+          if (entry.laneRoute.attempted || offline || gone) {
+            if (claim(entry.id, now, {}, entry)) laneFailure(entry, now, offline ? 'offline' : 'gone')
+            changed = true
+            continue
+          }
         }
         // A verifier's time limit, then its archive (#492): the board's own, nothing is typed.
         if (entry.kind === 'verify') {
@@ -724,7 +741,9 @@ export function startScheduler({
               item: items.find(i => i.key === entry.key && i.session === entry.key && i.agent === agent),
               other: '' as const,
             }
-          : targetOf(entry, items, profileIdOf)
+          : entry.laneRoute
+            ? { item: items.find(i => i.key === entry.key), other: '' as const }
+            : targetOf(entry, items, profileIdOf)
         if (item?.projectMasterOffline) continue
         // A session being moved to the other agent (#1117, services/session-switch.ts): nothing is
         // typed into its pane meanwhile. The entry waits, unclaimed, and goes to the session its card
@@ -752,7 +771,12 @@ export function startScheduler({
         }
         if (item && !item.sleeping) refusedThrough.delete(item.key)
         const refused = item && refusedThrough.get(item.key)
-        if (item?.sleeping && refused !== undefined && Math.max(entry.next, entry.created ?? 0) <= refused) {
+        if (
+          !entry.laneRoute &&
+          item?.sleeping &&
+          refused !== undefined &&
+          Math.max(entry.next, entry.created ?? 0) <= refused
+        ) {
           updateEntry(entry.id, e => ({ ...e, tried: now }))
           continue
         }
@@ -912,7 +936,7 @@ export function startScheduler({
     let draftId = item && stuckInUpdate(item, why)
     let stuck: StuckAs = {}
     if (item && !why) {
-      batch = batch.filter(e => claim(e.id, now))
+      batch = batch.filter(e => claim(e.id, now, {}, e))
       // Followed into the session that took its pane: the card and the log say the new one, the
       // prompt the one it was set for.
       batch = batch.map(e => {
@@ -937,7 +961,7 @@ export function startScheduler({
       entry = first
       let r: Awaited<ReturnType<typeof send>> = { ok: true }
       if (item.sleeping) {
-        r = await wakeForReminder(item, continuation)
+        r = await wakeForReminder(item, continuation || !!entry.laneRoute)
         // Cancelled while the session woke up: nothing to send.
         if (r.ok) batch = batch.filter(e => getEntry(e.id))
         const left = batch[0]
@@ -947,6 +971,7 @@ export function startScheduler({
           for (const e of batch) hold(e, now)
           return
         }
+        if (!r.ok && entry.laneRoute) return laneFailure(entry, now, 'offline')
         if (!r.ok && r.wakeRefused) {
           refusedThrough.set(item.key, now)
           for (const e of batch) holdRefused(e, now, r.error)
@@ -986,7 +1011,10 @@ export function startScheduler({
           const files = entry.attachments
           const text = files?.length && !item.closed ? appendSendFiles(prompt, files) : prompt
           // Codex takes one entry a prompt (alongside), so what is typed is this entry's.
-          const typed = verifyDelivery && !continuation && !entry.receipt ? codexTyped(text, item.session, at) : null
+          const typed =
+            !entry.laneRoute && verifyDelivery && !continuation && !entry.receipt
+              ? codexTyped(text, item.session, at)
+              : null
           if (typed && !holdCodexDelivery(entry, now, typed)) return
           let permitted = true
           // An owner service's answer (#1402) goes only while it still waits here; a default, only while no
@@ -999,6 +1027,7 @@ export function startScheduler({
           const confirms = batch.flatMap(e => (e.asked && isConfirm(e.asked) ? e.asked : []))
           const may = () =>
             !batch.some(stale) && batch.every(e => !e.asked || !isConfirm(e.asked) || confirmPermits(e.key, e.asked))
+          if (entry.laneRoute && !reserveLane(entry)) return
           r = await send(deps, { ...item, sleeping: false, pane }, text, {
             ...(files?.length &&
               item.closed && {
@@ -1020,6 +1049,7 @@ export function startScheduler({
             // Woken just now: herdr may name it in its pane a few seconds later (#267).
             woken: !!item.sleeping,
           })
+          if (entry.laneRoute && !r.ok && laneRejected(entry, now, r)) return
           if (!permitted) return cancelContinuation(entry)
           if (!r.ok && !r.unsent && maybeTyped(confirms)) {
             if (r.busy || r.closed || r.replaced) noteTried(confirms, undefined)
@@ -1288,17 +1318,19 @@ export function startScheduler({
       wait(entry, now, 'gone', true)
       return false
     }
-    if (!claim(entry.id, now)) return false
+    if (!claim(entry.id, now, {}, entry)) return false
     if (entry.codexRun && remoteItem?.codexRun && !sameCodexRun(entry.codexRun, remoteItem.codexRun)) {
       lost(entry, now)
       return true
     }
     const text = promptOf(veiledEntry(entry, remoteItem), Date.now())
     const typed = codexTyped(text, remoteItem?.session)
-    if (codex && !holdCodexDelivery(entry, now, typed)) return false
+    if (entry.laneRoute && !reserveLane(entry)) return false
+    if (!entry.laneRoute && codex && !holdCodexDelivery(entry, now, typed)) return false
     // What an earlier try left unknown stays so, whatever this one is told (#1647).
     const before = maybeTyped(entry.asked ?? [])
     const r = await via.send(entry.key, text, {
+      ...(entry.laneRoute && { lane: true }),
       // An owner service's answer (#1402) keeps one id over all its tries: a reply lost on the way, and
       // the node answers the next one without typing it again.
       ...(entry.attachments && { attachments: entry.attachments }),
@@ -1314,7 +1346,8 @@ export function startScheduler({
       ...(entry.codexRun && { codexRun: entry.codexRun }),
       ...(entry.asked && { asked: entry.asked }),
     })
-    if (codex && (r.ok || r.unsent)) typedAgain(entry, typed)
+    if (entry.laneRoute && !r.ok && laneRejected(entry, now, r)) return true
+    if (!entry.laneRoute && codex && (r.ok || r.unsent)) typedAgain(entry, typed)
     if (!before && !r.ok && !r.unsent && (r.busy || r.closed || r.replaced)) noteTried(entry.asked ?? [], undefined)
     // The node shows that question as closed: the answer is not typed there, now or later (#1402).
     if (!r.ok && r.closed) {
@@ -1598,6 +1631,106 @@ export function startScheduler({
     })
   }
 
+  // Persist before crossing either transport. After a crash, even a missing
+  // card is no longer proof that this prompt never reached the master.
+  function reserveLane(entry: ScheduleEntry) {
+    return !!updateEntry(entry.id, e =>
+      e.key === entry.key &&
+      e.laneRoute &&
+      !e.laneRoute.attempted &&
+      (e.claim as { pid: number } | undefined)?.pid === process.pid
+        ? { ...e, laneRoute: { ...e.laneRoute, attempted: true } }
+        : undefined,
+    )
+  }
+  function laneRejected(entry: ScheduleEntry, now: number, r: Extract<RemoteSent | ActionResult, { ok: false }>) {
+    if (!r.unsent && !r.deliveryUnknown) {
+      if (r.replaced || ('gone' in r && r.gone)) {
+        laneFailure(entry, now, 'gone')
+        return true
+      }
+      if (r.wakeFailed || r.wakeRefused || ('beforeSend' in r && r.beforeSend && r.offline)) {
+        laneFailure(entry, now, 'offline')
+        return true
+      }
+      if (r.busy || r.draft || r.dialog || r.asleep || r.code === 'file') {
+        // Ordinary holds use the existing retry, draft and file rules.
+        return !updateEntry(entry.id, e =>
+          e.key === entry.key && e.laneRoute
+            ? {
+                ...e,
+                laneRoute: { lane: e.laneRoute.lane, backup: !!e.laneRoute.backup, closed: !!e.laneRoute.closed },
+              }
+            : undefined,
+        )
+      }
+    }
+    laneFailure(entry, now, 'unknown')
+    return true
+  }
+  function laneFailure(entry: ScheduleEntry, now: number, state: 'offline' | 'gone' | 'unknown') {
+    const route = entry.laneRoute
+    if (!route) return
+    const action = state === 'unknown' ? 'unknown' : routeAction(route, state, now)
+    if (action === 'hold') {
+      updateEntry(entry.id, e =>
+        e.key === entry.key
+          ? { ...e, claim: undefined, tried: now, laneRoute: { ...route, since: route.since ?? now } }
+          : undefined,
+      )
+      return
+    }
+    const roles = assignment(cfg.categories, route.lane)
+    const from = entry.from
+    if (
+      action === 'backup' &&
+      !route.backup &&
+      roles?.master === entry.key &&
+      roles.backup &&
+      from &&
+      roles.backup !== from.key &&
+      roles.backup !== entry.key
+    ) {
+      const target = targetsOf(onBoard).find(t => t.key === roles.backup)
+      const sender = onBoard.find(i => i.key === from.key)
+      const next = onBoard.find(i => i.key === roles.backup)
+      const allowed =
+        !(route.closed || sender?.closed) ||
+        (sender?.profile &&
+          sender.profile === next?.profile &&
+          sender.device === next.device &&
+          sender.category === next.category &&
+          sender.category === route.lane.split('/')[0])
+      if (target && allowed && !sendBlocked(target)) {
+        const message = messageEntry(target, entry.text, { ...from, device: entry.fromDevice ?? '' }, now)
+        updateEntry(entry.id, e =>
+          e.key === entry.key
+            ? {
+                ...message,
+                id: e.id,
+                ...(e.created && { created: e.created }),
+                ...(e.attachments && { attachments: e.attachments }),
+                laneRoute: { lane: route.lane, closed: !!route.closed, backup: true },
+              }
+            : undefined,
+        )
+        return
+      }
+    }
+    const unknown = action === 'unknown'
+    finish(entry, now)
+    logRun(record(entry, now, unknown ? 'delivery-unknown' : 'failed'))
+    if (from)
+      tell(
+        from,
+        unknown
+          ? `Delivery to ${route.lane} unconfirmed. No retry or forwarding.`
+          : `No reachable recipient for ${route.lane}. Nothing sent.`,
+        now,
+        { alert: false },
+      )
+  }
+
   /**
    * Taken for this process, unless another board holds a fresh claim or it was handled already.
    * Legacy delivery is at least once; receipt-backed exports refuse replay after dispatch starts.
@@ -1605,9 +1738,11 @@ export function startScheduler({
    * its claim, and the run goes out again once that claim expires (CLAIM_MS). `extra` goes into
    * the entry with the claim (a restart's step).
    */
-  function claim(id: string, now: number, extra: Record<string, unknown> = {}): boolean {
+  function claim(id: string, now: number, extra: Record<string, unknown> = {}, expected?: ScheduleEntry): boolean {
     return !!updateEntry(id, e => {
       if (e.next > now) return undefined
+      if (expected?.laneRoute && (expected.key !== e.key || expected.laneRoute.attempted !== e.laneRoute?.attempted))
+        return undefined
       const held = e.claim as { pid: number; at: number } | undefined
       if (held && held.pid !== process.pid && now - held.at < CLAIM_MS) return undefined
       return { ...e, ...extra, claim: { pid: process.pid, at: now } }
@@ -1626,6 +1761,10 @@ export function startScheduler({
     // It took something: what it did not take before is over (#1389). A sleep is not taken by it.
     if (entry.kind !== 'sleep') endStretch(entry.key)
     logRun(record(entry, now, result, why))
+    if (entry.laneRoute?.backup && entry.from)
+      tell(entry.from, `Delivered to backup ${entry.name || entry.key} for ${entry.laneRoute.lane}.`, now, {
+        alert: false,
+      })
   }
 
   /** After a run went out: a one-off goes, a cron entry moves on. */

@@ -30,7 +30,34 @@ export interface AgentsMcpOptions {
   /** Lists all reachable sessions on the board (`board agents`). */
   listAgents: () => Promise<ThreadRun>
   /** Queues a message to a session on the board (`board send [--now] <to> <message>`). */
-  sendMessage: (to: string, message: string, opts?: { now?: boolean }) => Promise<ThreadRun>
+  laneMaster?: (args: string[]) => Promise<ThreadRun>
+  sendMessage: (to: string, message: string, opts?: { now?: boolean; lane?: boolean }) => Promise<ThreadRun>
+}
+
+export const masterFields = {
+  lane: { type: 'string', description: 'Category id or id/sub' },
+  master: { type: 'string', description: 'Session name or key, - to clear' },
+  backup: { type: 'string', description: 'Backup session name or key, - to clear' },
+  force: { type: 'boolean', description: 'Override another assignment only at the owner’s request' },
+} as const
+export function masterArgs(args: Record<string, unknown>) {
+  const lane = str(args.lane, 'lane')?.trim()
+  if (!lane || lane.startsWith('-')) throw new Bad('master needs a lane')
+  const argv = [lane]
+  for (const field of ['master', 'backup'] as const) {
+    if (args[field] === undefined) continue
+    const value = str(args[field], field)?.trim()
+    if (!value || value.startsWith('--')) throw new Bad('Expected a session or -')
+    argv.push(`--${field}`, value)
+  }
+  if (args.force !== undefined && typeof args.force !== 'boolean') throw new Bad('force must be a boolean')
+  if (args.force) argv.push('--force')
+  return argv
+}
+const masterTool = {
+  name: 'LaneMaster',
+  description: 'Show a category assignment, or change the supplied roles. Use - to clear a role.',
+  inputSchema: { type: 'object', properties: masterFields, required: ['lane'], additionalProperties: false },
 }
 
 const STATUSES = ['next', 'doing', 'waiting', 'owner', 'done', 'dropped']
@@ -54,6 +81,7 @@ export const AGENT_TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
+        lane: { type: 'string', description: 'Category id or id/sub instead of to. Queued for its master.' },
         to: { type: 'string', description: 'Target session name, "Name [ref]", or key from ListAgents' },
         message: { type: 'string', description: 'Message text to send (at most 2000 characters)' },
         now: {
@@ -61,7 +89,7 @@ export const AGENT_TOOLS = [
           description: 'urgent only: type in mid-turn right away; falls back to the queue if not possible',
         },
       },
-      required: ['to', 'message'],
+      required: ['message'],
       additionalProperties: false,
     },
   },
@@ -378,14 +406,19 @@ export function createMcpServer(o: McpOptions): { handle(line: string): Promise<
 export function createAgentsMcpServer(o: AgentsMcpOptions): { handle(line: string): Promise<string | null> } {
   return jsonRpcServer({
     version: o.version,
-    tools: AGENT_TOOLS,
+    tools: o.laneMaster ? [...AGENT_TOOLS, masterTool] : AGENT_TOOLS,
     async call(name, args) {
       try {
+        if (name === 'LaneMaster' && o.laneMaster) return toToolAnswer(await o.laneMaster(masterArgs(args)))
         if (name === 'ListAgents') return toToolAnswer(await o.listAgents())
         if (name === 'SendMessage') {
           const to = str(args.to, 'to')?.trim()
           const message = str(args.message, 'message')
           if (args.now !== undefined && typeof args.now !== 'boolean') throw new Bad('now must be a boolean')
+          const lane = str(args.lane, 'lane')?.trim()
+          if (lane && args.now) throw new Bad('Category delivery is queued. Omit now.')
+          if (lane && to) throw new Bad('Choose lane or to')
+          if (lane && message?.trim()) return toToolAnswer(await o.sendMessage(lane, message, { lane: true }))
           if (!to) throw new Bad('SendMessage needs to: the target session name or key')
           if (!message?.trim()) throw new Bad('SendMessage needs message: the text to send')
           return toToolAnswer(

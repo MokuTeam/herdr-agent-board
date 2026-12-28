@@ -2207,3 +2207,20 @@ test.skipIf(process.env.BOARD_MEASURE_THREAD_HOOK !== '1')(
   },
   60_000,
 )
+
+test('category assignment and explicit lane send reach the main board from a node', async () => {
+  const { pair, node } = await threadPair()
+  writeConfig(pair.master.box, {
+    ...pair.masterConfig,
+    categories: [{ id: 'atlas', title: 'Atlas', color: 'blue', paths: [] }],
+  })
+  const call = (args: string[]) => node.box.run('cli', { args, env: { CLAUDE_CODE_SESSION_ID: S } }).exited
+  const set = await call(['lane-master', 'atlas', '--master', K])
+  expect(set.stderr).toBe('')
+  expect(set.stdout).toContain(K)
+  expect((await call(['lane-master', 'atlas'])).stdout).toContain(K)
+  const self = await call(['send', '--lane', 'atlas', 'hello'])
+  expect(self.code).toBe(1)
+  expect(self.stderr).toContain('This session is the category master')
+  expect((await call(['lane-master', 'atlas', '--master', '-'])).stdout).toContain('master -')
+}, 30000)

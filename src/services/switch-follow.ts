@@ -5,8 +5,10 @@
 // move cut short that the node's web board finished later) is followed at the next payload. Each
 // move once, also across the master's restarts (switch-follows.json): an earlier session of the
 // card that the owner started again since keeps what the master gave it under its own key.
+
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { rekeyLaneMasters } from '../adapters/config-file.ts'
 import { isRecord, readJson, updateJson } from '../adapters/json-store.ts'
 import { switchFollowsFile } from '../adapters/paths.ts'
 import { rekeyTimeSession } from '../adapters/time-store.ts'
@@ -23,6 +25,7 @@ export function followSwitch(
   to: string,
   name: string,
 ): { threads: number; time: number; schedule: number } {
+  rekeyLaneMasters(from, to)
   const moved = withThreadsDb(false, db =>
     db?.write('switch', tx => ({
       threads: rekeySession(tx, from, to, name),

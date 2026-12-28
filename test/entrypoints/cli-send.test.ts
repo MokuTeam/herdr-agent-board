@@ -421,7 +421,7 @@ test('#628 board mcp --agents serves ListAgents and SendMessage over stdio JSON-
       .split('\n')
       .map(l => JSON.parse(l) as { id: number; result?: { tools?: { name: string }[]; content?: { text: string }[] } })
     expect(lines.map(l => l.id)).toEqual([1, 2, 3, 4])
-    expect(lines[1]?.result?.tools?.map(t => t.name)).toEqual(['ListAgents', 'SendMessage'])
+    expect(lines[1]?.result?.tools?.map(t => t.name)).toEqual(['ListAgents', 'SendMessage', 'LaneMaster'])
     const listed = lines[2]?.result?.content?.[0]?.text ?? ''
     expect(listed).toContain('Laptop Work [3e4f5a6b]')
     expect(listed).toContain('(this session)')

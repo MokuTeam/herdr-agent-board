@@ -1433,3 +1433,51 @@ describe('quiet window', () => {
     )
   })
 })
+
+describe('category delivery', () => {
+  for (const scenario of ['gone', 'offline', 'uncertain', 'waiting']) {
+    test(`category delivery: ${scenario}`, async () => {
+      const box = await sandbox()
+      twoSessions(box, 's2')
+      const now = Date.now()
+      const key = scenario === 'gone' ? 'missing' : '@desk:remote'
+      const laneRoute = {
+        lane: 'other',
+        since: scenario === 'waiting' ? now : now - 610000,
+        attempted: scenario === 'uncertain',
+      }
+      put(box, {
+        id: 'aaaeb1',
+        key,
+        text: 'category prompt',
+        from: { key: 's1', name: 'Author' },
+        next: now,
+        at: now,
+        laneRoute,
+      })
+      await scheduler(box, {
+        categories: [
+          {
+            id: 'other',
+            title: 'Other',
+            color: 'gray',
+            laneMaster: { master: key, backup: 's2', by: 'owner', at: now },
+          },
+        ],
+      })
+      if (scenario === 'waiting') {
+        await until(() => !!read(box, 'aaaeb1')?.tried)
+        expect(prompts(box)).toEqual([])
+        expect(read(box, 'aaaeb1')?.key).toBe(key)
+        return
+      }
+      await until(
+        () =>
+          !read(box, 'aaaeb1') &&
+          prompts(box).some(p => p.includes(scenario === 'uncertain' ? 'unconfirmed' : 'Delivered to backup')),
+      )
+      const deliveries = box.calls().filter(a => a[1] === 'prompt' && a[3]?.includes('category prompt'))
+      expect(deliveries.map(a => a[2])).toEqual(scenario === 'uncertain' ? [] : ['p2'])
+    })
+  }
+})

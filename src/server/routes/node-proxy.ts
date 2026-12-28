@@ -831,7 +831,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
       return typeof answer.session === 'string' && isCodexSession(answer.session) ? answer.session : undefined
     },
     async send(key, text, o): Promise<RemoteSent> {
-      const beforeSend = o.continuationBudgetMs !== undefined ? { beforeSend: true as const } : {}
+      const beforeSend = o.lane || o.continuationBudgetMs !== undefined ? { beforeSend: true as const } : {}
       const at = parseNodeKey(key)
       if (!at) return { ok: false, gone: true, ...beforeSend, error: 'gone' }
       // Device and link state come before cached session data so an offline snapshot never expires entries.

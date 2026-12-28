@@ -891,6 +891,13 @@ export function boardSlice(
   const board: BoardSlice = { sinks: clone(sinks ?? {}) }
   for (const key of ['categories', 'language', 'models'] as const)
     if (cfg[key] !== undefined) board[key] = clone(cfg[key])
+  // A bundle supplies lane definitions. Assignments stay on the main board.
+  if (Array.isArray(board.categories))
+    for (const row of board.categories) {
+      if (!isRecord(row)) continue
+      delete row.laneMaster
+      if (Array.isArray(row.subLanes)) for (const sub of row.subLanes) if (isRecord(sub)) delete sub.laneMaster
+    }
   const report: ReportEntry[] = []
   const launch = isRecord(cfg.launch) ? cfg.launch : undefined
   const claudeRes = sliceLauncher(launch?.claude, 'launch.claude', 'claude', s => claudeCommand(s))
