@@ -270,7 +270,9 @@ button.sub-swatch:active { transform: scale(0.85); }
 .cat-sub-role .cat-address { width: 32%; }
 .cat-role-actions { border-top: 1px solid var(--separator); padding-top: 5px; }
 .cat-actions .cat-move-hint, .cat-role-actions p, .cat-picker p { font-size: 12px; overflow-wrap: anywhere; margin: 9px 0 6px; }
-.cat-picking { width: min(360px, calc(100vw - 16px)); }
+@media (min-width: 541px) and (pointer: fine) {
+  .cat-picking { width: min(360px, calc(100vw - 16px)); }
+}
 .cat-picker { padding: 3px; }
 .cat-picker label { position: relative; display: block; }
 .cat-picker label svg { position: absolute; left: 9px; top: 10px; color: var(--label-2); }
