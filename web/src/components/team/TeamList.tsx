@@ -11,6 +11,7 @@
 
 import { type ReactNode, useContext, useState } from 'react'
 import { useT } from '../../i18n/I18nProvider.tsx'
+import { isMenuKey } from '../../models/board-menus.ts'
 import {
   type AgentsView,
   archivedChannelsOf,
@@ -159,26 +160,30 @@ export function TeamList({
       // biome-ignore lint/a11y/noStaticElementInteractions: the row and its button take the keys; this only hears them
       <div
         key={entry.key}
-        className="team-topic"
+        className="team-entry"
+        onKeyDown={e => {
+          if (!isMenuKey(e)) return
+          e.preventDefault()
+          e.stopPropagation()
+          const target = e.target as HTMLElement
+          const rect = target.getBoundingClientRect()
+          openMenu(thread, { x: rect.left + 24, y: rect.bottom }, target, true)
+        }}
         onContextMenu={e => {
           e.preventDefault()
           e.stopPropagation()
           const target = e.target as HTMLElement
           const rect = target.getBoundingClientRect()
-          // The menu key gives no pointer: the menu goes under the row.
+          // A press with no pointer behind it goes under the row.
           const keyboard = e.clientX === 0 && e.clientY === 0
-          openMenu(
-            thread,
-            keyboard ? { x: rect.left + 24, y: rect.bottom } : { x: e.clientX, y: e.clientY },
-            target,
-            keyboard,
-          )
+          const at = keyboard ? { x: rect.left + 24, y: rect.bottom } : { x: e.clientX, y: e.clientY }
+          openMenu(thread, at, target, keyboard)
         }}
       >
         {drawn}
         <button
           type="button"
-          className="team-topic-menu"
+          className="team-entry-menu"
           data-topic-menu={entry.key}
           aria-haspopup="menu"
           aria-label={t('team.topicMenu', { title: thread.title ?? '' })}
