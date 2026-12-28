@@ -936,3 +936,91 @@ test('#1642 unschedule says no name that schedule hides', async () => {
   expect(r.code, r.text).toBe(0)
   expect(r.text).not.toContain(MARK)
 })
+
+test('#1693 a visible thread gives its file to the closed session once, never another upload', async () => {
+  const { box, own, work, cwd } = await world(true, { threads: { enabled: true, agents: true } })
+  const mine = { CLAUDE_CODE_SESSION_ID: ME, CLAUDE_CONFIG_DIR: work }
+  const open = { CLAUDE_CODE_SESSION_ID: OTHER, CLAUDE_CONFIG_DIR: own }
+  const thread = (env: Record<string, string>, ...args: string[]) => run(box, 'cli.ts', ['thread', ...args], env)
+  const folder = join(scheduleDir(box), '..', 'uploads')
+  mkdirSync(folder)
+  const other = join(folder, 'private.png')
+  writeFileSync(other, 'private')
+  const shot = join(cwd, 'тест 50%.png')
+  writeFileSync(shot, 'test')
+  expect((await thread(open, 'new', '--lane', 'minelane', '--to', ME, 'job')).code).toBe(0)
+  expect((await thread(open, 'post', 'minelane-1', '--file', shot)).code).toBe(0)
+  const show = async (env: Record<string, string>) => {
+    const r = await thread(env, 'show', 'minelane-1', '--json')
+    expect(r.code, r.text).toBe(0)
+    return JSON.parse(r.text).entries.at(-1).files[0].path as string
+  }
+  expect(await show(open)).toContain('thread-files')
+  const copy = await show(mine)
+  expect(copy).toContain(join(cwd, '.board-incoming'))
+  expect(readFileSync(copy, 'utf8')).toBe('test')
+  expect(await show(mine)).toBe(copy)
+  rmSync(copy)
+  expect(await show(mine)).toBe(copy)
+  expect(readFileSync(copy, 'utf8')).toBe('test')
+  for (const env of [mine, { ...mine, BOARD_VIA_MCP: '1' }])
+    expect((await thread(env, 'post', 'minelane-1', '--file', other)).code).toBe(1)
+  expect((await thread(mine, 'post', 'minelane-1', '--file', shot)).code).toBe(0)
+})
+
+test('#1693 closed callers cannot send a foreign upload by CLI or MCP', async () => {
+  const items = [ME, MATE].map(key => ({
+    key,
+    session: key,
+    name: key.slice(0, 5),
+    pane: key,
+    agent: 'claude',
+    closed: true,
+    profile: 'work',
+  }))
+  const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => Response.json({ items }) })
+  try {
+    const { box, work } = await world(true, { web: true, port: server.port })
+    const dir = join(scheduleDir(box), '..', 'uploads')
+    mkdirSync(dir)
+    const other = join(dir, 'other.png')
+    writeFileSync(other, 'private')
+    for (const via of ['', '1']) {
+      const r = await run(box, 'cli.ts', ['send', MATE, 'hi', '--file', other], {
+        CLAUDE_CODE_SESSION_ID: ME,
+        CLAUDE_CONFIG_DIR: work,
+        BOARD_VIA_MCP: via,
+      })
+      expect(r.code, r.text).toBe(1)
+    }
+    expect(readdirSync(scheduleDir(box))).toEqual(['aaaa11.json'])
+  } finally {
+    server.stop(true)
+  }
+})
+
+test('#1693 a missing file keeps the thread text and the other attachment readable', async () => {
+  const { box, own, work, cwd } = await world(true, { threads: { enabled: true, agents: true } })
+  const mine = { CLAUDE_CODE_SESSION_ID: ME, CLAUDE_CONFIG_DIR: work }
+  const open = { CLAUDE_CODE_SESSION_ID: OTHER, CLAUDE_CONFIG_DIR: own }
+  const thread = (env: Record<string, string>, ...args: string[]) => run(box, 'cli.ts', ['thread', ...args], env)
+  const missing = join(cwd, 'missing.png')
+  const kept = join(cwd, 'kept.png')
+  writeFileSync(missing, 'lost')
+  writeFileSync(kept, 'kept')
+  expect((await thread(open, 'new', '--lane', 'minelane', '--to', ME, 'job')).code).toBe(0)
+  expect((await thread(open, 'post', 'minelane-1', 'read these words', '--file', missing, '--file', kept)).code).toBe(0)
+  const original = await thread(open, 'show', 'minelane-1', '--json')
+  rmSync(JSON.parse(original.text).entries.at(-1).files[0].path)
+  const plain = await thread(mine, 'show', 'minelane-1')
+  expect(plain.code, plain.text).toBe(0)
+  expect(plain.text).toContain('read these words')
+  expect(plain.text).toContain('attachment unavailable')
+  expect(plain.text).not.toContain('thread-files')
+  const json = await thread(mine, 'show', 'minelane-1', '--json')
+  expect(json.code, json.text).toBe(0)
+  const entry = JSON.parse(json.text).entries.at(-1)
+  expect(entry.text).toBe('read these words')
+  expect(entry.files[0].path).toBe('attachment unavailable')
+  expect(readFileSync(entry.files[1].path, 'utf8')).toBe('kept')
+})

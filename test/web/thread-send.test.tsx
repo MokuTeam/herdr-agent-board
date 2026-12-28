@@ -31,6 +31,10 @@ const DOM_GLOBALS = [
   'getComputedStyle',
   'localStorage',
   'location',
+  'devicePixelRatio',
+  'ResizeObserver',
+  'requestAnimationFrame',
+  'cancelAnimationFrame',
 ]
 const saved = new Map<string, PropertyDescriptor | undefined>()
 const realFetch = globalThis.fetch
@@ -39,6 +43,12 @@ beforeAll(async () => {
   const win = dom.window as unknown as Record<string, unknown>
   const matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
   win.matchMedia = matchMedia
+  win.ResizeObserver = class {
+    observe() {}
+    disconnect() {}
+  }
+  win.requestAnimationFrame = () => 1
+  win.cancelAnimationFrame = () => {}
   for (const k of [...DOM_GLOBALS, 'matchMedia', 'IS_REACT_ACT_ENVIRONMENT'])
     saved.set(k, Object.getOwnPropertyDescriptor(g, k))
   for (const k of [...DOM_GLOBALS, 'matchMedia'])
@@ -336,7 +346,7 @@ test('the agent: queued is not delivered, an older board says unknown, Russian w
   await ui.close()
 })
 
-test('voice typing is in the box where this page can, and Enter does not send what is still heard', async () => {
+test('voice typing is in the thread box where this page can', async () => {
   const marker = dom.window.document.createElement('meta')
   marker.name = 'board-local-dictation'
   dom.window.document.head.append(marker)
@@ -373,3 +383,60 @@ test('an answer goes as one, is not sent twice, and says it did not reach the se
   expect(q('[data-agent="failed"]')?.textContent).toBe('Not delivered to the agent')
   await ui.close()
 })
+
+for (const [lookup, key] of [
+  ['12345678', 'atlas-1'],
+  ['ATLAS-1', 'atlas-1'],
+  ['atlas-1', 'atlas-1@peer'],
+] as const) {
+  test(`the panel opened by ${lookup} posts plain text to ${key}`, async () => {
+    const { PanelProvider } = await import('../../web/src/state/PanelProvider.tsx')
+    const { ThreadsPanel } = await import('../../web/src/components/threads/ThreadsPanel.tsx')
+    const { MenuEngine } = await import('../../web/src/components/menu/menu-engine.ts')
+    const reads: string[] = []
+    const posts: { url: string; text: string }[] = []
+    const view = { ...VIEW, head: { ...VIEW.head, id: '12345678-1111-4000-8000-000000000001', key } }
+    globalThis.fetch = (async (url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') posts.push({ url, text: JSON.parse(String(init.body)).text })
+      else reads.push(url)
+      return Response.json(view)
+    }) as typeof fetch
+    const root = createRoot(q('#root') as HTMLElement)
+    const threads = {
+      rows: [],
+      known: new Set<string>(),
+      rev: 1,
+      open() {},
+      asked: { key: lookup, n: 1 },
+      shown: true,
+      setShown() {},
+    }
+    try {
+      await act(async () =>
+        root.render(
+          <I18nProvider lang="en">
+            <BoardContext.Provider value={board()}>
+              <ThreadsContext.Provider value={threads}>
+                <PanelProvider>
+                  <ThreadsPanel open onClose={() => {}} menu={new MenuEngine()} />
+                </PanelProvider>
+              </ThreadsContext.Provider>
+            </BoardContext.Provider>
+          </I18nProvider>,
+        ),
+      )
+      expect(reads[0]).toBe(`/api/threads/${lookup}?full=1`)
+      await type('plain')
+      expect(q('.wt-foot .dictation-mic')).toBeNull()
+      expect((q('.wt-foot button[data-send]') as HTMLButtonElement).disabled).toBe(false)
+      if (lookup === 'ATLAS-1') {
+        await act(async () => {
+          q('.wt-foot textarea')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+        })
+      } else await click('.wt-foot button[data-send]')
+      expect(posts).toEqual([{ url: `/api/threads/${encodeURIComponent(key)}`, text: 'plain' }])
+    } finally {
+      await act(async () => root.unmount())
+    }
+  })
+}
