@@ -274,6 +274,7 @@ export type RemoteSent =
       unsent?: true
       /** The node woke it for this and it did not come back, or a dialog is all there is of it (#1389). */
       wakeFailed?: true
+      wakeRefused?: true
       /** What it was to answer is not open there any more (#1402): nothing typed. */
       closed?: true
       beforeSend?: true
@@ -584,6 +585,17 @@ export function startScheduler({
           }
         }
         if (headBlocked(entry) || olderHeld(entry, remoteItem, ready)) return
+        // Keep FIFO: a new message gives the oldest held one a fresh attempt.
+        const refused = refusedThrough.get(entry.key)
+        if (
+          refused !== undefined &&
+          remoteItem?.sleeping &&
+          !ready.some(e => e.key === entry.key && !e.noWake && Math.max(e.next, e.created ?? 0) > refused)
+        ) {
+          updateEntry(entry.id, e => ({ ...e, tried: now }))
+          return
+        }
+        if (remoteItem && !remoteItem.sleeping) refusedThrough.delete(entry.key)
         flying.add(entry.key)
         let settled = false
         viaNode(entry, via, device, !!remoteItem && isCodexItem(remoteItem) && !remoteItem.day, remoteItem)
@@ -1310,6 +1322,11 @@ export function startScheduler({
       if (entry.codexRun) lost(entry, now)
       else endRemote(entry, now, 'gone')
       return true
+    }
+    if (r.wakeRefused) {
+      refusedThrough.set(entry.key, now)
+      holdRefused(entry, now, r.error)
+      return false
     }
     if (r.asleep) {
       if (r.dayAway) holdForDay(entry, now)

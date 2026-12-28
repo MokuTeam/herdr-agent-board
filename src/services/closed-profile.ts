@@ -21,7 +21,7 @@ import { isOwnerServiceKey } from '../core/owner-services.ts'
 import type { Profile } from '../core/profiles.ts'
 import type { Config } from '../core/types.ts'
 import { paneInfo } from './launch/spawn-agent.ts'
-import { takeWake } from './wake/permit.ts'
+import { pendingWake, retryWake, takeWake, WAKE_UNVERIFIED } from './wake/permit.ts'
 
 /**
  * Set by the board's MCP server on the commands it runs (entrypoints/mcp-http.ts): the agent the
@@ -49,7 +49,7 @@ async function ancestors(profiles: readonly Profile[]) {
   const found: { dir: string; session: string }[] = []
   let pid = process.ppid
   for (let i = 0; i < DEPTH && pid > 1; i++) {
-    pids.push(pid)
+    if (parents.has(pid)) pids.push(pid)
     for (const p of profiles) {
       const file = join(p.dir, 'sessions', `${pid}.json`)
       if (existsSync(file)) found.push({ dir: p.dir, session: registeredSession(file) })
@@ -117,7 +117,19 @@ export interface ClosedProbe {
  * command run by the board's MCP server is named by that server.
  */
 export async function closedView(o: ClosedProbe): Promise<ClosedView | null> {
-  if (!hasClosedProfile(readProfilesConfig())) return null
+  const attempt = () => probe(o)
+  const result = await attempt()
+  if (result !== undefined) return result
+  const pane = (o.env ?? process.env).HERDR_PANE_ID
+  if (!pane || !o.resume) throw new Error(WAKE_UNVERIFIED)
+  return retryWake(pane, o.resume, attempt)
+}
+
+/** Undefined means a wake could not be verified, never permission to start. */
+async function probe(o: ClosedProbe): Promise<ClosedView | null | undefined> {
+  const state = inspectConfigFile()
+  if (o.resume && state.kind === 'invalid') return undefined
+  if (!hasClosedProfile(readProfilesConfig(state))) return null
   const env = o.env ?? process.env
   const profiles = loadProfiles()
   const pane = env.HERDR_PANE_ID
@@ -159,9 +171,15 @@ export async function closedView(o: ClosedProbe): Promise<ClosedView | null> {
   // The pane id alone is the caller's word. Its shell must actually be above this process.
   // A registered closed ancestor (even one with no readable id) never gets to take the mark.
   const unreadable = (closed || o.resume) && inspectConfigFile().kind === 'invalid'
-  if (o.resume && pane && !viaMcp && !shutFrom.length && !unreadable && pids.length && tty.isatty(0) && tty.isatty(1)) {
-    const there = await paneProcesses(pane, 2000).catch(() => null)
-    if (there && pids.includes(there.shell) && takeWake(pane, o.resume)) return null
+  if (o.resume && pane && !viaMcp && !shutFrom.length && tty.isatty(0) && tty.isatty(1)) {
+    const mark = pendingWake(pane, o.resume)
+    if (mark) {
+      if (unreadable || !pids.length) return undefined
+      const there = await paneProcesses(pane, 2000).catch(() => null)
+      if (pendingWake(pane, o.resume) !== mark) throw new Error(WAKE_UNVERIFIED)
+      if (!there) return undefined
+      if (pids.includes(there.shell) && takeWake(pane, o.resume)) return null
+    }
   }
   if (!closed) return null
   // config.json does not read: a session of a closed profile gets nothing until it does.

@@ -3,6 +3,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { pause } from '../../adapters/pacing.ts'
 import { launchDir } from '../../adapters/paths.ts'
 import type { WakeHerdr } from '../../adapters/wake-herdr.ts'
 import { stripAnsi } from '../../core/dialogs/input-box.ts'
@@ -50,17 +51,46 @@ export function wakePermit(line: string, timeoutMs: number, now = Date.now) {
 
 export type WakePermit = ReturnType<typeof wakePermit>
 
-/** Match the original argv, including agent, session and profile. Only one unlink can win. */
-export function takeWake(pane: string, argv: readonly string[], now = Date.now()): boolean {
+export function pendingWake(pane: string, argv: readonly string[], now = Date.now()): string | undefined {
   const key = prefix(pane, argv)
   try {
-    for (const file of readdirSync(launchDir())) {
-      if (!file.startsWith(key)) continue
-      const until = Number(file.slice(key.length).split('-')[0])
-      if (!(until > now)) continue
-      unlinkSync(join(launchDir(), file))
-      return true
-    }
-  } catch {}
-  return false
+    return readdirSync(launchDir()).find(
+      file => file.startsWith(key) && Number(file.slice(key.length).split('-')[0]) > now,
+    )
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error(WAKE_UNVERIFIED)
+    return undefined
+  }
+}
+
+/** Match the original argv, including agent, session and profile. Only one unlink can win. */
+export function takeWake(pane: string, argv: readonly string[], now = Date.now()): boolean {
+  const file = pendingWake(pane, argv, now)
+  if (!file) return false
+  try {
+    unlinkSync(join(launchDir(), file))
+    return true
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error(WAKE_UNVERIFIED)
+    return false
+  }
+}
+
+export const WAKE_UNVERIFIED = 'board resume: could not verify the wake. Nothing was started.'
+
+/** Retry only missing evidence, and only while the same wake is pending. */
+export async function retryWake<T>(
+  pane: string,
+  argv: readonly string[],
+  check: () => Promise<T | undefined>,
+): Promise<T> {
+  const file = pendingWake(pane, argv)
+  const deadline = Date.now() + 4000
+  for (let attempt = 0; file && attempt < 4 && Date.now() < deadline; attempt++) {
+    await pause(750)
+    if (pendingWake(pane, argv) !== file) break
+    const result = await check()
+    if (result !== undefined) return result
+  }
+  throw new Error(WAKE_UNVERIFIED)
 }

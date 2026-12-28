@@ -10,6 +10,7 @@ import { piWakeLine } from '../../src/core/wake/pi.ts'
 import { defaultAgyOps, wakeAgy } from '../../src/services/wake/agy.ts'
 import { codexWakeLine, defaultCodexOps } from '../../src/services/wake/codex.ts'
 import { lineFor, wakeInPane } from '../../src/services/wake/pane-ops.ts'
+import { wakePermit } from '../../src/services/wake/permit.ts'
 import { defaultPiOps, wakePi } from '../../src/services/wake/pi.ts'
 import { fakeClaudeOn } from '../support/fake-claude.ts'
 import { fakePiOn } from '../support/fake-pi-program.ts'
@@ -252,6 +253,52 @@ test('#1689 only the board can resume a closed sleeper once in its shell', async
   }
   const opts = { timeoutMs: 5000, closedProfiles: true }
   expect(await wakeInPane(io, { pane, session: SID, profile: 'work' }, opts)).toEqual({ ok: true })
+})
+
+test('#1689 a pending wake retries missing evidence and never starts on an unknown answer', async () => {
+  const box = await sandbox()
+  enterSandbox(box)
+  const work = join(box.env.USERPROFILE as string, '.claude-work')
+  const s = setUp(box, { profiles: [{ id: 'work', dir: work, closed: true }] })
+  const pane = 'w1:p1'
+  const io = fakeWakeHerdr({ panes: [{ pane_id: pane }] })
+  const env = { CLAUDE_CONFIG_DIR: work, HERDR_PANE_ID: pane, BOARD_TEST_PACE: '0.02' }
+  const shell = { result: { process_info: { shell_pid: process.pid, foreground_processes: [] } } }
+  const missing = { result: { process_info: {} } }
+  const run = () => boardResume(box, COMMAND.slice(2), s, env)
+  const checkUnknown = async () => {
+    const r = await run()
+    expect(r.code).toBe(1)
+    expect(r.out).toContain('could not verify')
+    expect(r.out).not.toContain('not available to sessions of this profile')
+    expect(r.claude).toBeNull()
+  }
+  using permit = wakePermit(COMMAND.join(' '), 120_000)
+  await permit.arm(io, pane)
+  box.state({ 'pane process-info': missing })
+  await checkUnknown()
+  expect(box.calls().filter(c => c[1] === 'process-info').length).toBeGreaterThan(1)
+  const cfg = join(box.env.APPDATA as string, 'herdr/plugins/config/agent-board/config.json')
+  const original = readFileSync(cfg, 'utf8')
+  writeFileSync(cfg, '{')
+  box.state({ 'pane process-info': shell })
+  await checkUnknown()
+  writeFileSync(cfg, original)
+  box.state({
+    'pane process-info': { seq: [{ error: 'not ready' }, missing, shell] },
+    'agent get': { result: { agent: null } },
+  })
+  const before = box.calls().length
+  const r = await run()
+  expect(r.code, r.out).toBe(7)
+  expect(r.claude?.configDir).toBe(work)
+  expect(
+    box
+      .calls()
+      .slice(before)
+      .filter(c => c[1] === 'process-info'),
+  ).toHaveLength(3)
+  expect((await run()).out).toContain('Use Wake on its card')
 })
 
 test('#1689 herdr restore without a profile env: an empty shell passes, a closed card still needs Wake', async () => {

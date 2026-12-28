@@ -918,6 +918,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
         ...(a.unsent === true && { unsent: true }),
         // Its wake there ran and failed (#1389). An older node does not say so: any refusal is a wait then.
         ...(a.wakeFailed === true && { wakeFailed: true }),
+        ...(a.wakeRefused === true && { wakeRefused: true }),
         // Held asleep there for a move to another device (#1529).
         ...(a.asleep === true && { asleep: true }),
         ...(a.replaced === true && { replaced: true }),

@@ -190,6 +190,7 @@ import { codexHomeOf } from '../adapters/codex-home.ts'
 import {
   configFile,
   editCategories,
+  inspectConfigFile,
   loadConfig,
   readProfilesConfig,
   setRemoteOn,
@@ -333,6 +334,7 @@ import { type MoveOutcome, moveMany } from '../services/move.ts'
 import { agyCallerOf, agySessionOf, codexCallerOf, codexSessionOf, ownSessionOf } from '../services/own-session.ts'
 import { type SleepOutcome, sessionsFor, sleepMany } from '../services/sleep.ts'
 import { currentWakeMode } from '../services/wake/mode.ts'
+import { retryWake } from '../services/wake/permit.ts'
 import { compactCli } from './compact-cli.ts'
 import type { NodeUpdateFound } from './node-remote-cli.ts'
 import type { ThreadCmdContext } from './thread-cli.ts'
@@ -445,7 +447,15 @@ const said = cmd === 'ask' ? words.filter((w, i) => !isServiceFlag(w) || i >= fl
 const text = said.join(' ').replace(/\s+/g, ' ').trim()
 /** `board <command> --help` or `-h`, a word of its own before any `--` (#305). */
 const helpAsked = flagWords.includes('--help') || flagWords.includes('-h')
-const cfg = loadConfig()
+// A wake that outlasts a partial config write must use the recovered launch settings, too.
+let startup = cmd === 'resume' ? inspectConfigFile() : undefined
+if (startup?.kind === 'invalid' && process.env.HERDR_PANE_ID) {
+  startup = await retryWake(process.env.HERDR_PANE_ID, process.argv.slice(2), async () => {
+    const state = inspectConfigFile()
+    return state.kind === 'ok' ? state : undefined
+  }).catch(fail)
+}
+const cfg = loadConfig(startup)
 const deps = defaultDeps(cfg)
 /**
  * What this board's gates read (#775): the config, and on a node the card-level features its master
@@ -470,7 +480,9 @@ interface Session {
   remoteItem?: Record<string, unknown> | undefined
 }
 
-const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
+function messageOf(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
 const paneOf = async (pane: string): Promise<HerdrPane | undefined> => {
   try {
     return (await snapshot()).panes.find(x => x.pane_id === pane)
@@ -6759,7 +6771,9 @@ function printCallStartReceipt(receipt: {
   if (receipt.state === 'delivery-unknown' || receipt.state === 'dispatching') process.exitCode = 2
 }
 
-main().catch((err: unknown) => {
+function fail(err: unknown): never {
   console.error(`board: ${messageOf(err)}`)
   process.exit(1)
-})
+}
+
+main().catch(fail)
