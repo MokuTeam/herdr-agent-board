@@ -11,6 +11,10 @@ export function useDictationBox(o: {
   boxRef: RefObject<HTMLTextAreaElement | null>
   text: string
   setText(text: string): void
+  intent: string
+  blocked: boolean
+  canSend: boolean
+  send(): void
 }) {
   const { target, boxRef, text, setText } = o
   const [available, setAvailable] = useState(false)
@@ -18,13 +22,27 @@ export function useDictationBox(o: {
   const live = fragment?.target === target ? fragment : null
   const anchor = useRef<Fragment | null>(null)
   const cancelRef = useRef<(() => void) | null>(null)
-  /** Dictated words are in the box: Enter does not send them by itself. */
-  const dictated = useRef(false)
+  const stop = useRef<(() => void) | null>(null)
+  const pending = useRef<{ target: string; intent: string; ready?: string } | null>(null)
+  const [sending, setSending] = useState(false)
+  // A final update can also be recovery on failure or pagehide. Only successful completion
+  // arms a send, and only the render with the complete draft may run the usual submit path.
+  useLayoutEffect(() => {
+    const request = pending.current
+    if (!request) return
+    if (request.target !== target || request.intent !== o.intent || o.blocked) {
+      pending.current = null
+      setSending(false)
+    } else if (request.ready !== undefined && !live) {
+      pending.current = null
+      setSending(false)
+      if (request.ready === text && o.canSend) o.send()
+    }
+  })
   const nextCaret = useRef<ReturnType<typeof mapSelection> | null>(null)
   const direction = useRef<HTMLTextAreaElement['selectionDirection']>('none')
   // biome-ignore lint/correctness/useExhaustiveDependencies: a target change resets state owned by its draft
   useLayoutEffect(() => {
-    dictated.current = false
     nextCaret.current = null
   }, [target])
   useLayoutEffect(() => {
@@ -55,7 +73,18 @@ export function useDictationBox(o: {
     live: !!live,
     value: live ? displayed(text, live) : text,
     cancelRef,
-    dictated,
+    canSubmit: !sending && !o.blocked && (o.canSend || !!live),
+    submit() {
+      if (pending.current || o.blocked) return
+      if (stop.current) {
+        pending.current = { target, intent: o.intent }
+        setSending(true)
+        stop.current()
+      } else if (o.canSend) {
+        cancelRef.current?.()
+        o.send()
+      }
+    },
     /** What was typed into the box. */
     change(box: HTMLTextAreaElement): void {
       if (!live) {
@@ -70,7 +99,9 @@ export function useDictationBox(o: {
     },
     /** Dictation's `live`. */
     feed: {
-      start: () => {
+      sending,
+      start: (finish: () => void) => {
+        stop.current = finish
         const box = boxRef.current
         if (!box) return
         const span = { start: box.selectionStart, end: box.selectionEnd, partial: '' }
@@ -79,7 +110,14 @@ export function useDictationBox(o: {
         anchor.current = span
         setFragment({ ...span, target })
       },
-      clear: () => {
+      clear: (success = false) => {
+        stop.current = null
+        if (!success) {
+          pending.current = null
+          setSending(false)
+        } else if (pending.current) {
+          pending.current.ready ??= text
+        }
         const span = anchor.current
         if (span) nextCaret.current = [span.start, span.end, direction.current]
         anchor.current = null
@@ -88,14 +126,16 @@ export function useDictationBox(o: {
       update: (partial: string, final: boolean) => {
         const span = anchor.current
         const box = boxRef.current
-        if (!span || !box) return
+        if (!span) return
         if (!final && partial === span.partial) return
         const updated = { ...span, partial }
-        nextCaret.current = mapSelection(span, partial, box.selectionStart, box.selectionEnd, box.selectionDirection)
+        if (box)
+          nextCaret.current = mapSelection(span, partial, box.selectionStart, box.selectionEnd, box.selectionDirection)
         if (final) {
           anchor.current = null
-          dictated.current = true
-          setText(displayed(text, updated))
+          const value = displayed(text, updated)
+          if (pending.current) pending.current.ready = value
+          setText(value)
         } else {
           anchor.current = updated
           setFragment({ ...updated, target })

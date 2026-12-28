@@ -25,7 +25,7 @@ import {
   pickInstead,
   readClipboardImages,
 } from '../../models/clipboard-image.ts'
-import { COARSE_POINTER_QUERY, composerView, sendIsStop, sendsOnKey } from '../../models/composer.ts'
+import { COARSE_POINTER_QUERY, composerView, isUploading, sendIsStop, sendsOnKey } from '../../models/composer.ts'
 import { focusHere, remotePage } from '../../models/remote-page.ts'
 import type { HeadButtons, SheetAvailability } from '../../models/sheet.ts'
 import { heldFor } from '../../models/switch.ts'
@@ -143,8 +143,22 @@ export function Composer({
   const slash = useSlash(item, text, composer.input)
 
   const { ui } = useBoardContext()
-  const dictationTarget = JSON.stringify([ui.open, ui.opened, item?.key, item?.device, item?.pane])
-  const dictation = useDictationBox({ target: dictationTarget, boxRef: messageRef, text, setText: composer.input })
+  const dictationTarget = JSON.stringify([ui.open, ui.opened, item?.key, item?.session, item?.device, item?.pane])
+  const dictation = useDictationBox({
+    target: dictationTarget,
+    boxRef: messageRef,
+    text,
+    setText: composer.input,
+    intent: JSON.stringify([aside.on, aside.asking, aside.question !== null]),
+    blocked: !!heldFor('message', av.held) || !present || !canMutate || sending || isUploading(attachments),
+    canSend: aside.question === null ? !view.sendDisabled : !!aside.question,
+    send() {
+      slash.sent(text)
+      if (aside.submit()) return
+      if (changesMeter(text)) setAsked(n => n + 1)
+      composer.send()
+    },
+  })
 
   // On every draw, as syncComposer ran on every one: the text, the language or the panel's width may have moved.
   useLayoutEffect(() => {
@@ -155,16 +169,13 @@ export function Composer({
   })
 
   function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
-    if (dictation.live) {
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        e.stopPropagation()
-        dictation.cancelRef.current?.()
-      }
-      if (e.key === 'Enter' && !e.shiftKey) e.preventDefault()
+    if (dictation.live && e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      dictation.cancelRef.current?.()
       return
     }
-    if (slash.onKeyDown(e)) return
+    if (!dictation.live && slash.onKeyDown(e)) return
     if (
       !sendsOnKey({
         key: e.key,
@@ -176,7 +187,7 @@ export function Composer({
       return
     e.preventDefault()
     // A move to the other agent holds the session (#1119): its Send is gray, and Enter sends nothing.
-    if (dictation.dictated.current || heldFor('message', av.held)) return
+    if (!dictation.canSubmit) return
     e.currentTarget.form?.requestSubmit()
   }
 
@@ -197,7 +208,6 @@ export function Composer({
       title={t('draft.cancel')}
       aria-label={t('draft.cancel')}
       onClick={() => {
-        dictation.dictated.current = false
         composer.discard()
       }}
     >
@@ -382,13 +392,7 @@ export function Composer({
         id="composer"
         onSubmit={e => {
           e.preventDefault()
-          if (dictation.live) return
-          dictation.cancelRef.current?.()
-          dictation.dictated.current = false
-          slash.sent(text)
-          if (aside.submit()) return
-          if (changesMeter(text)) setAsked(n => n + 1)
-          composer.send()
+          dictation.submit()
         }}
       >
         <button
@@ -466,24 +470,23 @@ export function Composer({
         )}
         <SendButton
           item={item}
-          stop={sendIsStop({
-            present,
-            sending,
-            text,
-            attachments,
-            // A move to the other agent holds it (#1119): no Stop, and Send waits saying why.
-            stoppable: canStop(item) && !heldFor('stop', av.held),
-            aside: aside.on || aside.asking,
-            unsent: !!item && composer.outbox.waiting(item.key).some(e => e.state === 'failed'),
-          })}
+          stop={
+            !dictation.live &&
+            sendIsStop({
+              present,
+              sending,
+              text,
+              attachments,
+              // A move to the other agent holds it (#1119): no Stop, and Send waits saying why.
+              stoppable: canStop(item) && !heldFor('stop', av.held),
+              aside: aside.on || aside.asking,
+              unsent: !!item && composer.outbox.waiting(item.key).some(e => e.state === 'failed'),
+            })
+          }
           focusBox={() => messageRef.current?.focus()}
           title={heldFor('message', av.held) || (aside.question === null ? view.sendTitle : t('aside.toggle'))}
           label={t(aside.question === null ? 'compose.sendLabel' : 'aside.toggle')}
-          disabled={
-            dictation.live ||
-            !!heldFor('message', av.held) ||
-            (aside.question === null ? view.sendDisabled : !aside.question)
-          }
+          disabled={!dictation.canSubmit}
         />
       </form>
       {item && <SessionMeter key={item.key} item={item} asked={asked} fold={fold} />}
