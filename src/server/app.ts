@@ -2156,7 +2156,7 @@ export async function startServer({
     ...wakeRoutes(wake),
     // The archive: its list, and archiving, bringing back or removing sessions (services/archive.ts).
     ...archiveRoutes({ deps, launches, items: board.items, find: board.find, refresh, nodes: linkedNodes }),
-    categoriesRoute(),
+    categoriesRoute(allItems),
     // The Profiles panel: Install, and its edits, a show installing too (services/profiles.ts).
     profilesRoute(
       async id => {

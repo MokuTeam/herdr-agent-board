@@ -3,7 +3,7 @@ import { messageEntry, messageText, resolveSendTarget, sendBlocked, targetsOf, w
 import { parseNodeKey } from './node-key.ts'
 import type { Category, Item, LaneMaster } from './types.ts'
 
-export type MasterPatch = { master?: string; backup?: string; force?: boolean }
+export type MasterPatch = { master?: string; backup?: string; force?: boolean; expected?: number }
 export type LaneRoute = { lane: string; since?: number; attempted?: boolean; backup?: boolean; closed?: boolean }
 export function routeAction(route: LaneRoute, state: 'gone' | 'offline' | 'available', now: number) {
   if (route.attempted) return 'unknown'
@@ -43,6 +43,8 @@ export function changeMaster(
   if (actor !== null && (!caller || caller.closed)) return refuse('This session cannot assign category masters')
   const found = locate(categories, address)
   if (!found) return refuse('Unknown category or sub-lane')
+  if (actor === null && patch.expected !== undefined && patch.expected !== (found.row.laneMaster?.at ?? 0))
+    return refuse('stale')
   const previous = assignment(categories, address)
   if (
     actor !== null &&
@@ -54,7 +56,11 @@ export function changeMaster(
     return refuse(
       'Only its master, backup or the owner may change this assignment. Use --force only at the owner’s request.',
     )
-  const next: LaneMaster = { by: actor ?? 'owner', at: now, ...(patch.force && { forced: true }) }
+  const next: LaneMaster = {
+    by: actor ?? 'owner',
+    at: Math.max(now, (found.row.laneMaster?.at ?? 0) + 1),
+    ...(patch.force && { forced: true }),
+  }
   const targets = targetsOf(items)
   for (const role of ['master', 'backup'] as const) {
     const word = patch[role]
@@ -64,7 +70,9 @@ export function changeMaster(
       continue
     }
     if (word === '') continue
-    const match = resolveSendTarget(targets, word)
+    // The page chooses an exact key. A stale choice cannot fall back to a similarly named session.
+    const exact = targets.find(t => t.key === word)
+    const match = actor === null ? (exact ? { target: exact } : null) : resolveSendTarget(targets, word)
     if (!match || 'error' in match) return refuse('Use a unique session name or exact key')
     const item = items.find(i => i.key === match.target.key)
     if (!item || (item.closed && (actor !== null || item.category !== found.parent.id)))

@@ -454,6 +454,61 @@ describe('the categories panel', () => {
     <CategoriesPanel open={false} focus={focus} onClose={() => {}} onOpen={() => {}} />
   )
 
+  test('category directory shows addresses, the picker saves once and undo uses the saved revision', async () => {
+    const data = on()
+    data.categories = [{ ...ACME, laneMaster: { master: 'own', by: 'owner', at: 42 } }, OTHER]
+    data.items = [
+      item({ key: 'own', name: 'Sun', category: 'acme', status: 'working' }),
+      item({ key: 'second', name: 'Rain', category: 'acme', sleeping: true }),
+      item({ key: 'third', name: 'Storm', category: 'other', closed: true }),
+    ]
+    const page = await mount(list(null), data)
+    const calls = answers([200, { ok: true, at: 43 }], [409, { ok: false, error: 'stale' }])
+    const row = '[data-id="acme"] .cat-line'
+    expect(page.one(`${row} .cat-address`).textContent).toBe('acme')
+    expect(page.one(`${row} .cat-role`).textContent).toContain('Sun')
+    expect(page.one(row).textContent).not.toContain('Changed by')
+    await page.click(`${row} .cat-more`)
+    expect(page.one('.cat-role-actions').textContent).toContain('Changed by owner')
+    await page.click('.cat-pick-backup')
+    expect(page.one('.cat-picker').textContent).not.toContain('Storm')
+    expect(page.one('.cat-options button:disabled').textContent).toContain('Already master')
+    await type(page.one('.cat-picker input'), 'rai')
+    expect(page.all('.cat-options button')).toHaveLength(1)
+    await page.click('.cat-options button')
+    expect(sent(calls)).toEqual([
+      ['/api/categories', 'POST', '1', { op: 'lane-master', id: 'acme', role: 'backup', key: 'second', expected: 42 }],
+    ])
+    await page.click('.cat-role-undo button')
+    expect(sent(calls)[1]?.[3]).toEqual({ op: 'lane-master', id: 'acme', role: 'backup', key: '', expected: 43 })
+    expect(page.one('.cat-error').textContent).toContain('assignment changed')
+    await act(async () => page.root.unmount())
+  })
+  test('category directory resolves local node keys and inherited sub-lane roles', async () => {
+    const data = on()
+    data.relayedDevices = { master: 'main' }
+    data.devices = [{ id: 'local', selfId: 'desk' }] as BoardPayload['devices'] & {}
+    data.categories = [{ ...ACME, laneMaster: { master: '@desk:own', by: 'owner', at: 42 } }, OTHER]
+    data.items = [
+      item({ key: 'own', name: 'Sun', category: 'acme' }),
+      item({ key: '@main:second', name: 'Rain', category: 'acme', device: 'main' }),
+    ]
+    const page = await mount(list(), data)
+    const calls = answers([200, { ok: true, at: 50 }])
+    expect(page.one('.cat-sub-role .cat-recipient').textContent).toBe('Sun')
+    await page.click('.cat-sub-role .cat-more')
+    await page.click('.cat-pick-master')
+    await type(page.one('.cat-picker input'), 'Rain')
+    await page.click('.cat-options button')
+    expect(sent(calls)[0]?.[3]).toEqual({
+      op: 'lane-master',
+      id: 'acme/web',
+      role: 'master',
+      key: 'second',
+      expected: 0,
+    })
+    await act(async () => page.root.unmount())
+  })
   test('top row menu uses the saved order including ungrouped categories and disables the ends', async () => {
     const data = on()
     data.categories = [{ ...ACME, group: 'Studio' }, OTHER, lane('rose', 'Rose', { group: 'Garden' })]
