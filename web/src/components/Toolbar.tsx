@@ -24,6 +24,7 @@ import { litLanes } from '../models/lane-picks.ts'
 import { isMokupilotLaunchReply, launchToastLine, mokupilotToolbarTarget } from '../models/mokupilot.ts'
 import { pickedProfile, profileOptions } from '../models/profiles.ts'
 import { adminHere } from '../models/remote-page.ts'
+import { reducedMotion } from '../models/spring.ts'
 import { columnHeads, documentTitle, laneOptions, summaryParts } from '../models/toolbar.ts'
 import { filterCount, filterText } from '../models/toolbar-collapse.ts'
 import { isWakeView, noteShown } from '../models/wake.ts'
@@ -146,6 +147,38 @@ export function Toolbar({
   const peek = filterLabel ? t('tb.filtersOn', { text: filterLabel }) : t('tb.filters')
   const firstActiveLane = activeLaneOptions[0]
   const pinOnly = ui.filter.length === 1 && firstActiveLane?.alwaysShow
+  const stopHighlight = useRef<(() => void) | null>(null)
+  useEffect(() => () => stopHighlight.current?.(), [])
+
+  function visitPin(id: string, title: string) {
+    // Keep the strip open during the scroll, including for a digit key or a touch.
+    const pin = [...(filters.current?.querySelectorAll<HTMLElement>('[data-pinned]') ?? [])].find(
+      b => b.dataset.id === id,
+    )
+    collapse.open()
+    pin?.focus({ preventScroll: true })
+    const lane = [...document.querySelectorAll<HTMLElement>('#board .lane:not(.filtered,.empty-lane)')].find(
+      el => el.dataset.cat === id,
+    )
+    if (lane) {
+      const top = (filters.current?.closest('.toolbar')?.getBoundingClientRect().bottom ?? 0) + 12
+      const rect = lane.getBoundingClientRect()
+      if (rect.top < top || rect.bottom > innerHeight)
+        window.scrollBy({ top: rect.top - top, behavior: reducedMotion.matches ? 'instant' : 'smooth' })
+    } else toast(t('tb.pinEmpty', { title }))
+
+    // Highlight in place without moving cards or disturbing the weather layers.
+    stopHighlight.current?.()
+    const target = lane ?? pin
+    if (!target) return
+    target.dataset.pinHighlight = ''
+    const timer = setTimeout(() => stopHighlight.current?.(), 1100)
+    stopHighlight.current = () => {
+      clearTimeout(timer)
+      delete target.dataset.pinHighlight
+      stopHighlight.current = null
+    }
+  }
 
   return (
     <header className={classNames('toolbar', scrolled && 'scrolled', collapse.collapsed && 'folded')}>
@@ -331,9 +364,8 @@ export function Toolbar({
             onPick={id => {
               const tab = lanes?.find(o => o.id === id)
               if (data && tab?.group) dispatch({ type: 'pickGroup', group: tab.title, categories: data.categories })
-              // Leaving a pin's solo view restores it as a pin, not the first manual pick.
-              else if (tab?.alwaysShow || pinOnly)
-                dispatch({ type: 'filter', id: pinOnly && ui.filter[0] === id ? 'all' : id })
+              else if (tab?.alwaysShow && ui.filter.length && !pinOnly) visitPin(id, tab.title)
+              else if (pinOnly) dispatch({ type: 'filter', id: ui.filter[0] === id ? 'all' : id })
               else dispatch({ type: 'toggleLane', id })
             }}
             picks={picks}
