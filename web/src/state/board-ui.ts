@@ -49,6 +49,8 @@ export interface BoardUi {
    * board.filter: models/lane-picks.ts).
    */
   filter: LanePicks
+  /** Browser preference for showing the open group below the other tabs. */
+  twoLaneRows: boolean
   /**
    * The profile switch's pick: 'all' or a profile's id (kept in localStorage as board.profile).
    * One hidden or gone since reads as 'all' (models/profiles.ts pickedProfile).
@@ -106,6 +108,7 @@ export type BoardAction =
   | { type: 'device'; id: string }
   | { type: 'query'; text: string }
   | { type: 'column'; id: ColumnId | null }
+  | { type: 'laneRows'; two: boolean }
   | { type: 'toggleSleepers' }
   | { type: 'toggleIdle' }
   | { type: 'open'; key: string | null; compose?: boolean; attention?: boolean }
@@ -140,6 +143,7 @@ export function parseSeen(text: string): Seen {
 export function initialUi(read: (key: string, fallback: string) => string): BoardUi {
   return {
     filter: parseLanes(read('board.filter', 'all')),
+    twoLaneRows: read('board.laneRows', '1') === '2',
     profile: read('board.profile', 'all'),
     query: '',
     column: null,
@@ -188,6 +192,8 @@ export function boardUi(state: BoardUi, action: BoardAction): BoardUi {
       return { ...state, query: action.text }
     case 'column':
       return action.id === state.column ? state : { ...state, column: action.id }
+    case 'laneRows':
+      return { ...state, twoLaneRows: action.two }
     case 'toggleSleepers':
       return { ...state, sleepers: !state.sleepers }
     case 'toggleIdle':

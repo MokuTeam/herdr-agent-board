@@ -11,7 +11,7 @@ import { useT } from '../i18n/I18nProvider.tsx'
 import { type LanePicks, litLanes, toggledLane } from '../models/lane-picks.ts'
 import type { LaneOption } from '../models/toolbar.ts'
 import { classNames } from './class-names.ts'
-import { ChevLeftIcon, DownIcon, LayersIcon, MoreIcon } from './icons.tsx'
+import { ChevIcon, ChevLeftIcon, DownIcon, LayersIcon, MoreIcon } from './icons.tsx'
 import { SegmentPick } from './SegmentPick.tsx'
 
 interface Props {
@@ -19,6 +19,7 @@ interface Props {
   options: LaneOption[] | null
   /** The lanes picked (models/lane-picks.ts); none: every lane. */
   picked: LanePicks
+  twoRows?: boolean
   /** A lane clicked: on show or off again ('all': every lane). */
   onPick: (id: string) => void
   /** Folded into its single picker pill (legacy/narrow mode). */
@@ -34,15 +35,61 @@ const toggled = (lit: readonly string[], id: string) => litLanes(toggledLane(lit
 /** Reserve room for "+N more" button on desktop when checking overflow. */
 const MORE_W = 86
 
-/** Only when an open frame needs room. The original tab order stays intact for the digit keys. */
-type Compact = { group: string; hidden: Set<string> }
+/** Both layouts keep the tab order for the digit keys. A compact frame also hides its neighbors. */
+type Compact = { group?: string; hidden: Set<string> }
 
-function fitFrame(el: HTMLElement, phone: boolean, last: string | undefined): Compact | null {
+const width = (node: HTMLElement | null) => node?.getBoundingClientRect().width || node?.offsetWidth || 0
+
+/** The frame and each separate row use the same priority and reserve their actual menu width. */
+function fitTabs(
+  members: HTMLElement[],
+  keep: HTMLElement | undefined,
+  available: number,
+  used: number,
+  more: HTMLElement | null,
+  omit: Set<string>,
+) {
+  if (used <= available) return
+  used += width(more)
+  const selected = (b: HTMLElement) => b.classList.contains('on')
+  const order = members.reverse().sort((a, b) => Number(selected(a)) - Number(selected(b)))
+  for (const member of order) {
+    if (used <= available) break
+    if (member === keep || !member.dataset.id) continue
+    omit.add(member.dataset.id)
+    used -= width(member)
+  }
+}
+
+function fitGroups(el: HTMLElement, phone: boolean, last: string | undefined, stacked: boolean): Compact | null {
   const hidden = [...el.querySelectorAll<HTMLElement>('[hidden]')]
   for (const node of hidden) node.hidden = false
   el.dataset.sizing = ''
   try {
-    const width = (node: HTMLElement | null) => node?.getBoundingClientRect().width || node?.offsetWidth || 0
+    const omit = new Set<string>()
+    if (stacked) {
+      for (const level of el.querySelectorAll<HTMLElement>('.lane-level')) {
+        const tabs = [...level.querySelectorAll<HTMLElement>('[data-id]:not([data-id="all"])')]
+        const keep =
+          level.querySelector<HTMLElement>('.lane-current') ??
+          tabs.find(b => b.dataset.id === last) ??
+          tabs.find(b => b.classList.contains('on')) ??
+          tabs[0]
+        // An upper menu with picks from other groups is needed even if all group titles fit.
+        const controls = [...level.querySelectorAll<HTMLElement>(':scope > :not(.lane-more)')]
+        const more = level.querySelector<HTMLElement>('.lane-more')
+        if (level.hasAttribute('data-extra') && more) controls.push(more)
+        fitTabs(
+          tabs,
+          keep,
+          level.clientWidth,
+          controls.reduce((sum, c) => sum + width(c), 0),
+          level.hasAttribute('data-extra') ? null : more,
+          omit,
+        )
+      }
+      return { hidden: omit }
+    }
     const row = [
       ...el.querySelectorAll<HTMLElement>(
         ':scope > [data-id], :scope > .lane-frame, :scope > .lane-closed > [data-id]',
@@ -68,18 +115,7 @@ function fitFrame(el: HTMLElement, phone: boolean, last: string | undefined): Co
     const outside = others ? width(el.querySelector('.lane-others')) : 0
     let used = width(row[0] ?? null) + gap + natural(frame) + outside + (outside ? gap : 0)
     if (others) used += width(frame.querySelector('.lane-switch'))
-    const omit = new Set<string>()
-    if (used > el.clientWidth) {
-      used += width(frame.querySelector('.lane-projects'))
-      // The selected member survives even if it is last. Let long titles shrink as a last resort.
-      const order = members.reverse().sort((a, b) => Number(selected(a)) - Number(selected(b)))
-      for (const member of order) {
-        if (used <= el.clientWidth) break
-        if (member === keep || !member.dataset.id) continue
-        omit.add(member.dataset.id)
-        used -= width(member)
-      }
-    }
+    fitTabs(members, keep, el.clientWidth, used, frame.querySelector('.lane-projects'), omit)
     return { group, hidden: omit }
   } finally {
     delete el.dataset.sizing
@@ -87,21 +123,22 @@ function fitFrame(el: HTMLElement, phone: boolean, last: string | undefined): Co
   }
 }
 
-export function Lanes({ options, picked, onPick, folded = false, picks, narrow = false }: Props) {
+export function Lanes({ options, picked, onPick, folded = false, picks, narrow = false, twoRows = false }: Props) {
   const t = useT()
   const control = useRef<HTMLDivElement>(null)
   const [visibleCount, setVisibleCount] = useState<number | null>(null)
-  const framed = !!options?.some(o => o.memberOf)
+  const grouped = options?.some(o => o.group)
+  const stacked = !!(twoRows && grouped && !folded)
+  const framed = !stacked && !!options?.some(o => o.memberOf)
   const [layout, setLayout] = useState<Compact | null>(null)
   useLaneFades(control)
   const lit = litLanes(picked)
   const total = options?.length ?? 0
 
-  // On desktop (> 760px), compute how many tabs fit before showing "+N more".
-  // On phone (<= 760px), show all tabs in the horizontal scroll strip.
+  // A plain row keeps its original desktop overflow and phone scroll behavior.
   const optionKey =
-    (framed ? JSON.stringify([lit, t.lang]) : '') +
-    (options ? options.map(o => `${o.id}:${o.title}:${o.waiting ?? ''}`).join('|') : '')
+    (framed || stacked ? JSON.stringify([lit, t.lang]) : '') +
+    (options ? options.map(o => `${o.id}:${o.title}:${o.waiting ?? ''}:${o.memberOf ?? ''}`).join('|') : '')
   // biome-ignore lint/correctness/useExhaustiveDependencies: optionKey tracks option titles/count
   useLayoutEffect(() => {
     const el = control.current
@@ -111,8 +148,8 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
     }
     const measure = () => {
       const phone = typeof matchMedia === 'function' && matchMedia('(max-width: 760px)').matches
-      if (framed) {
-        setLayout(fitFrame(el, phone, lit.at(-1)))
+      if (framed || stacked) {
+        setLayout(fitGroups(el, phone, lit.at(-1), stacked))
         setVisibleCount(null)
         return
       }
@@ -151,15 +188,16 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
     measure()
     if (typeof ResizeObserver !== 'function') return
     const ro = new ResizeObserver(measure)
-    ro.observe(el)
+    if (stacked) {
+      for (const row of el.querySelectorAll('.lane-level')) ro.observe(row)
+    } else ro.observe(el)
     return () => ro.disconnect()
-  }, [optionKey, folded, total, framed])
+  }, [optionKey, folded, total, framed, stacked])
 
   const hiddenCount = visibleCount !== null && options ? Math.max(0, options.length - visibleCount) : 0
   const hiddenActive =
     visibleCount !== null && options ? options.slice(visibleCount).some(o => lit.includes(o.id)) : false
   // Picking a group changes the menu itself. Close it so the next open has the new lanes.
-  const grouped = options?.some(o => o.group)
   const menuPick = (id: string) => {
     onPick(id)
     // A menu anchor may disappear with its group. Keep keyboard focus on the new selection.
@@ -187,13 +225,22 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
       }
     : null
 
-  const compact = framed ? layout : null
+  // Manual picks can span several groups. Show the last picked member's group below.
+  const openId = stacked
+    ? [...picked]
+        .reverse()
+        .map(id => options?.find(o => o.id === id)?.memberOf)
+        .find(Boolean)
+    : undefined
+  const openGroup = openId ? options?.find(o => o.id === openId) : undefined
+  const compact = framed && layout?.group ? layout : null
   const others =
     compact && options
       ? options.filter(o => o.id !== 'all' && o.id !== compact.group && o.memberOf !== compact.group)
       : []
   const tab = (o: LaneOption, overflowed: boolean) => {
     const active = lit.includes(o.id)
+    const current = openId === o.id
     const back = framed && o.id === 'all'
     const label = o.group
       ? t('tb.laneGroup', { title: o.title })
@@ -210,6 +257,7 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
         className={classNames(
           'lane-tab',
           active && 'on',
+          current && 'lane-current',
           overflowed && 'lane-over',
           o.sub && 'lane-sub',
           back && 'lane-back',
@@ -218,6 +266,7 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
         data-group={o.group ? '' : undefined}
         aria-label={label ? [label, waiting].filter(Boolean).join(', ') : undefined}
         aria-pressed={active}
+        aria-expanded={stacked && o.group ? current : undefined}
         hidden={overflowed}
         onClick={() => onPick(o.id)}
       >
@@ -230,6 +279,7 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
             {o.waiting}
           </span>
         )}
+        {current && <DownIcon />}
       </button>
     )
   }
@@ -256,10 +306,51 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
           })
         }
       >
-        {kind === 'lane-others' && <MoreIcon />}
-        {title && <span>{t('tb.groupMore', { n: list.length })}</span>}
+        {!stacked && kind === 'lane-others' && <MoreIcon />}
+        {(title || stacked) && <span>{t('tb.groupMore', { n: list.length })}</span>}
         <DownIcon />
       </button>
+    )
+  }
+
+  if (stacked && options) {
+    const upper = options.filter(o => !o.memberOf)
+    const lower = openId ? options.filter(o => o.memberOf === openId) : []
+    const hidden = (o: LaneOption) => layout?.hidden.has(o.id) ?? false
+    const otherPicks = options.filter(o => o.memberOf && o.memberOf !== openId && lit.includes(o.id))
+    return (
+      <div className="lane-tabs lane-rows" id="lanes" ref={control}>
+        <fieldset
+          className="lane-level lane-upper"
+          data-extra={otherPicks.length ? '' : undefined}
+          aria-label={t('tb.lanes')}
+        >
+          {upper.map(o => tab(o, hidden(o)))}
+          {menu('lane-others', [...upper.filter(hidden), ...otherPicks])}
+        </fieldset>
+        <fieldset className="lane-level lane-lower" aria-label={openGroup?.title} aria-hidden={!openGroup}>
+          {openGroup && (
+            <>
+              <span className="lane-parent">
+                <LayersIcon />
+                <span className="lane-tab-title">{openGroup.title}</span>
+                <ChevIcon />
+              </span>
+              <button
+                type="button"
+                className={classNames('lane-tab lane-group-all', picked.group === openGroup.title && 'on')}
+                aria-label={t('tb.allInGroup', { title: openGroup.title })}
+                aria-pressed={picked.group === openGroup.title}
+                onClick={() => onPick(openGroup.id)}
+              >
+                {t('all')}
+              </button>
+              {lower.map(o => tab(o, hidden(o)))}
+              {menu('lane-projects', lower.filter(hidden), openGroup.title)}
+            </>
+          )}
+        </fieldset>
+      </div>
     )
   }
 

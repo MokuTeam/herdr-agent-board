@@ -75,6 +75,7 @@ export function BoardProvider({ children }: { children: ReactNode }) {
     if (live.data) follow(live.data.lang)
   }, [live.data, follow])
   usePersisted('board.filter', lanesText(ui.filter))
+  usePersisted('board.laneRows', ui.twoLaneRows ? '2' : '1')
   usePersisted('board.profile', ui.profile)
   usePersisted('board.sleepers', ui.sleepers ? '1' : '0')
   usePersisted('board.viewed', JSON.stringify(ui.viewed))

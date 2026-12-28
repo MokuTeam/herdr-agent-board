@@ -129,7 +129,7 @@ beforeAll(async () => {
   Object.defineProperty(dom.window.HTMLElement.prototype, 'clientWidth', {
     configurable: true,
     get(this: HTMLElement) {
-      return this.id === 'lanes' ? world.lanesWidth : 0
+      return this.id === 'lanes' || this.classList.contains('lane-level') ? world.lanesWidth : 0
     },
   })
   Object.defineProperty(dom.window.HTMLElement.prototype, 'offsetWidth', {
@@ -138,6 +138,7 @@ beforeAll(async () => {
       if (this.hidden) return 0
       if (this.classList.contains('lane-frame'))
         return 6 + [...this.querySelectorAll<HTMLElement>('button')].reduce((w, b) => w + b.offsetWidth, 0)
+      if (this.matches('.lane-parent, .lane-group-all')) return 50
       if (this.classList.contains('lane-projects')) return 70
       if (this.classList.contains('lane-others')) return 38
       return this.hasAttribute('data-id') ? world.tabWidth : 0
@@ -219,7 +220,7 @@ async function scrollTo(y: number) {
 async function resizeLanes(width: number) {
   world.lanesWidth = width
   await act(async () => {
-    for (const w of [...watching]) if (w.el.id === 'lanes') w.notify()
+    for (const w of [...watching]) if (w.el.id === 'lanes' || w.el.classList.contains('lane-level')) w.notify()
   })
   await frames()
 }
@@ -595,3 +596,69 @@ for (const phone of [false, true]) {
     marked(inside, false)
   })
 }
+
+test('digit targets in one and two rows, with two independent All buttons', async () => {
+  const { laneOptions } = await import('../../web/src/models/toolbar.ts')
+  const { translator } = await import('../../src/core/i18n/translator.ts')
+  const { groupPicks } = await import('../../web/src/models/lane-picks.ts')
+  const cats = ['fir', 'mist', 'ash', 'rose', 'oak', 'fern', 'bay'].map((id, i) => ({
+    id,
+    title: id,
+    color: '#008080',
+    colorName: 'teal',
+    configured: true,
+    fallback: false,
+    paths: [],
+    ...(i === 1 ? {} : i === 3 ? { group: 'Flowers' } : { group: 'Trees' }),
+  }))
+  const items = cats.map(c => support.item({ key: c.id, category: c.id }))
+  const calls: string[] = []
+  const root = createRoot(need('#root'))
+  mounted.push(() => act(async () => root.unmount()))
+  const draw = async (twoRows: boolean, picked: readonly string[], groups = true) => {
+    const options = laneOptions(
+      groups ? cats : cats.map(({ group, ...c }) => c),
+      items,
+      picked,
+      i => i.category,
+      translator('en'),
+    )
+    await act(async () =>
+      root.render(
+        <I18nProvider lang="en">
+          <Lanes options={options} picked={picked} twoRows={twoRows} onPick={id => calls.push(id)} />
+        </I18nProvider>,
+      ),
+    )
+  }
+  const digits = () => [...document.querySelectorAll<HTMLElement>('#lanes button[data-id]')].map(b => b.dataset.id)
+  const upper = ['all', 'group:Trees', 'mist', 'group:Flowers']
+  const lower = ['fir', 'ash', 'oak', 'fern', 'bay']
+  await draw(false, ['bay'])
+  expect(digits()).toEqual(['all', 'group:Trees', ...lower, 'mist', 'group:Flowers'])
+  await draw(true, [])
+  expect(digits()).toEqual(upper)
+  expect(q('.lane-group-all')).toBeNull()
+  await draw(true, ['bay'])
+  expect(digits()).toEqual([...upper, ...lower])
+  need('.lane-group-all').click()
+  need('#lanes [data-id="all"]').click()
+  expect(calls).toEqual(['group:Trees', 'all'])
+  expect(need('.lane-group-all').getAttribute('aria-pressed')).toBe('false')
+  await draw(true, groupPicks('Trees', cats))
+  expect(need('.lane-group-all').getAttribute('aria-pressed')).toBe('true')
+  await draw(true, ['rose'])
+  expect(digits()).toEqual([...upper, 'rose'])
+  await draw(true, ['mist', 'fir', 'bay'])
+  await resizeLanes(265)
+  expect(need('[data-id="group:Trees"]').hidden).toBe(false)
+  expect(need('[data-id="bay"]').hidden).toBe(false)
+  expect(need('.lane-upper .lane-more').classList.contains('on')).toBe(true)
+  expect(need('.lane-lower .lane-more').classList.contains('on')).toBe(true)
+  await resizeLanes(1000)
+  expect(need('.lane-upper .lane-more').hidden).toBe(true)
+  expect(need('.lane-lower .lane-more').hidden).toBe(true)
+  await draw(true, [], false)
+  expect(q('.lane-rows')).toBeNull()
+  expect(digits()).toEqual(['all', ...cats.map(c => c.id)])
+})
