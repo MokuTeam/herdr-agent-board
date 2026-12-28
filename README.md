@@ -2479,8 +2479,10 @@ In Categories, give several lanes the same **Group** name (up to 40 characters),
 field to take a lane out. In `config.json` this is an optional `"group": "Garden"` on each lane.
 The web board shows the group where its first lane was. Its badge counts cards waiting for you,
 even while you have another group selected. Pick a group to show its lanes, then a lane to narrow
-the view, or All to clear it. The pick follows the name as lanes join or leave. When the last
-lane leaves or the name disappears, the board shows All. Groups do not change Team sharing.
+the view, or All to clear it. The pick follows the name as lanes join or leave. While no lane
+has that name, the board shows All and remembers the group. When its lanes return (for example,
+after a node restarts), the group is selected again unless you picked something else in the
+meantime. Groups do not change Team sharing.
 
 ## Sub-lanes
 

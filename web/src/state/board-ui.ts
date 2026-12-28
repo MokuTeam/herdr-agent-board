@@ -237,7 +237,9 @@ export function boardUi(state: BoardUi, action: BoardAction): BoardUi {
       // from the board (in the archive), or there still long after (the server said no), and a
       // card back from the archive that never came.
       const filter =
-        state.filter.group && action.categories ? groupPicks(state.filter.group, action.categories) : state.filter
+        state.filter.group && action.categories
+          ? groupPicks(state.filter.group, action.categories, state.filter)
+          : state.filter
       const moves = settleMoves(state.moves, action.items, action.now)
       const launched = settledLaunches(state.launched, action.launches, action.now)
       const archiving = settledArchiving(state.archiving, action.items, action.now)

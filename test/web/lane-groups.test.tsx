@@ -64,7 +64,39 @@ test('only a named pick follows membership across reloads, edits, moves and remo
   expect(settle('fir', added)).toEqual(['fir'])
   expect([...settle(text, [lane('fir', 'Park'), lane('oak', 'Forest')])]).toEqual(['oak'])
   expect([...settle(text, [lane('fir', 'Forest')])]).toEqual(['fir'])
-  for (const cats of [[], [lane('fir')], [lane('fir', 'Pines')]]) expect(lanesText(settle(text, cats))).toBe('all')
+  for (const cats of [[], [lane('fir')], [lane('fir', 'Pines')]]) {
+    const missing = settle(text, cats)
+    expect(litLanes(missing)).toEqual(['all'])
+    expect(lanesText(missing)).toBe(text)
+  }
+})
+
+test('a restarting node shows All until the main board sends the picked group again', () => {
+  const stored = lanesText(pick('Forest').filter)
+  const local = boardUi(initial(stored), { type: 'settle', categories: [lane('mist')], items, now: 1 })
+  expect(local.filter).toHaveLength(0)
+  expect(litLanes(local.filter)).toEqual(['all'])
+  expect(lanesText(local.filter)).toBe(stored)
+  const back = { type: 'settle', categories, items, now: 2 } as const
+  const restored = boardUi(local, back)
+  expect([...restored.filter]).toEqual(['fir', 'oak'])
+  expect(litLanes(restored.filter)).toEqual(['group:Forest'])
+  for (const id of ['all', 'mist']) {
+    const chosen = boardUi(local, { type: 'toggleLane', id })
+    expect(lanesText(boardUi(chosen, back).filter)).toBe(id)
+  }
+})
+
+test('settling the same group in the same order preserves the filter and the entire UI state', () => {
+  const ui = pick('Forest')
+  const snapshot = { type: 'settle', items, now: 1, categories: structuredClone(categories) } as const
+  const same = boardUi(ui, snapshot)
+  expect(same.filter).toBe(ui.filter)
+  expect(same).toBe(ui)
+  const reordered = boardUi(ui, { ...snapshot, categories: [...categories].reverse() })
+  expect([...reordered.filter]).toEqual(['oak', 'fir'])
+  const absent = boardUi(ui, { ...snapshot, categories: [] })
+  expect(boardUi(absent, { ...snapshot, categories: [] })).toBe(absent)
 })
 
 test('a stored sub-lane keeps its group open and still filters by sub-lane', () => {

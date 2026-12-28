@@ -10,11 +10,13 @@ export type LanePicks = readonly string[] & { readonly group?: string }
 
 type Lane = { id: string; group?: string }
 
-/** Keep the name on the ordinary picks so a new board can refresh them, even for a one-lane group.
- * Before the first board only the name is known. A group that disappeared leaves All. */
-export function groupPicks(group: string, categories?: readonly Lane[]): LanePicks {
+/** A node can draw its own lanes before the main board's arrive. Empty picks show All
+ * while keeping the name. Keep the same filter for effects until the ordered IDs change. */
+export function groupPicks(group: string, categories?: readonly Lane[], previous?: LanePicks): LanePicks {
   const ids = categories?.filter(c => c.group === group).map(c => c.id) ?? []
-  return categories && !ids.length ? ALL_LANES : Object.assign(ids, { group })
+  if (previous?.group === group && previous.length === ids.length && ids.every((id, i) => previous[i] === id))
+    return previous
+  return Object.assign(ids, { group })
 }
 
 export const groupId = (group: string): string => `group:${group}`
@@ -62,7 +64,7 @@ export function toggledLane(picks: LanePicks, id: string): LanePicks {
 
 /** The lanes control's segments lit: the lanes picked, else "All". */
 export const litLanes = (picks: LanePicks): readonly string[] =>
-  picks.group ? [groupId(picks.group)] : picks.length ? picks : ['all']
+  !picks.length ? ['all'] : picks.group ? [groupId(picks.group)] : picks
 
 /** "Show only", a digit key: that lane alone ('all': every lane). */
 export const onlyLane = (id: string): LanePicks => (id === 'all' ? ALL_LANES : [id])
