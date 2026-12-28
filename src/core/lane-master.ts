@@ -1,9 +1,10 @@
 // A category address is explicit. Stored recipients are exact keys, never name queries.
 import { messageEntry, messageText, resolveSendTarget, sendBlocked, targetsOf, whereOf } from './agent-send.ts'
+import { inheritedRoles } from './lane-roles.ts'
 import { parseNodeKey } from './node-key.ts'
 import type { Category, Item, LaneMaster } from './types.ts'
 
-export type MasterPatch = { master?: string; backup?: string; force?: boolean }
+export type MasterPatch = { master?: string; backup?: string; force?: boolean; expected?: number }
 export type LaneRoute = {
   lane: string
   missingSince?: number
@@ -32,8 +33,7 @@ export function assignment(categories: readonly Category[], address: string) {
   if (!found) return
   const own = found.row.laneMaster
   const parent = found.parent.laneMaster
-  if (!parent || !own || found.row === found.parent) return own ?? parent
-  return { ...(parent.master && { master: parent.master }), ...(parent.backup && { backup: parent.backup }), ...own }
+  return inheritedRoles(parent, own)
 }
 
 export type MasterResult =
@@ -53,6 +53,8 @@ export function changeMaster(
   if (actor !== null && (!caller || caller.closed)) return refuse('This session cannot assign category masters')
   const found = locate(categories, address)
   if (!found) return refuse('Unknown category or sub-lane')
+  if (actor === null && patch.expected !== undefined && patch.expected !== (found.row.laneMaster?.at ?? 0))
+    return refuse('stale')
   const previous = assignment(categories, address)
   if (
     actor !== null &&
@@ -64,7 +66,11 @@ export function changeMaster(
     return refuse(
       'Only its master, backup or the owner may change this assignment. Use --force only at the owner’s request.',
     )
-  const next: LaneMaster = { by: actor ?? 'owner', at: now, ...(patch.force && { forced: true }) }
+  const next: LaneMaster = {
+    by: actor ?? 'owner',
+    at: Math.max(now, (found.row.laneMaster?.at ?? 0) + 1),
+    ...(patch.force && { forced: true }),
+  }
   const targets = targetsOf(items)
   for (const role of ['master', 'backup'] as const) {
     const word = patch[role]
@@ -74,7 +80,9 @@ export function changeMaster(
       continue
     }
     if (word === '') continue
-    const match = resolveSendTarget(targets, word)
+    // The page chooses an exact key. A stale choice cannot fall back to a similarly named session.
+    const exact = targets.find(t => t.key === word)
+    const match = actor === null ? (exact ? { target: exact } : null) : resolveSendTarget(targets, word)
     if (!match || 'error' in match) return refuse('Use a unique session name or exact key')
     const item = items.find(i => i.key === match.target.key)
     if (!item || (item.closed && (actor !== null || item.category !== found.parent.id)))

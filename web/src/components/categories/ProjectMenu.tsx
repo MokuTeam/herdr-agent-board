@@ -2,13 +2,16 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import type { BoardCategory } from '../../../../src/core/payload.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import { CloseGlyph, LayersIcon } from '../icons.tsx'
+import { AssignmentActions, type Directory, Picker, type Role, type Selection } from './Masters.tsx'
 import type { Destination } from './useProjectDrag.ts'
 
-export type MenuTarget = { origin: HTMLButtonElement } & ({ id: string } | { group: string })
+export type MenuTarget = { origin: HTMLButtonElement } & ({ id: string; sub?: string } | { group: string })
 export const movable = (c: BoardCategory) => c.configured && !c.nodeOnly
 
 export function ProjectMenu({
   target,
+  directory,
+  assign,
   top,
   shift,
   groups,
@@ -16,6 +19,8 @@ export function ProjectMenu({
   move,
   change,
 }: {
+  directory: Directory
+  assign(edit: Selection, previous: { key: string; title: string }): void
   target: MenuTarget
   top: string[]
   shift(block: string, neighbor: string, direction: -1 | 1): void
@@ -28,13 +33,19 @@ export function ProjectMenu({
   const dialog = useRef<HTMLDialogElement>(null)
   const from = 'group' in target ? target.group : ''
   const [mode, setMode] = useState<'menu' | 'name' | 'remove'>('group' in target && !from ? 'name' : 'menu')
+  const [choice, setChoice] = useState<{ role: Role; at: number; before: string } | null>(null)
+  const role = choice?.role
   const [name, setName] = useState(from)
   const project = 'id' in target ? [...groups.values()].flat().find(c => c.id === target.id) : undefined
+  const sub = 'id' in target && target.sub ? project?.subLanes?.find(s => s.id === target.sub) : undefined
+  const row = sub && project ? { ...sub, id: `${project.id}/${sub.id}` } : project
   const current = project?.group ?? ''
   const peers = groups.get(current)?.filter(movable) ?? []
   const index = project ? peers.indexOf(project) : -1
-  const title = project
-    ? t('cats.move', { title: project.title })
+  const title = row
+    ? t(role === 'master' ? 'cats.masterFor' : role === 'backup' ? 'cats.backupFor' : 'cats.actions', {
+        title: row.title,
+      })
     : mode === 'name'
       ? t(from ? 'cats.rename' : 'cats.newGroup')
       : mode === 'remove'
@@ -51,7 +62,9 @@ export function ProjectMenu({
   useLayoutEffect(() => {
     const el = dialog.current
     if (!el) return
-    const rect = target.origin.getBoundingClientRect()
+    const rect = (
+      role ? (target.origin.closest('.cat-line,.cat-sub-role') ?? target.origin) : target.origin
+    ).getBoundingClientRect()
     el.style.left = `${Math.max(8, Math.min(window.innerWidth - el.offsetWidth - 8, rect.right - el.offsetWidth))}px`
     el.style.top = `${Math.max(8, Math.min(window.innerHeight - el.offsetHeight - 8, rect.bottom + 4))}px`
     const input = el.querySelector('input')
@@ -59,7 +72,7 @@ export function ProjectMenu({
       input.focus()
       input.select()
     } else el.querySelector<HTMLElement>('.cat-actions button:enabled')?.focus()
-  }, [target, mode])
+  }, [target, mode, role])
   function step(delta: number) {
     if (!project) return
     move(project, { group: current, before: peers[index + (delta < 0 ? -1 : 2)]?.id ?? null })
@@ -86,7 +99,7 @@ export function ProjectMenu({
   return (
     <dialog
       ref={dialog}
-      className="cat-menu"
+      className={role ? 'cat-menu cat-picking' : 'cat-menu'}
       aria-label={title}
       onCancel={e => {
         e.preventDefault()
@@ -102,6 +115,7 @@ export function ProjectMenu({
           close()
           return
         }
+        if (role && e.target instanceof HTMLInputElement && e.key !== 'ArrowDown') return
         if (mode !== 'menu' || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return
         e.preventDefault()
         e.stopPropagation()
@@ -124,8 +138,19 @@ export function ProjectMenu({
           </button>
         </div>
         <div className="cat-actions">
-          {project ? (
+          {row && choice && role ? (
+            <Picker
+              row={row}
+              parent={sub ? project : undefined}
+              role={role}
+              directory={directory}
+              choose={key =>
+                assign({ id: row.id, key, role, expected: choice.at }, { key: choice.before, title: row.title })
+              }
+            />
+          ) : sub ? null : project ? (
             <>
+              {groups.size > 1 && <p className="cat-move-hint">{t('cats.move', { title: project.title })}</p>}
               {groups.size > 1 &&
                 [...groups.keys()].map(group => (
                   <button
@@ -191,6 +216,13 @@ export function ProjectMenu({
                 {t('cats.remove')}
               </button>
             </>
+          )}
+          {row && !role && (
+            <AssignmentActions
+              row={row}
+              directory={directory}
+              pick={role => setChoice({ role, at: row.laneMaster?.at ?? 0, before: row.laneMaster?.[role] ?? '' })}
+            />
           )}
         </div>
       </div>

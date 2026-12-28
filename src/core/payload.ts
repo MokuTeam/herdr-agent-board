@@ -25,6 +25,7 @@ import type { DialogStatus } from './workdesk-dialog.ts'
 
 /** A lane as the page shows it: the configured category or one a session picked. */
 export interface BoardCategory {
+  laneMaster?: import('./types.ts').LaneMaster
   id: string
   title: string
   /** The color as hex. */
@@ -53,6 +54,7 @@ export interface BoardCategory {
 
 /** A sub-lane as the page shows it (#1251). */
 export interface BoardSubLane {
+  laneMaster?: import('./types.ts').LaneMaster
   id: string
   title: string
   /** The color as hex: its own, else its lane's. */

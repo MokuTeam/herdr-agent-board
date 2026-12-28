@@ -169,3 +169,40 @@ test('top row moves adjacent groups and single categories as blocks and rejects 
   expect(step('group:G2', 'group:G1', 1)).toBe(true)
   expect(raw.categories).toEqual([a, 'keep', b, c, d, x, y])
 })
+
+test('category directory saves exact roles through a node and refuses a stale undo', async () => {
+  const pair = await nodePair({
+    masterPanes: () => [],
+    env: { BOARD_NODE_SLICES_MS: '200' },
+    masterCfg: {
+      categories: [
+        {
+          id: 'fern',
+          title: 'Fern',
+          color: 'blue',
+          laneMaster: { master: '@server-1:s-server-1', by: 'owner', at: 7 },
+        },
+      ],
+    },
+  })
+  const node = pair.nodes[0]
+  if (!node) throw new Error('no node')
+  const read = async (url: string) => (await (await fetch(`${url}/api/board`)).json()) as BoardPayload
+  await until(async () => (await read(node.url)).categories.some(c => c.id === 'fern' && c.laneMaster?.at === 7), 15000)
+  const post = async (url: string, body: unknown) =>
+    fetch(`${url}/api/categories`, {
+      method: 'POST',
+      headers: { 'x-board': '1', 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  expect((await post(pair.master.url, { op: 'create', id: 'fern', title: 'Fern' })).status).toBe(200)
+  const change = { op: 'lane-master', id: 'fern', role: 'master', key: '@server-1:s-server-1', expected: 0 }
+  const saved = await post(node.url, change)
+  expect(saved.status).toBe(200)
+  const { at } = (await saved.json()) as { at: number }
+  expect(at).toBeGreaterThan(0)
+  const stale = await post(pair.master.url, { ...change, key: '' })
+  expect(stale.status).toBe(409)
+  expect(await stale.json()).toMatchObject({ error: 'stale' })
+  expect((await post(node.url, { ...change, key: '', expected: at })).status).toBe(200)
+}, 30000)

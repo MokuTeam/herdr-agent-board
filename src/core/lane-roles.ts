@@ -29,3 +29,9 @@ export function assignedKeys(categories: readonly Category[]) {
   })
   return keys
 }
+
+/** Unset roles inherit independently. Keep the edit metadata of this row. */
+export function inheritedRoles(parent: LaneMaster | undefined, own: LaneMaster | undefined) {
+  if (!parent || !own || own === parent) return own ?? parent
+  return { ...(parent.master && { master: parent.master }), ...(parent.backup && { backup: parent.backup }), ...own }
+}

@@ -180,9 +180,7 @@ button.sub-swatch:active { transform: scale(0.85); }
 .cat-summary span { margin-left: auto; }
 .cat-summary .chevron { width: 15px; height: 15px; color: var(--label-2); transform: rotate(-90deg); flex: none; }
 .cat-summary[aria-expanded="true"] .chevron { transform: none; }
-.cat-line:has(.cat-more) .cat-summary { padding-right: 43px; }
-.cat-line:has(.cat-more) .chevron { position: relative; left: 36px; }
-.cat-line .cat-more { position: absolute; right: 36px; }
+
 .cat-line:focus-within, .cat-line .cat-more:focus-visible, .cat-menu-body button:focus-visible, .cat-menu-body input:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .cat-empty { padding: 12px; text-align: center; color: var(--label-3); font-size: 12px; }
 .cat-settings .cat-row { border-radius: 0 0 10px 10px; padding: 10px 14px; box-shadow: none; background: var(--fill-2); }
@@ -237,4 +235,64 @@ button.sub-swatch:active { transform: scale(0.85); }
   .cat-tools .button { min-height: 38px; }
   .cat-menu { inset: auto 0 0 !important; width: 100%; max-width: 100%; border-radius: 18px 18px 0 0; padding: 6px 6px max(10px, env(safe-area-inset-bottom)); font-size: 16px; }
   .cat-menu::backdrop { background: rgb(0 0 0 / 30%); }
+}
+
+/* The address and disclosure stay together while the two recipients share a column. */
+.cats-body { container-type: inline-size; }
+.cat-role-hint { margin: 0 0 15px; color: var(--label-2); font-size: 12px; line-height: 1.45; }
+.cat-highlight > .cat-line { box-shadow: inset 0 0 0 1.5px var(--accent); background: color-mix(in srgb,var(--accent) 14%, transparent); }
+.cat-line { padding-block: 9px; align-items: flex-start; }
+.cat-line .handle { height: 26px; flex: none; }
+.cat-identity { width: 32%; min-width: 0; margin-right: 10px; }
+.cat-identity .cat-summary { height: 26px; min-height: 26px; gap: 5px; width: 100%; padding-right: 0; }
+.cat-identity .cat-summary strong { min-width: 0; }
+.cat-address { border: 0; padding: 2px 0; color: var(--accent); background: none; display: flex; align-items: center; gap: 5px; font: 500 12px var(--font); min-width: 0; max-width: 100%; }
+.cat-identity .cat-address { margin-left: 17px; max-width: calc(100% - 17px); }
+.cat-address svg { width: 13px; height: 13px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.4; }
+.cat-address span, .cat-recipient, .cat-ref { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.cat-address:hover { text-decoration: underline; }
+.cat-roles { min-width: 0; flex: 1; }
+.cat-role, .cat-no-master { display: flex; align-items: center; gap: 5px; min-height: 26px; font-size: 12px; font-weight: 540; }
+.cat-role > small:first-child { width: 42px; flex: none; }
+.cat-role small, .cat-state, .cat-no-master, .cat-ref { color: var(--label-2); font: 11px var(--font); }
+.cat-no-master { font-size: 12px; }
+.cat-recipient { flex: 1; }
+.cat-roles .provider-mark, .cat-picker .provider-mark { display: inline-flex; flex: none; color: var(--label-2); }
+.cat-role + .cat-role { color: var(--label-2); }
+.cat-role .provider-mark svg, .cat-picker .provider-mark svg { width: 15px; height: 15px; fill: currentColor; stroke: none; }
+.cat-state { flex: none; margin-left: auto; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.cat-state:where([data-state]:not([data-state="sleep"],[data-state="assigned"]))::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--label-3); }
+.cat-state[data-state="working"]::before { background: var(--accent); }
+.cat-state[data-state="free"]::before { background: var(--green); }
+.cat-state[data-state="blocked"]::before { background: var(--orange); }
+.cat-state svg, .cat-picker label svg { width: 13px; height: 13px; stroke: currentColor; stroke-width: 1.5; fill: none; }
+.cat-sub-role { display: flex; gap: 12px; align-items: center; padding: 4px 6px 4px 32px; }
+.cat-sub-role .cat-address { width: 32%; }
+.cat-role-actions { border-top: 1px solid var(--separator); padding-top: 5px; }
+.cat-actions .cat-move-hint, .cat-role-actions p, .cat-picker p { font-size: 12px; overflow-wrap: anywhere; margin: 9px 0 6px; }
+@media (min-width: 541px) and (pointer: fine) {
+  .cat-picking { width: min(360px, calc(100vw - 16px)); }
+}
+.cat-picker { padding: 3px; }
+.cat-picker label { position: relative; display: block; }
+.cat-picker label svg { position: absolute; left: 9px; top: 10px; color: var(--label-2); }
+.cat-picker label input { padding-left: 31px; font-size: 14px; }
+.cat-options { max-height: min(42dvh, 260px); overflow: auto; overscroll-behavior: contain; }
+.cat-options button { font-size: 13px; gap: 6px; flex-wrap: wrap; }
+.cat-picker button .cat-recipient { white-space: nowrap; overflow-wrap: normal; }
+.cat-picker button .provider-mark { flex: none; }
+.cat-ref { width: 100%; padding-left: 21px; }
+.cat-role-undo { position: sticky; z-index: 3; bottom: 4px; margin: 12px 0 0; display: flex; justify-content: space-between; align-items: center; background: var(--panel-float); box-shadow: var(--shadow-lift); padding: 8px 14px; border: 1px solid var(--separator); border-radius: 10px; font-size: 13px; }
+.cat-role-undo span { overflow-wrap: anywhere; }
+.cat-role-undo button { background: none; color: var(--accent); border: 0; font: 600 13px var(--font); min-height: 30px; }
+@container (max-width: 445px) {
+  .cat-line, .cat-sub-role { flex-wrap: wrap; }
+  .cat-identity { flex: 1; display: flex; align-items: center; gap: 8px; }
+  .cat-identity .cat-address { max-width: 38%; margin: 0; }
+  .cat-line .cat-more, .cat-line .handle { min-height: 32px; }
+  .cat-identity .cat-summary, .cat-identity .cat-address { min-height: 32px; }
+  .cat-roles { order: 3; flex-basis: 100%; margin: 0 10px 0 29px; }
+  .cat-sub-role { gap: 0; }
+  .cat-sub-role .cat-address { flex: 1; }
+  .cat-sub-role .cat-roles { margin: 0; }
 }

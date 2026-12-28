@@ -39,7 +39,7 @@ import type { Admin } from '../core/server-admin.ts'
 import type { SetupCase } from '../core/server-plan.ts'
 import { editedSpawnLimits } from '../core/spawn-limits.ts'
 import { alertToOf } from '../core/stuck.ts'
-import { SUB_ID } from '../core/sub-lanes.ts'
+import { SUB_ID, subLanesOn } from '../core/sub-lanes.ts'
 import { plainWords } from '../core/team-agents.ts'
 import { type ServiceAgent, serviceAgents } from '../core/team-services.ts'
 import { projectKey } from '../core/time.ts'
@@ -1102,6 +1102,7 @@ export function editLaneMaster(
 ): MasterResult {
   let result: MasterResult | undefined
   const saved = editConfig(raw => {
+    if (raw.node || (address.includes('/') && !subLanesOn(raw))) return { ok: false, error: 'Category unavailable' }
     const categories = categoriesOf(raw) as Category[]
     result = changeMaster(categories, address, patch, actor, items, Date.now())
     if (result.ok) raw.categories = categories

@@ -491,6 +491,7 @@ export function createBoardState({
           configured,
           fallback: id === 'other',
           ...(group && { group }),
+          ...(c.laneMaster && { laneMaster: c.laneMaster }),
           ...(c.alwaysShow === true && { alwaysShow: true }),
           // The lane's usual profile, when the config gives it one.
           ...(typeof c.profile === 'string' && c.profile !== '' ? { profile: c.profile } : {}),
@@ -1072,6 +1073,7 @@ function subLanesView(
   const configured = subLanesIn(categoryInfo(cfg, lane))
   const list: BoardSubLane[] = configured.map(s => ({
     id: s.id,
+    ...(s.laneMaster && { laneMaster: s.laneMaster }),
     title: (typeof s.title === 'string' && s.title) || s.id,
     color: validColor(s.color) ? colorHex(String(s.color)) : laneHex,
     colorName: validColor(s.color) ? String(s.color) : '',

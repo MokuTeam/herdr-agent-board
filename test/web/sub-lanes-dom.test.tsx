@@ -454,6 +454,99 @@ describe('the categories panel', () => {
     <CategoriesPanel open={false} focus={focus} onClose={() => {}} onOpen={() => {}} />
   )
 
+  test('category delivery hint needs a role, including a backup alone on a sub-lane', async () => {
+    const data = on()
+    const cleared = { by: 'owner', at: 50 }
+    data.categories = [{ ...ACME, laneMaster: cleared }]
+    const empty = await mount(list(null), data)
+    expect(empty.all('.cat-role-hint')).toHaveLength(0)
+    await act(async () => empty.root.unmount())
+    data.categories = [{ ...ACME, subLanes: [{ ...sub('web', 'Web'), laneMaster: { ...cleared, backup: 'w1' } }] }]
+    const assigned = await mount(list(null), data)
+    expect(assigned.one('.cat-role-hint').textContent).toBe(
+      'If the master is unavailable, the backup gets the message.',
+    )
+    await act(async () => assigned.root.unmount())
+  })
+
+  test('category directory shows addresses, the picker saves once and undo uses the saved revision', async () => {
+    const data = on()
+    data.categories = [{ ...ACME, laneMaster: { master: 'own', by: 'owner', at: 42 } }, OTHER]
+    data.items = [
+      item({ key: 'own', name: 'Sun', category: 'acme', status: 'working' }),
+      item({ key: 'second', name: 'Rain', category: 'acme', sleeping: true }),
+      item({ key: 'third', name: 'Storm', category: 'other', closed: true }),
+    ]
+    const page = await mount(list(null), data)
+    const calls = answers([200, { ok: true, at: 43 }], [409, { ok: false, error: 'stale' }])
+    expect(page.one('.cat-role-hint').textContent).toBe('If the master is unavailable, the backup gets the message.')
+    const row = '[data-id="acme"] .cat-line'
+    expect(page.one(`${row} .cat-address`).textContent).toBe('acme')
+    expect(page.one(`${row} .cat-role`).textContent).toContain('Sun')
+    expect(page.one(row).textContent).not.toContain('Changed by')
+    await page.click(`${row} .cat-more`)
+    expect(page.one('.cat-role-actions').textContent).toContain('Changed by owner')
+    await page.click('.cat-pick-backup')
+    expect(page.one('.cat-picker').textContent).not.toContain('Storm')
+    expect(page.one('.cat-options button:disabled').textContent).toContain('Already master')
+    await type(page.one('.cat-picker input'), 'rai')
+    expect(page.all('.cat-options button')).toHaveLength(1)
+    await page.click('.cat-options button')
+    expect(sent(calls)).toEqual([
+      ['/api/categories', 'POST', '1', { op: 'lane-master', id: 'acme', role: 'backup', key: 'second', expected: 42 }],
+    ])
+    await page.click('.cat-role-undo button')
+    expect(sent(calls)[1]?.[3]).toEqual({ op: 'lane-master', id: 'acme', role: 'backup', key: '', expected: 43 })
+    expect(page.one('.cat-error').textContent).toContain('assignment changed')
+    await act(async () => page.root.unmount())
+  })
+  test('category directory resolves local node keys and inherited sub-lane roles', async () => {
+    const data = on()
+    data.relayedDevices = { master: 'main' }
+    data.devices = [{ id: 'local', selfId: 'desk' }] as BoardPayload['devices'] & {}
+    data.categories = [
+      {
+        ...ACME,
+        subLanes: [{ ...sub('web', 'Web'), laneMaster: { backup: '@desk:reserve', by: 'owner', at: 44 } }],
+        laneMaster: { master: '@desk:own', by: 'owner', at: 42 },
+      },
+      OTHER,
+    ]
+    data.items = [
+      item({ key: 'own', name: 'Sun', category: 'acme' }),
+      item({ key: 'outside', name: 'Wind', category: 'other' }),
+      item({ key: 'reserve', name: 'Snow', category: 'acme', subLane: 'api' }),
+      item({ key: '@main:second', name: 'Rain', category: 'acme', subLane: 'web', device: 'main' }),
+    ]
+    const page = await mount(list(), data)
+    const calls = answers([200, { ok: true, at: 50 }])
+    expect(page.all('.cat-sub-role .cat-recipient').map(e => e.textContent)).toEqual(['Sun', 'Snow'])
+    await page.click('.cat-sub-role .cat-more')
+    await page.click('.cat-pick-master')
+    const groups = () =>
+      page
+        .all('.cat-options > div')
+        .map(el => [
+          el.querySelector('p')?.textContent,
+          ...Array.from(el.querySelectorAll('.cat-recipient'), n => n.textContent),
+        ])
+    expect(groups()).toEqual([
+      ['Sessions in Web', 'Rain'],
+      ['Other sessions in Acme', 'Sun', 'Snow'],
+      ['Other sessions', 'Wind'],
+    ])
+    await type(page.one('.cat-picker input'), 'Rain')
+    expect(groups()).toEqual([['Sessions in Web', 'Rain']])
+    await page.click('.cat-options button')
+    expect(sent(calls)[0]?.[3]).toEqual({
+      op: 'lane-master',
+      id: 'acme/web',
+      role: 'master',
+      key: 'second',
+      expected: 44,
+    })
+    await act(async () => page.root.unmount())
+  })
   test('top row menu uses the saved order including ungrouped categories and disables the ends', async () => {
     const data = on()
     data.categories = [{ ...ACME, group: 'Studio' }, OTHER, lane('rose', 'Rose', { group: 'Garden' })]

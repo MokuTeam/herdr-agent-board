@@ -38,7 +38,12 @@ test('authority is checked on both roles, a sub-lane inherits, force and clearin
   expect(set('x', 'atlas/art', 'x').ok).toBe(false)
   expect(set('b', 'atlas/art', 'x').ok).toBe(true)
   expect(set('x', 'atlas', 'x', true).ok).toBe(true)
-  expect(assignment(lanes, 'atlas')).toMatchObject({ master: 'x', backup: 'b', by: 'x', at: 12, forced: true })
+  // Two changes in the same millisecond still have distinct revisions for undo.
+  expect(assignment(lanes, 'atlas')).toMatchObject({ master: 'x', backup: 'b', by: 'x', at: 13, forced: true })
+  expect(changeMaster(lanes, 'atlas', { master: 'a', expected: 12 }, null, items, 14)).toEqual({
+    ok: false,
+    error: 'stale',
+  })
   expect(changeMaster(lanes, 'atlas', { master: '', backup: '' }, 'b', items, 13).ok).toBe(true)
   expect(assignment(lanes, 'atlas')?.master).toBeUndefined()
   expect(assignment(lanes, 'atlas/art')?.master).toBe('x')
