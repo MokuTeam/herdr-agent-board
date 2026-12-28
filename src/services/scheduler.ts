@@ -61,6 +61,7 @@ import { type FSWatcher, mkdirSync, watch } from 'node:fs'
 import { beginReport, deferReport, followReport, settleReport, verifyReport } from '../adapters/call-receipts.ts'
 import { readCard } from '../adapters/cards.ts'
 import { codexRunIn, type HerdrSnapshot, herdr } from '../adapters/herdr.ts'
+import { incomingUploads } from '../adapters/incoming.ts'
 import { dayPredecessors } from '../adapters/mokupilot-day.ts'
 import { nameForCwd, nameScript } from '../adapters/name-for-cwd.ts'
 import { knobMs } from '../adapters/pacing.ts'
@@ -76,6 +77,7 @@ import {
 } from '../adapters/schedule-store.ts'
 import { serviceAnswer } from '../adapters/service-answers.ts'
 import { switchUnderWay } from '../adapters/switch-records.ts'
+import { appendSendFiles } from '../core/agent-send.ts'
 import { AGY_AGENT } from '../core/agy.ts'
 import { busyForIdle } from '../core/board.ts'
 import { CODEX_AGENT, isCodexItem, isCodexSession, sameCodexRun } from '../core/codex.ts'
@@ -309,6 +311,7 @@ export interface RemoteDelivery {
     text: string,
     o: {
       requestId: string
+      attachments?: string[]
       idle: boolean
       noWake: boolean
       draft?: boolean
@@ -964,9 +967,20 @@ export function startScheduler({
           // Woken in another pane (a pi session whose own was gone, #178): the message goes there.
           const pane = r.ok && r.pane ? r.pane : item.pane
           const at = Date.now()
-          const text = continuation
-            ? continuationPrompt(veiledContinuation(entry, item))
-            : batch.map(e => promptOf(veiledEntry(e, item), at)).join('\n')
+          const lines = continuation
+            ? [continuationPrompt(veiledContinuation(entry, item))]
+            : batch.map(e => promptOf(veiledEntry(e, item), at))
+          const attached = batch.some(e => e.attachments?.length)
+          const withFiles = async () => {
+            const result = [...lines]
+            for (const [i, e] of batch.entries()) {
+              if (!e.attachments?.length) continue
+              const paths = item.closed ? await incomingUploads(item, e.attachments, e.id) : e.attachments
+              result[i] = appendSendFiles(result[i] ?? '', paths)
+            }
+            return result.join('\n')
+          }
+          const text = attached && !item.closed ? await withFiles() : lines.join('\n')
           // Codex takes one entry a prompt (alongside), so what is typed is this entry's.
           const typed = verifyDelivery && !continuation && !entry.receipt ? codexTyped(text, item.session, at) : null
           if (typed && !holdCodexDelivery(entry, now, typed)) return
@@ -982,6 +996,7 @@ export function startScheduler({
           const may = () =>
             !batch.some(stale) && batch.every(e => !e.asked || !isConfirm(e.asked) || confirmPermits(e.key, e.asked))
           r = await send(deps, { ...item, sleeping: false, pane }, text, {
+            ...(attached && item.closed && { prepareText: withFiles }),
             ...(batch.some(e => e.asked || e.decision !== undefined) && { stillOpen: may }),
             free: !!entry.idle,
             draft: true,
@@ -1260,6 +1275,7 @@ export function startScheduler({
     const r = await via.send(entry.key, text, {
       // An owner service's answer (#1402) keeps one id over all its tries: a reply lost on the way, and
       // the node answers the next one without typing it again.
+      ...(entry.attachments && { attachments: entry.attachments }),
       requestId: entry.asked ? entry.id : `${entry.id}-${entry.next}`,
       idle: !!entry.idle,
       noWake: entry.noWake === true,

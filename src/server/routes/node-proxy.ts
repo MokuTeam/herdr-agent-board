@@ -28,6 +28,7 @@
 import { randomUUID } from 'node:crypto'
 import { isRecord } from '../../adapters/json-store.ts'
 import { knobMs } from '../../adapters/pacing.ts'
+import { pushAttachments } from '../../adapters/send-files.ts'
 import { AGY_AGENT, isAgyItem, isAgySession } from '../../core/agy.ts'
 import { busyForIdle } from '../../core/board.ts'
 import { browserViewOn } from '../../core/browser-view.ts'
@@ -861,6 +862,14 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
       // An older board there would type a confirmation without asking whether it still stands (#1647).
       if (o.asked && isConfirm(o.asked) && link.view().status?.confirms !== true)
         return { ok: false, closed: true, error: t('svc.undelivered') }
+      let files: string[] | undefined
+      if (o.attachments?.length) {
+        try {
+          files = await pushAttachments(o.attachments, (p, init) => link.fetch(p, init))
+        } catch {
+          return { ok: false, error: t('msg.err.copy'), beforeSend: true }
+        }
+      }
       const verifyDelivery = o.verifyDelivery === true && isCodexItem(item) && !item.day
       const uncertain = { ok: false, deliveryUnknown: true, error: t('err.codexDeliveryUnknown') } as const
       const limit = AbortSignal.timeout(Math.min(sendMs(), o.continuationBudgetMs ?? Infinity))
@@ -872,6 +881,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
           text,
           session: item.session ?? null,
           requestId: o.requestId,
+          ...(files && { files, queuedFiles: true }),
           ...(o.draft && { draft: true }),
           ...(o.holdAtLimit && { holdAtLimit: true }),
           ...(o.asked && { answerTo: o.asked, ...(isConfirm(o.asked) && { confirm: true }) }),

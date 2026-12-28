@@ -331,6 +331,8 @@ export interface ThreadAskSettled {
 export interface ThreadCmdContext {
   /** Set for a session of a closed profile (#1642): what of the threads it may read and write. */
   closed?: ThreadsView | undefined
+  /** The calling session on this computer. Never take this folder from the command. */
+  closedFolder?: () => Promise<string>
   /** A node of an older board (#1402): its --service-ok does not count. */
   noServiceOk?: boolean
   /** Nor its --service-confirm. */
@@ -488,6 +490,21 @@ export async function threadCmd(rest: readonly string[], ctx: ThreadCmdContext):
           'closed',
           `board thread ${sub}${flag ? ` ${flag}` : ''}: not available to sessions of this profile`,
         )
+    }
+    if (ctx.closedFolder) {
+      const at = fileArgs(sub, args)
+      if (at.length) {
+        try {
+          const { stageFiles } = await import('../adapters/incoming.ts')
+          const paths = stageFiles(
+            at.map(i => args[i] as string),
+            await ctx.closedFolder(),
+          )
+          for (const [n, i] of at.entries()) args[i] = paths[n] as string
+        } catch {
+          throw new ThreadError('file', 'attachment unavailable')
+        }
+      }
     }
     // On a node every command goes to the master, which holds the threads (#508): this computer's
     // database is not opened. Without `node` the command runs here, as it always has.
@@ -1178,7 +1195,34 @@ class Run {
 
   async resolveFiles(entries: readonly ThreadEntry[]): Promise<(f: ThreadFile) => string> {
     const map = new Map<string, string>()
-    if (this.ctx.resolveFile) {
+    if (this.ctx.closed && entries.some(e => e.files?.length)) {
+      try {
+        const { incomingFile, readAttachment } = await import('../adapters/incoming.ts')
+        const { stateDir } = await import('../adapters/paths.ts')
+        const cwd = await this.ctx.closedFolder?.()
+        const state = this.ctx.state ?? stateDir()
+        for (const e of entries) {
+          for (const f of e.files ?? []) {
+            if (
+              !f.ref.startsWith(`thread-files/${e.thread}/${e.id.slice(0, 8)}-`) ||
+              f.ref.split('/').length !== 3 ||
+              f.ref.includes('\\')
+            )
+              throw new Error()
+            if (this.ctx.resolveFile) {
+              map.set(f.ref, await this.ctx.resolveFile(f, filePath(f.ref, state)))
+              continue
+            }
+            if (!cwd) throw new Error()
+            const bytes = readAttachment(filePath(f.ref, state), state)
+            if (bytes.length !== f.size) throw new Error()
+            map.set(f.ref, incomingFile(cwd, f.name, bytes, f.ref))
+          }
+        }
+      } catch {
+        throw new ThreadError('file', 'attachment unavailable')
+      }
+    } else if (this.ctx.resolveFile) {
       for (const e of entries) {
         for (const f of e.files ?? []) {
           if (!map.has(f.ref)) map.set(f.ref, await this.ctx.resolveFile(f, filePath(f.ref, this.ctx.state)))

@@ -1158,6 +1158,13 @@ async function replyFromNode(
   return answer?.state === 'answered' && answer.code === 0 ? { code: 0, out: ['ok · reply queued'], err: [] } : failed
 }
 
+async function closedFolder(view: ClosedView): Promise<string> {
+  const item = (await closedItems(view)).find(i => i.key === view.self)
+  if (!item) throw new Error('attachment unavailable')
+  const { launchFolder } = await import('../adapters/incoming.ts')
+  return launchFolder(item)
+}
+
 /** Shared implementation of `board send` (#619, #1035, #1126) and MCP `SendMessage` (#628). */
 async function sendOnce(
   to: string,
@@ -1177,9 +1184,17 @@ async function sendOnce(
   // A closed profile (#1642) answers an address it was given, once, or writes to its own profile.
   let answers: string | null = null
   if (closed) {
+    if (files.length) {
+      try {
+        const { stageFiles } = await import('../adapters/incoming.ts')
+        files = stageFiles(files, await closedFolder(closed))
+      } catch {
+        return { code: 1, out: [], err: ['board send: attachment unavailable'] }
+      }
+    }
     // On a node the master holds the addresses and the sessions: it is asked only when it says it
     // holds this profile to its own.
-    if (node && isReply(to.trim())) return replyFromNode(to.trim(), message, closed.self, config)
+    if (node && isReply(to.trim()) && !files.length) return replyFromNode(to.trim(), message, closed.self, config)
     if (node && !readMasterFlags()?.closedRule)
       return { code: 1, out: [], err: ["board send: the main board's version cannot hold this profile to its own yet"] }
     if (!node) answers = peekReply(to.trim(), closed.self)
@@ -1211,7 +1226,7 @@ async function sendOnce(
           const hits = A.matching(JSON.parse(checked.out.join('\n')) as AgentView[], to).filter(
             t => !t.self && t.key !== `@${node.id}:${s.key}`,
           )
-          sameDevice = hits.length === 1 && hits[0]?.device === node.id
+          sameDevice = hits.length === 1 && hits[0]?.device === node.id && !hits[0]?.closed && !closed
         } catch {}
       }
       const paths = stated.items.map(i => i.abs)
@@ -1259,7 +1274,17 @@ async function sendOnce(
   const make = (msg: string) => A.planSend({ targets, to: answers ?? to, message: msg, from, own, now })
   let plan = make(message)
   if ('error' in plan) return { code: 1, out: [], err: [plan.error] }
-  if (files.length) {
+  let attachments: string[] | undefined
+  if (files.length && toItem(body, plan.target.key)?.closed) {
+    const msgErr = A.checkSendFilesMessage(message)
+    if (msgErr) return { code: 1, out: [], err: [msgErr] }
+    try {
+      const { stageFiles } = await import('../adapters/incoming.ts')
+      attachments = closed ? [...files] : stageFiles(files)
+    } catch {
+      return { code: 1, out: [], err: ['board send: attachment unavailable'] }
+    }
+  } else if (files.length) {
     const { packSendBundle, postUpload, statSendFiles } = await import('../adapters/send-files.ts')
     let delivered: string[]
     let slot = ''
@@ -1289,6 +1314,7 @@ async function sendOnce(
     plan = make(A.appendSendFiles(message, delivered, slot || undefined))
     if ('error' in plan) return { code: 1, out: [], err: [plan.error] }
   }
+  if (attachments) Object.assign(plan.entry, { attachments })
   const target = plan.target.key
   // The one answering an address hears nothing of who it was; one writing to a closed session, that it is.
   const sent = answers ? () => 'ok · reply queued' : (line: string) => line + closedWarning(body, target, s.key)
@@ -1300,7 +1326,13 @@ async function sendOnce(
     const to = plan.target
     const prompt = promptOf(veiledEntry({ ...plan.entry, id: '' }, toItem(body, to.key)), now)
     const port = typeof config.port === 'number' ? config.port : 12422
-    const r = await deliverUrgent({ target: plan.target, prompt, port, offline: A.offlineDevices(body) })
+    const r = await deliverUrgent({
+      target: plan.target,
+      prompt,
+      port,
+      ...(attachments && { attachments }),
+      offline: A.offlineDevices(body),
+    })
     if (r.ok) return { code: 0, out: [sent(A.typedNowLine(plan.target, own))], err: [] }
     if (!r.queue) return { code: 1, out: [], err: [r.error] }
     addEntry(plan.entry)
@@ -5902,6 +5934,7 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
   const view = closed
   return {
     ...context,
+    closedFolder: () => closedFolder(view),
     findSession: async word => {
       const w = word.toLowerCase()
       const all = await closedItems(view)

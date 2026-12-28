@@ -427,3 +427,11 @@ test("the profile there goes by each device's map of the master's ids", () => {
   expect(profileOn(devices, 'server-1', 'server-2', 'w1')).toBe('work')
   expect(profileOn(devices, 'server-2', 'server-1', 'work')).toBe('w1')
 })
+
+test('#1693 a queued attachment follows its session via the master without losing the file', () => {
+  const entry = { id: 'abc123', key: S, text: 'hello', next: 12, attachments: ['/uploads/photo.png'] }
+  const carried = entriesToCarry([entry], S)
+  expect(carried).toEqual([])
+  expect(masterEntriesToRekey([entry], S, carried, true)).toEqual([entry])
+  expect(rekeyMovedEntry(entry, S, `@node:${S}`)?.attachments).toEqual(entry.attachments)
+})

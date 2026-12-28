@@ -210,6 +210,7 @@ export const isOtherAgent = (t: Pick<Target, 'device' | 'agent'>): boolean =>
 
 /** JSON-friendly view of a reachable target for `board agents --json`. */
 export interface AgentView {
+  closed?: boolean
   key: string
   name: string
   /** Every name it answers to: the card's and the automatic one (#639: a node matches by them). */
