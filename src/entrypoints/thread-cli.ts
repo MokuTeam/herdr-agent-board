@@ -1196,13 +1196,14 @@ class Run {
   async resolveFiles(entries: readonly ThreadEntry[]): Promise<(f: ThreadFile) => string> {
     const map = new Map<string, string>()
     if (this.ctx.closed && entries.some(e => e.files?.length)) {
-      try {
-        const { incomingFile, readAttachment } = await import('../adapters/incoming.ts')
-        const { stateDir } = await import('../adapters/paths.ts')
-        const cwd = await this.ctx.closedFolder?.()
-        const state = this.ctx.state ?? stateDir()
-        for (const e of entries) {
-          for (const f of e.files ?? []) {
+      const { incomingFile, readAttachment } = await import('../adapters/incoming.ts')
+      const { stateDir } = await import('../adapters/paths.ts')
+      const state = this.ctx.state ?? stateDir()
+      const cwd = await this.ctx.closedFolder?.().catch(() => undefined)
+      for (const e of entries) {
+        for (const f of e.files ?? []) {
+          // A missing attachment must neither hide its entry nor expose the master's path.
+          try {
             if (
               !f.ref.startsWith(`thread-files/${e.thread}/${e.id.slice(0, 8)}-`) ||
               f.ref.split('/').length !== 3 ||
@@ -1217,10 +1218,10 @@ class Run {
             const bytes = readAttachment(filePath(f.ref, state), state)
             if (bytes.length !== f.size) throw new Error()
             map.set(f.ref, incomingFile(cwd, f.name, bytes, f.ref))
+          } catch {
+            map.set(f.ref, 'attachment unavailable')
           }
         }
-      } catch {
-        throw new ThreadError('file', 'attachment unavailable')
       }
     } else if (this.ctx.resolveFile) {
       for (const e of entries) {

@@ -833,6 +833,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
       'Input box holds unsent text · {n} messages wait',
     ],
     'card.promptHeldHint': 'The board never clears or sends that text: send or clear it in the terminal',
+    'sched.attachment.told':
+      'Message {id} is still queued because the board could not copy its attachment. The board will retry automatically',
     'sched.held.told': [
       'Your {n} message to {name} waits: its input box has held the same unsent text for {min} min. The board does not clear or send that text; ask its owner to send or clear it, and yours goes in by itself',
       'Your {n} messages to {name} wait: its input box has held the same unsent text for {min} min. The board does not clear or send that text; ask its owner to send or clear it, and yours go in by themselves',
@@ -1743,6 +1745,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
       'В поле ввода недописанный текст · ждут {n} сообщений',
     ],
     'card.promptHeldHint': 'Доска этот текст не стирает и не отправляет: отправь или очисти его в терминале',
+    'sched.attachment.told':
+      'Доска не смогла скопировать вложение. Сообщение {id} осталось в очереди, доска повторит отправку автоматически',
     'sched.held.told': [
       'Твоё {n} сообщение для {name} ждёт: в его поле ввода уже {min} мин один и тот же недописанный текст. Доска его не стирает и не отправляет; попроси владельца отправить или очистить его, и твоё уйдёт само',
       'Твои {n} сообщения для {name} ждут: в его поле ввода уже {min} мин один и тот же недописанный текст. Доска его не стирает и не отправляет; попроси владельца отправить или очистить его, и твои уйдут сами',

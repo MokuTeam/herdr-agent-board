@@ -6,13 +6,23 @@ import {
   readFileSync,
   statSync,
   symlinkSync,
+  unlinkSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs'
 import { join } from 'node:path'
 import { serveBoard } from '../support/board-server.ts'
-import { sandbox, until } from '../support/sandbox.ts'
-import { card, herdrAwake, projectDir, SID, stateDir, transcript, twoProfiles } from '../support/sleeper-fixtures.ts'
+import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
+import {
+  card,
+  herdrAwake,
+  projectDir,
+  SID,
+  scheduleDir,
+  stateDir,
+  transcript,
+  twoProfiles,
+} from '../support/sleeper-fixtures.ts'
 
 async function fixture(closed = true) {
   const box = await sandbox()
@@ -24,7 +34,7 @@ async function fixture(closed = true) {
   card(box, work)
   herdrAwake(box, other)
   const profiles = list.map(p => ({ ...p, closed: closed && p.id === 'work' }))
-  const { url } = await serveBoard(box, { profiles })
+  const { url } = await serveBoard(box, { profiles, scheduleTickSec: 0.3 })
   await until(async () => {
     const { items } = (await (await fetch(`${url}/api/board`)).json()) as { items: { key: string; closed?: boolean }[] }
     return items.some(i => i.key === SID && !!i.closed === closed)
@@ -128,10 +138,10 @@ test('#1693 board send --file uses a snapshot and resolves it at delivery', asyn
   expect(readFileSync(notified, 'utf8')).toBe('changed')
 }, 20000)
 
-test('#1693 the destination node resolves the queued attachment in its own project', async () => {
+async function nodeFixture() {
   const { nodePair } = await import('../support/node-pair.ts')
   const { master, nodes } = await nodePair({
-    masterCfg: { threads: true },
+    masterCfg: { threads: true, scheduleTickSec: 0.3 },
     masterPanes: () => [],
     panes: (_, box) => [
       { pane_id: 'p1', agent: 'claude', agent_session: { value: SID }, agent_status: 'idle', cwd: projectDir(box) },
@@ -159,6 +169,11 @@ test('#1693 the destination node resolves the queued attachment in its own proje
     join(dir, 'config.json'),
     JSON.stringify({ language: 'en', threads: true, port: Number(new URL(master.url).port) }),
   )
+  return { master, node, key }
+}
+
+test('#1693 the destination node resolves the queued attachment in its own project', async () => {
+  const { master, node, key } = await nodeFixture()
   const file = join(master.box.dir, 'shot.png')
   writeFileSync(file, 'remote')
   const result = await master.box.run('cli', {
@@ -186,4 +201,64 @@ test('#1693 the destination node resolves the queued attachment in its own proje
   expect(copy.startsWith(join(projectDir(node.box), '.board-incoming'))).toBe(true)
   expect(readFileSync(copy, 'utf8')).toBe('remote')
   expect(await show()).toBe(copy)
+  // A node predating project copies returns only the inaccessible upload path.
+  node.proxy.intercept = async (_, path) =>
+    path === '/api/upload' ? Response.json({ ok: true, path: '/uploads/hidden.png' }) : null
+  expect(await show()).toBe('attachment unavailable')
+}, 30000)
+
+// Two due entries in the same minute, a real scheduler and a sender that stays
+// off the board so its notices can be counted in the queue.
+async function brokenCopy(queue: Sandbox, target: Sandbox, key: string) {
+  const incoming = join(projectDir(target), '.board-incoming')
+  writeFileSync(incoming, 'occupied')
+  const dir = scheduleDir(queue)
+  const uploads = join(stateDir(queue), 'uploads')
+  mkdirSync(uploads, { recursive: true })
+  const shot = join(uploads, 'photo.png')
+  writeFileSync(shot, 'image')
+  const from = { key: 'aaaaaaaa-1111-4111-8111-111111111111', name: 'Sender' }
+  const next = Math.floor(Date.now() / 60000) * 60000 - 1000
+  const save = (id: string, text: string, created: number, attachments?: string[]) =>
+    writeFileSync(
+      join(dir, `${id}.json`),
+      JSON.stringify({ id, created, next, key, text, attachments, from, by: 'agent', replyBy: 'board' }),
+    )
+  save('abcd01', 'with photo', next, [shot])
+  save('abcd02', 'plain message', next + 1)
+  const prompts = () =>
+    target
+      .calls()
+      .filter(c => c[1] === 'prompt')
+      .map(c => c[3])
+  const rejected = () => JSON.parse(readFileSync(join(dir, 'abcd01.json'), 'utf8'))
+  await until(() => !!rejected().tried, 10000)
+  const first = rejected().tried
+  await until(() => rejected().tried > first, 10000)
+  expect(prompts()).toHaveLength(1)
+  expect(prompts()[0]).toContain('plain message')
+  expect(prompts()[0]).not.toContain('with photo')
+  const notices = () =>
+    readdirSync(dir)
+      .filter(f => /^[a-f0-9]{6}\.json$/.test(f))
+      .map(f => JSON.parse(readFileSync(join(dir, f), 'utf8')))
+      .filter(e => e.key === from.key)
+  expect(notices()).toHaveLength(1)
+  expect(notices()[0].text).toContain('attachment')
+  expect(notices()[0].text).not.toContain(shot)
+  unlinkSync(incoming)
+  await until(() => prompts().length === 2, 10000)
+  expect(prompts()[1]).toContain('with photo')
+  expect(prompts()[1]).toContain(incoming)
+  expect(notices()).toHaveLength(1)
+}
+
+test('#1693 a failed copy lets plain messages through and notifies the sender once locally', async () => {
+  const { box } = await fixture()
+  await brokenCopy(box, box, SID)
+}, 30000)
+
+test('#1693 a failed copy lets plain messages through and notifies the sender once on a node', async () => {
+  const { master, node, key } = await nodeFixture()
+  await brokenCopy(master.box, node.box, key)
 }, 30000)

@@ -867,7 +867,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
         try {
           files = await pushAttachments(o.attachments, (p, init) => link.fetch(p, init))
         } catch {
-          return { ok: false, error: t('msg.err.copy'), beforeSend: true }
+          return { ok: false, error: t('msg.err.copy'), code: 'file', beforeSend: true }
         }
       }
       const verifyDelivery = o.verifyDelivery === true && isCodexItem(item) && !item.day
@@ -918,6 +918,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
       return {
         ok: false,
         error: typeof a.error === 'string' && a.error ? a.error : `HTTP ${res.status}`,
+        ...(a.code === 'file' && { code: 'file' as const }),
         ...(res.status === 404 && { gone: true }),
         ...(a.busy === true && { busy: true }),
         ...(a.dialog === true && { dialog: true }),
