@@ -747,6 +747,43 @@ test('read only (--reap-dry): a session file that does not read is neither set a
   expect(w.log).toEqual([])
 })
 
+test('#1689 a closed-profile refusal returns the start place immediately and keeps the sleeper', async () => {
+  const pane = shellPane('w1:p1')
+  const at = Date.now() - HOUR
+  const w = world({
+    panes: [pane],
+    shells: { 'w1:p1': 'pwsh.exe' },
+    sessions: f => ({
+      'w1:p1': { session: SID, name: 'Billing', seen_at: at, slept_at: at, profileDir: f.work, profile: 'work' },
+    }),
+  })
+  for (const p of w.set.list) if (p.id === 'work') p.closed = true
+  const error = 'board resume: not available to sessions of this profile'
+  w.io.on(
+    c => c[1] === 'run',
+    c => {
+      w.io.screens['w1:p1'] = `${c[3]}\nboard: ${error}`
+    },
+  )
+  let released = 0
+  const startGate: StartGate = {
+    async take() {
+      return { ok: true, release: () => void released++ }
+    },
+  }
+  const engine = createWakeEngine({ ...w.deps, startGate })
+  const start = w.clock.at
+  expect(await engine.wake(SID)).toMatchObject({ ok: false, error })
+  expect(released).toBe(1)
+  expect(w.clock.at - start).toBeLessThan(5000)
+  expect(readSessions(w.file)['w1:p1']?.slept_at).toBe(at)
+  expect(w.log).toContain(`Billing did not wake: ${error}`)
+  // The Wake button calls the engine directly, including after a refusal.
+  startsOnRun(w.io, pane, w.work, { id: SID, name: 'Billing', n: 1 })
+  expect(await engine.wake(SID)).toMatchObject({ ok: true })
+  expect(released).toBe(2)
+})
+
 test('#1207: a wake takes its turn at the start gate; refused there, nothing is typed and the reason comes back', async () => {
   const pane = shellPane('w1:p1')
   const at = Date.now() - HOUR

@@ -92,6 +92,47 @@ function workSleeper(box: Sandbox) {
   return { cwd, list }
 }
 
+test('#1689 a temporary failure retries, a refused resume waits in the queue for a manual wake', async () => {
+  const box = await sandbox()
+  const { cwd, list } = workSleeper(box)
+  herdrAsleep(box, cwd)
+  const error = 'board resume: not available to sessions of this profile'
+  let tries = 0
+  const wake = await fakeWake({
+    sleeping: [{ session: SID, pane: 'p1', name: 'Report', slept_at: new Date().toISOString() }],
+    wake: () => ({ ok: false, error: ++tries === 1 ? 'it did not start in time' : error }),
+  })
+  wakeRuns(box)
+  put(box, { id: 'eeee01', text: 'check the build' })
+  const start = () => scheduler(box, { wake: { enabled: true, port: wake.port }, profiles: list }, boardOnPath(box))
+  const first = await start()
+  const entry = () => read(box, 'eeee01')
+  await until(() => tries >= 2 && String(entry()?.why).includes(error))
+  const tried = entry()?.tried
+  await until(() => entry()?.tried !== tried)
+  assert.equal(tries, 2)
+  assert.ok(String(entry()?.why).includes(error))
+  assert.deepEqual(prompts(box), [])
+  assert.equal(entry()?.stuck, true)
+  first.kill()
+  await first.exited
+  await start()
+  await until(() => tries >= 3 && !entry()?.claim)
+  const afterUpdate = entry()?.tried
+  await until(() => entry()?.tried !== afterUpdate)
+  assert.equal(tries, 3)
+  put(box, { id: 'eeee02', text: 'new message', created: Date.now(), idle: true })
+  await until(() => String(read(box, 'eeee02')?.why).includes(error))
+  const afterMessage = read(box, 'eeee02')?.tried
+  await until(() => read(box, 'eeee02')?.tried !== afterMessage)
+  assert.equal(tries, 4)
+  herdrAwake(box, cwd)
+  wake.sleeping = []
+  await until(() => prompts(box).length === 2, 20000)
+  assert.deepEqual(prompts(box).sort(), ['[board reminder] check the build', '[board reminder] new message'])
+  assert.equal(tries, 4)
+})
+
 test('a reminder for a sleeper waits while wake is slow, and is not counted missed past scheduleWaitMin', async () => {
   const box = await sandbox()
   const { cwd, list } = workSleeper(box)

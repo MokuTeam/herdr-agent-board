@@ -142,6 +142,8 @@ export interface WakeEngineDeps {
   homes: ProfileHomes
   /** defaultDeps(cfg).profiles */
   profiles(): ProfileSet
+  /** From the live config, without a fresh profile discovery for non-Claude agents. */
+  closedProfiles?(): boolean
   /** Live: read again at each use. */
   settings(): WakeConfig
   sessionsFile: string
@@ -1336,7 +1338,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     const timeoutMs = deps.settings().wakeTimeoutSec * 1000
     let outcome: PiWakeOutcome
     try {
-      outcome = await wakePi(piOps, s, snap, { ...timing, timeoutMs })
+      outcome = await wakePi(piOps, s, snap, { ...timing, closedProfiles: deps.closedProfiles?.() === true, timeoutMs })
     } catch (err) {
       deps.log(`${s.name} (pi) did not wake: ${messageOf(err)}`)
       throw err
@@ -1509,7 +1511,11 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     const timeoutMs = deps.settings().wakeTimeoutSec * 1000
     let outcome: AgyWakeOutcome
     try {
-      outcome = await wakeAgy(agyOps, s, snap, { ...timing, timeoutMs })
+      outcome = await wakeAgy(agyOps, s, snap, {
+        ...timing,
+        closedProfiles: deps.closedProfiles?.() === true,
+        timeoutMs,
+      })
     } catch (err) {
       deps.log(`${s.name} (agy) did not wake: ${messageOf(err)}`)
       throw err
@@ -1640,7 +1646,11 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     try {
       let outcome: AgyWakeOutcome
       try {
-        outcome = await wakeAgy(codexIO(), s, snap, { ...timing, timeoutMs: deps.settings().wakeTimeoutSec * 1000 })
+        outcome = await wakeAgy(codexIO(), s, snap, {
+          ...timing,
+          closedProfiles: deps.closedProfiles?.() === true,
+          timeoutMs: deps.settings().wakeTimeoutSec * 1000,
+        })
       } catch (err) {
         deps.log(`${s.name} (codex) did not wake: ${messageOf(err)}`)
         throw err
@@ -2043,7 +2053,15 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     const timeoutMs = deps.settings().wakeTimeoutSec * 1000
     const { resumeLarge } = deps.settings()
     const name = entry.name || entry.title
-    const o = { ...timing, timeoutMs, platform, fresh, resumeLarge, name }
+    const o = {
+      ...timing,
+      closedProfiles: set.list.some(p => p.closed === true),
+      timeoutMs,
+      platform,
+      fresh,
+      resumeLarge,
+      name,
+    }
     const outcome = await wakeInPane(deps.herdr, target, o)
     if (outcome.ok) await awaken(pane)
     return outcome
@@ -2061,7 +2079,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     } catch (err) {
       if (!isFreed(sessions[entry.session])) throw err
     }
-    if (outcome?.ok || !isFreed(sessions[entry.session])) return outcome as WakeOutcome
+    if (outcome?.ok || outcome?.why === 'refused' || !isFreed(sessions[entry.session])) return outcome as WakeOutcome
     return wakeFreed(entry.session, set)
   }
 

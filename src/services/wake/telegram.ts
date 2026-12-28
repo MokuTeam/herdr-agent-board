@@ -225,6 +225,12 @@ export function notWoken(
       return BLOCKED
     case 'away':
       return AWAY
+    case 'refused':
+      log(`cannot wake the session in ${pane}: ${woke.error}`)
+      return {
+        skip: true,
+        note: 'Профиль не разрешил запуск. Разбудите сессию на её карточке. Сообщение ждёт в очереди.',
+      }
     case 'line':
       log(`cannot wake the session in ${pane}: ${woke.error}`)
       return missing(topic)
