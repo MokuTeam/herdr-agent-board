@@ -9,6 +9,9 @@
 // JSON-RPC 2.0, one message a line on stdin and stdout; stdout carries nothing else, logs go to
 // stderr. Methods: initialize, notifications/initialized, ping, tools/list, tools/call.
 
+/** The most of a child's output kept, per stream. */
+export const OUT_MAX = 256 * 1024
+
 /** One run of `board thread <argv>`: its exit code and the lines it printed. */
 export interface ThreadRun {
   code: number
@@ -174,7 +177,7 @@ export const targetWord = (v: unknown, name: string): string | undefined => {
   return s
 }
 
-const count = (v: unknown, name: string): string | undefined => {
+export const count = (v: unknown, name: string): string | undefined => {
   if (v === undefined || v === null) return undefined
   if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 0) throw new Bad(`${name} must be a whole number`)
   return String(v)

@@ -573,3 +573,79 @@ test('#854 board team channel delete|leave: resolves channel ref, handles passke
     server.stop(true)
   }
 })
+
+test('#1687 --since follows position, with only shown addresses seen and held messages still blocking read', async () => {
+  const { enterSandbox, sandbox } = await import('../support/sandbox.ts')
+  enterSandbox(await sandbox())
+  const marks: unknown[] = []
+  const lines: Record<string, unknown>[] = [
+    { dir: 'out', id: Q, text: 'first', ownAddressed: true, ts: '2026-02-02' },
+    { dir: 'in', id: R, text: null, held: true, ts: '2026-02-03' },
+    { dir: 'out', id: M, text: 'last', ownAddressed: true, ts: '2026-02-01', replyTo: Q },
+  ]
+  const server = Bun.serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    async fetch(req) {
+      if (req.method === 'POST') {
+        marks.push(await req.json())
+        return Response.json({ ok: true })
+      }
+      return Response.json(new URL(req.url).pathname.endsWith('/general') ? { thread: {}, lines } : {})
+    },
+  })
+  try {
+    const self = async () => ({ key: 'pane-p1' })
+    const run = (...args: string[]) =>
+      teamAgents('thread', ['team', ...args], {
+        webPort: server.port as number,
+        roster: [],
+        self,
+        find: self,
+        node: true,
+      })
+    const text = await run('--since', R.slice(0, 8), '--read')
+    expect(text).toContain('not marked read')
+    expect(text).toContain("answers this board's message 9f8e7d6c")
+    expect(text).toContain('| last')
+    expect(marks).toEqual([
+      { thread: 'team/general', upTo: expect.any(Number), session: 'pane-p1', seen: [M], seenOnly: true },
+    ])
+    expect(JSON.parse(await run('--since', M, '--json')).lines).toEqual([])
+    await expect(run('--since', 'deadbeef', '--read')).rejects.toThrow('no message')
+    await expect(run('--last', '-1')).rejects.toThrow('--last')
+    await expect(run('--', '--last', '1')).rejects.toThrow('usage')
+    await expect(run('--since', '--read')).rejects.toThrow('message')
+    lines.push({ dir: 'out', id: Q, text: 'end', ts: '2026-02-01', ownAddressed: true })
+    await expect(run('--since', Q)).rejects.toThrow('more than one')
+    expect(marks).toHaveLength(1)
+    lines.splice(3, 1, { dir: 'draft', text: 'pending', ts: '2026-01-01' })
+    const last = JSON.parse(await run('--last', '1', '--json'))
+    expect(last).toMatchObject({ omitted: 2, lines: [{ dir: 'out', id: M }, { dir: 'draft' }] })
+    expect(JSON.parse(await run('--last', '0', '--json'))).toMatchObject({ omitted: 3, lines: [{ dir: 'draft' }] })
+    // Even when the link also drops a draft, only the three messages count as omitted.
+    lines.splice(3, 0, { dir: 'draft', text: 'a\n'.repeat(1998) })
+    expect((await run()).split('\n')[0]).toContain('3 earlier messages left out')
+    lines.splice(0, lines.length, {
+      dir: 'out',
+      id: M,
+      text: `${'a\n'.repeat(1998)}end`,
+      ts: '2026-02-01',
+      ownAddressed: true,
+    })
+    expect((await run()).endsWith('end')).toBe(true)
+    // Under the character limit but over the door's 8 MiB after UTF-8 encoding.
+    const wide = '文'.repeat(3950)
+    for (let i = 0; i < 720; i++) lines.unshift({ dir: 'in', id: String(i), text: wide, ts: '2026-02-01', held: false })
+    const json = await run('--json')
+    const data = JSON.parse(json)
+    expect(data.omitted).toBeGreaterThan(0)
+    expect(data.omitted + data.lines.length).toBe(lines.length)
+    expect(data.lines.at(-1).id).toBe(M)
+    expect(Buffer.byteLength(JSON.stringify({ code: 0, out: json.split('\n'), err: [] }))).toBeLessThanOrEqual(
+      8 * 1024 * 1024,
+    )
+  } finally {
+    server.stop(true)
+  }
+})

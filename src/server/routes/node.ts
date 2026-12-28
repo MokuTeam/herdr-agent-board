@@ -17,6 +17,7 @@ import { isCodexSession, sameCodexRun } from '../../core/codex.ts'
 import { t } from '../../core/lang.ts'
 import { RELAY_ANSWER_MAX, RELAY_CHUNK_MAX } from '../../core/master-relay.ts'
 import { AGY_CONTINUATION_RECEIPT, CODEX_DELIVERY_RECEIPT, CODEX_NOW } from '../../core/node-door.ts'
+import { MAX_RESULT_BYTES } from '../../core/node-uplink.ts'
 import {
   MAX_BRIDGE_RESPONSE_BYTES,
   MAX_BRIDGE_STREAM_BATCH_BYTES,
@@ -190,9 +191,6 @@ async function bytesUpTo(req: Request, max: number): Promise<Uint8Array | null> 
   }
   return out
 }
-
-/** A call's result: more than the board's usual 192 KB of JSON (a thread shown whole), and still bounded. */
-const MAX_RESULT_BYTES = 8 * 1024 * 1024
 
 export function nodeDoorRoutes(o: NodeDoorSources): Route[] {
   const bundle = o.bundle

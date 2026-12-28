@@ -258,8 +258,10 @@ export function teamSource(deps: TeamDeps): TeamSource {
     try {
       await ownerPost(path, body)
     } catch (err) {
-      if (!(err instanceof ApiError && err.reply.error === 'cancelled'))
-        deps.toast(confirmError(err, deps.t()) ?? errorText(err, deps.t()), true)
+      const code = err instanceof ApiError ? err.reply.error : undefined
+      // An alias that is held says who holds it (#1662), not its code.
+      const held = code === 'alias_taken' || code === 'alias_service' ? deps.t()(`team.err.${code}`) : null
+      if (code !== 'cancelled') deps.toast(held ?? confirmError(err, deps.t()) ?? errorText(err, deps.t()), true)
     }
     void load()
   }

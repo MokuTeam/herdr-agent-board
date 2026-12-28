@@ -4145,12 +4145,24 @@ unmute it what came in meanwhile and is not read counts again.
 
 ```
 board team inbox [--unread] [--json]      # the threads, the latest first, with their unread counts
-board team thread <ref> [--json] [--read] # one thread, a peer's text framed as data from that person
+board team thread <ref> [--last <n>] [--since <message>] [--json] [--read]
 board team watch [--json] [--every <s>]   # a line per thread with new messages, as they come
 board team wait [--timeout <s>] [--json]  # until a thread this session handles or was addressed in has unread messages
 board team drafts                         # agents' drafts waiting for you: thread, time, file, why
 board team agents [<name>]                # the agents teammates let you address, as @name.code
 ```
+
+Use `--last 10` for the last ten messages or `--since 9f8e7d6c` for those after a message in the
+thread. The ref is the one next to the time. If you give both, `--since` wins. An unknown or
+ambiguous ref is an error. The MCP `team` tool takes `last` and `since` on `thread` too.
+Waiting drafts follow the messages and count toward neither `--last` nor the number left out.
+
+On a node or through MCP, a long thread starts with the number of earlier messages left out and
+the command for reading them in the main board's terminal. JSON stays one document (`omitted` and
+`more`, with one message per line on a node when needed). If the limit hides unread messages,
+`--read` leaves the thread unread. An explicit `--last` or `--since` with `--read` marks the thread
+read and reports how many unread messages were skipped (`unreadOmitted`). A message held back
+for a changed key still prevents marking the thread read.
 
 **Addressing a teammate's agent (#832).** What you already share decides it: with Agents on for a
 person, every session in a lane you share with them is in their list, by its handle. A handle is the
@@ -4181,7 +4193,8 @@ a letter or digit. Clear the field and save to withdraw it. Teammates who can al
 session can pick the alias after `@` or start a message with it. Their board expands it to
 `@YourName.handle`. It suppresses an alias when it matches a roster name or another published alias,
 ignoring case. The canonical address remains available and the owner's board still signs the
-agent's messages.
+agent's messages. A word another session holds cannot be saved as an alias; a session's word is
+free once it is archived, a service's once the service is removed from its list.
 
 `inbox` and `watch` never print a message's text, only a thread's ref (what `thread` takes) and who
 it is with. `inbox` adds a topic's title in quotes under a header (with `--json`, a note) that says

@@ -5,9 +5,10 @@
 // where no peer has Agents on sends, writes and routes exactly as before.
 import { afterEach, describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { writeCard } from '../../src/adapters/cards.ts'
-import { archiveDir, teamAgentsFile, teamDirectoryFile } from '../../src/adapters/paths.ts'
+import { configFile } from '../../src/adapters/config-file.ts'
+import { archiveDir, stateDir, teamAgentsFile, teamDirectoryFile } from '../../src/adapters/paths.ts'
 import { markRead, teamReadsFile } from '../../src/adapters/team-reads.ts'
 import {
   changeAgents,
@@ -1414,6 +1415,46 @@ describe('the drafts after a lane’s name is marked from one of them (#1676)', 
     } finally {
       delete lane.plainWords
     }
+  })
+})
+
+describe('the word of a service that is gone (#1662)', () => {
+  test('held while a saved list names the service, or the list cannot be read; free once it reads without it', async () => {
+    const w = await world()
+    shareWithAnna(w)
+    const owner = 'owner-service-11111111-1111-4111-8111-111111111111'
+    w.items.push({ key: 'service-bot', name: 'bot', category: 'acme' })
+    w.items.push({ key: owner, name: 'vesta', category: 'other' })
+    changeDirectoryState(d => {
+      d.handles['service-bot'] = 'bot'
+      d.handles[owner] = 'vesta'
+    })
+    const take = (word: string) => w.router.publishAlias('sess-acme', word)
+    const held = { ok: false, error: 'alias_service' } as const
+    const config = (text: string) => {
+      mkdirSync(dirname(configFile()), { recursive: true })
+      writeFileSync(configFile(), text)
+    }
+    const owners = (text: string) => {
+      mkdirSync(stateDir(), { recursive: true })
+      writeFileSync(join(stateDir(), 'owner-services.json'), text)
+    }
+    // No list, and lists that do not read, say nothing of who is gone.
+    expect([take('bot'), take('vesta')]).toEqual([held, held])
+    config('{ half')
+    owners('{ half')
+    expect([take('bot'), take('vesta')]).toEqual([held, held])
+    config(JSON.stringify({ team: { services: 'bot' } }))
+    expect(take('bot')).toEqual(held)
+    // Named, also with a lane the board takes no card from.
+    config(JSON.stringify({ team: { services: [{ key: 'service-bot', name: 'Bot', lane: 'No Such' }] } }))
+    owners(JSON.stringify([{ key: owner, name: 'vesta', hash: 'h' }]))
+    expect([take('bot'), take('vesta')]).toEqual([held, held])
+    // The lists read without them: the words are free, though their cards are still on show.
+    config(JSON.stringify({ team: {} }))
+    owners('[]')
+    expect([take('bot'), take('vesta')]).toEqual([{ ok: true }, { ok: true }])
+    expect(readDirectoryState().handles['service-bot']).toBe('bot-2')
   })
 })
 

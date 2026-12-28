@@ -60,6 +60,7 @@ import {
   isCallId,
   isRememberedCall,
   NOT_FROM_NODE,
+  RESULT_CHARS,
   RESULT_LINE_MAX,
   RESULT_LINES_MAX,
   refused,
@@ -183,8 +184,6 @@ const NONE_MS = 60_000
 /** A file within this long; a result posted within this long. */
 const FILE_MS = 60_000
 const POST_MS = 10_000
-/** A result's lines past this many characters are cut, so its body stays within what the door takes. */
-const RESULT_CHARS = 4 << 20
 /** The most characters of one event: a call is far smaller. */
 const MOST_EVENT_CHARS = 1 << 20
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -1231,6 +1230,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
       const line = await teamAgents(op, argv.slice(1), {
         webPort: port,
         roster: view.roster,
+        node: true,
         hideFilePaths: true,
         self: async () => ({
           key: who.key,

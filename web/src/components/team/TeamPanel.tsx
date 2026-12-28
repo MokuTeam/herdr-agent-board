@@ -7,7 +7,9 @@
 // lives (the panel stays mounted while it is closed, SidePanels.tsx).
 //
 // The data is hooks/useTeam.ts's; the board sends only its revision.
-import { useEffect, useRef, useState } from 'react'
+
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { shortReader } from '../../../../src/core/team-directory.ts'
 import { useHoldReload } from '../../hooks/useHoldReload.ts'
 import { type NewTopic, type SendFile, useTeam } from '../../hooks/useTeam.ts'
 import { uploadPlace, useThreadFiles } from '../../hooks/useThreadFiles.ts'
@@ -32,6 +34,7 @@ import { topicWork } from '../../models/work-share.ts'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
 import { Panel, type PanelBack } from '../panel/Panel.tsx'
 import { TeamList } from './TeamList.tsx'
+import { ShortAddresses } from './TeamMessage.tsx'
 import { TeamPeople } from './TeamPeople.tsx'
 import { TeamThread } from './TeamThread.tsx'
 
@@ -280,8 +283,24 @@ export interface TeamBodyProps {
   directory?: readonly PeerDirectory[]
 }
 
-/** The list and the thread on show (or People and agents); which of them a narrow panel shows is `data-pane`. */
+/** The team's panel body, its messages' leading addresses read short where an alias is seen (#1685). */
 export function TeamBody(props: TeamBodyProps) {
+  const { view, directory } = props
+  const exposed = props.agents?.exposed
+  // Kept until a list changes: a key typed in the box draws no message again.
+  const short = useMemo(
+    () => shortReader(view?.roster ?? [], view?.me, directory ?? [], exposed ?? []),
+    [view?.roster, view?.me, directory, exposed],
+  )
+  return (
+    <ShortAddresses value={short}>
+      <TeamSides {...props} />
+    </ShortAddresses>
+  )
+}
+
+/** The list and the thread on show (or People and agents); which of them a narrow panel shows is `data-pane`. */
+function TeamSides(props: TeamBodyProps) {
   const t = useT()
   const { view, selected, people = false, unread = {}, pending = [], visit = 0 } = props
   const unreadFrom = useUnreadFrom(selected, visit, unread, props.lines)

@@ -30,7 +30,10 @@ export function hostElements(node: unknown): Host[] {
     const props = propsOf(n.props)
     // A memo component is its inner function (#370's bubble text).
     const inner: unknown = typeof type === 'object' && type !== null ? Reflect.get(type, 'type') : type
-    if (type === Fragment) walk(props.children)
+    // A context's provider draws its children; a component here reads the context's default.
+    const provider =
+      typeof type === 'object' && type !== null && Reflect.get(type, '$$typeof') === Symbol.for('react.context')
+    if (type === Fragment || provider) walk(props.children)
     else if (typeof inner === 'function') walk(Reflect.apply(inner, undefined, [props]))
     else if (typeof type !== 'string') throw new Error('only host elements, fragments and function components')
     else {
