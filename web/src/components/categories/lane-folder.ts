@@ -6,7 +6,7 @@
 // empty for the next one. A folder not there is not added: the note under the field says why; nor,
 // for a sub-lane, one its lane or another of its sub-lanes has already.
 // Escape closes the list, then the columns, then empties the field and leaves it; it never closes
-// the panel. What it draws is the row's (CategoryRow.tsx, SubLanes.tsx).
+// the panel. What it draws is the row's (CategoryRow.tsx).
 import type { BoardCategory, BoardSubLane } from '../../../../src/core/payload.ts'
 import { laneLabel } from '../../../../src/core/sub-lanes.ts'
 import type { Translator } from '../../../../src/core/types.ts'

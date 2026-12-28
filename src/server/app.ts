@@ -1571,6 +1571,7 @@ export async function startServer({
         ...(f.todos && { todos: f.todos }),
         ...(f.decisions && { decisions: f.decisions }),
         ...(f.presence && { presenceMode: f.presence.mode }),
+        ...(f.subLanesDisabled && { subLanesDisabled: true as const }),
         ...(f.closedRule && { closedRule: true as const }),
         ...(f.closedOpen && { closedOpen: [...f.closedOpen] }),
       }

@@ -334,9 +334,8 @@ export function SettingsPanel({
             ...(owned.threads !== 'none' && { threadsCases: owned.threadsCases }),
             ...(owned.threads !== 'none' &&
               owned.threadsVerify !== undefined && { threadsVerify: owned.threadsVerify }),
-            subLanes: !!masterOwned?.on.includes('subLanes'),
           }
-        : { ...featuresNow(view), subLanes: view.subLanes === true }
+        : featuresNow(view)
       : null
   const compact = view?.compactDefault
   // Agent starts (#815): this computer's own limits; a board before them sends none.
@@ -962,18 +961,6 @@ export function SettingsPanel({
                         disabled={!canEdit}
                         label={t('set.journal')}
                         onToggle={() => pickFeature({ journal: !features.journal })}
-                      />
-                    </div>
-                    <div className="set-row">
-                      <div className="set-lbl">
-                        <b>{t('set.subLanes')}</b>
-                        <small>{t('set.subLanes.note')}</small>
-                      </div>
-                      <Switch
-                        checked={features.subLanes}
-                        disabled={!canEdit}
-                        label={t('set.subLanes')}
-                        onToggle={() => pickFeature({ subLanes: !features.subLanes })}
                       />
                     </div>
                   </>

@@ -3,7 +3,7 @@
 // into a single "+N more" menu button (picks.open); on phone widths (<= 760px), all lanes sit in a
 // smooth horizontal scrollable strip with edge fades. Also supports `folded` for single-picker mode.
 // An open group (#1701) shares one frame with its members and keeps the pick visible on either layout.
-// While sub-lanes are on (#1251), a lane's sub-lanes follow it as small secondary tabs.
+// A picked project shares that frame with its parts. All keeps the compact secondary tabs.
 import { Fragment, useLayoutEffect, useRef, useState } from 'react'
 import { useLaneFades } from '../hooks/useLaneFades.ts'
 import type { SegmentPicks } from '../hooks/useSegmentPicks.ts'
@@ -106,10 +106,10 @@ function fitGroups(el: HTMLElement, phone: boolean, last: string | undefined, st
     const gap = 2
     if (!phone && row.reduce((sum, node) => sum + natural(node) + gap, -gap) <= el.clientWidth) return null
 
-    const members = [...frame.querySelectorAll<HTMLElement>('[data-id]:not([data-group])')]
+    const members = [...frame.querySelectorAll<HTMLElement>('[data-id]:not([data-group],[data-parts])')]
     const selected = (b: HTMLElement) => b.classList.contains('on')
     const keep = members.find(b => b.dataset.id === last) ?? members.find(selected) ?? members[0]
-    const group = frame.querySelector<HTMLElement>('[data-group]')?.dataset.id
+    const group = frame.querySelector<HTMLElement>('[data-group],[data-parts]')?.dataset.id
     if (!keep || !group) return null
     const pins = row.filter(node => node.hasAttribute('data-pinned'))
     const others = row.length > 2 + pins.length
@@ -129,7 +129,8 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
   const t = useT()
   const control = useRef<HTMLDivElement>(null)
   const [visibleCount, setVisibleCount] = useState<number | null>(null)
-  const grouped = options?.some(o => o.group)
+  const project = options?.find(o => o.parts)
+  const grouped = !!project || options?.some(o => o.group)
   const pinCount = options?.filter(o => o.alwaysShow).length ?? 0
   const stacked = !!(twoRows && grouped && !folded)
   const framed = !stacked && !!options?.some(o => o.memberOf)
@@ -235,7 +236,10 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
   const openId = stacked
     ? [...picked]
         .reverse()
-        .map(id => options?.find(o => o.id === id)?.memberOf)
+        .map(id => {
+          const option = options?.find(o => o.id === id)
+          return option?.parts ? id : option?.memberOf
+        })
         .find(Boolean)
     : undefined
   const openGroup = openId ? options?.find(o => o.id === openId) : undefined
@@ -253,7 +257,7 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
       : o.group
         ? t('tb.laneGroup', { title: o.title })
         : o.memberOf
-          ? t('tb.lanesPick', { title: o.title })
+          ? t(o.sub ? 'sub.pick' : 'tb.lanesPick', { title: o.title })
           : back
             ? t('tb.allGroups')
             : ''
@@ -267,17 +271,22 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
           active && 'on',
           current && 'lane-current',
           overflowed && 'lane-over',
-          o.sub && 'lane-sub',
+          o.sub && (!project || project.id !== o.memberOf) && 'lane-sub',
           back && 'lane-back',
         )}
         data-id={o.id}
         data-group={o.group ? '' : undefined}
+        data-parts={o.parts ? '' : undefined}
         data-pinned={o.alwaysShow ? '' : undefined}
         aria-label={label ? [label, waiting].filter(Boolean).join(', ') : undefined}
         aria-pressed={active}
-        aria-expanded={stacked && o.group ? current : undefined}
+        aria-expanded={stacked && (o.group || o.parts) ? current : undefined}
         hidden={overflowed}
-        onClick={() => onPick(o.id)}
+        onClick={e => {
+          // Opening a project moves its tab to another parent. Restore keyboard focus there.
+          if (!e.detail && (project || options?.some(p => p.sub && p.id.startsWith(`${o.id}/`)))) menuPick(o.id)
+          else onPick(o.id)
+        }}
       >
         {back && <ChevLeftIcon />}
         {o.group && <LayersIcon />}
@@ -295,7 +304,9 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
   }
 
   const menu = (kind: 'lane-others' | 'lane-switch' | 'lane-projects', list: LaneOption[], title?: string) => {
-    const name = title ? t('tb.groupMembers', { title }) : t('tb.otherGroups')
+    const name = title
+      ? t(project && list[0]?.memberOf === project.id ? 'sub.more' : 'tb.groupMembers', { title })
+      : t('tb.otherGroups')
     const selected = list.filter(o => lit.includes(o.id)).length
     const label = selected ? t('tb.menuSelected', { name, n: selected }) : name
     return (
@@ -324,6 +335,7 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
   }
 
   if (stacked && options) {
+    const whole = openGroup?.parts ? lit.includes(openGroup.id) : picked.group === openGroup?.title
     const upper = options.filter(o => !o.memberOf)
     const lower = openId ? options.filter(o => o.memberOf === openId) : []
     const hidden = (o: LaneOption) => layout?.hidden.has(o.id) ?? false
@@ -348,10 +360,12 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
               </span>
               <button
                 type="button"
-                className={classNames('lane-tab lane-group-all', picked.group === openGroup.title && 'on')}
-                aria-label={t('tb.allInGroup', { title: openGroup.title })}
-                aria-pressed={picked.group === openGroup.title}
-                onClick={() => onPick(openGroup.id)}
+                className={classNames('lane-tab lane-group-all', whole && 'on')}
+                aria-label={t(openGroup.parts ? 'sub.all' : 'tb.allInGroup', { title: openGroup.title })}
+                aria-pressed={whole}
+                onClick={() => {
+                  if (!openGroup.parts || !whole) onPick(openGroup.id)
+                }}
               >
                 {t('all')}
               </button>
@@ -380,24 +394,27 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
           const hidden = compact
             ? o.id !== 'all' && o.id !== compact.group
             : !framed && visibleCount !== null && idx >= visibleCount
-          if (o.id === 'all' || o.alwaysShow)
+          if (o.id === 'all' || (o.alwaysShow && !o.parts))
             return (
               <Fragment key={o.id}>
                 {tab(o, false)}
                 {framed && idx === pinCount && menu('lane-others', others)}
               </Fragment>
             )
-          if (!o.group) return tab(o, hidden)
+          if (!o.group && !o.parts) return tab(o, hidden)
           const members = options.filter(m => m.memberOf === o.id)
           const open = members.length > 0
           const omitted = members.filter(m => compact?.hidden.has(m.id))
           return (
-            <span key={o.id} className={open ? 'lane-frame' : 'lane-closed'} hidden={open && hidden}>
-              {tab(o, hidden)}
-              {open && menu('lane-switch', compact?.group === o.id ? others : [])}
-              {members.map(m => tab(m, hidden || !!compact?.hidden.has(m.id)))}
-              {open && menu('lane-projects', omitted, o.title)}
-            </span>
+            <Fragment key={o.id}>
+              <span className={open ? 'lane-frame' : 'lane-closed'} hidden={open && hidden}>
+                {tab(o, hidden)}
+                {open && menu('lane-switch', compact?.group === o.id ? others : [])}
+                {members.map(m => tab(m, hidden || !!compact?.hidden.has(m.id)))}
+                {open && menu('lane-projects', omitted, o.title)}
+              </span>
+              {o.parts && idx === pinCount && menu('lane-others', others)}
+            </Fragment>
           )
         })}
         {hiddenCount > 0 && choices && (

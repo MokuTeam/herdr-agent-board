@@ -9,7 +9,7 @@
 export const SUB_ID = /^[a-z0-9][a-z0-9_-]{0,31}$/
 
 /**
- * config.json's `subLanes` switch (Settings, #596 style): `true` or an object turns sub-lanes on;
+ * config.json's `subLanes` switch: `true` or an object turns sub-lanes on;
  * absent, `"on": false` or anything else, off.
  */
 export function subLanesOn(cfg: { subLanes?: unknown } | null | undefined): boolean {
@@ -17,6 +17,9 @@ export function subLanesOn(cfg: { subLanes?: unknown } | null | undefined): bool
   if (raw === true) return true
   return typeof raw === 'object' && raw !== null && !Array.isArray(raw) && (raw as { on?: unknown }).on !== false
 }
+
+/** Only an absent key can be enabled by adding a part. Keep explicit opt-outs and unknown values. */
+export const partsDisabled = (cfg: { subLanes?: unknown }) => cfg.subLanes !== undefined && !subLanesOn(cfg)
 
 /**
  * "lane/sub" split at its first slash: the lane as typed and the sub-lane, or no sub-lane when there

@@ -678,7 +678,7 @@ export interface LaneMenuContext extends MenuContext {
   moving?: ((id: string) => number) | undefined
   /** The check that makes the profile moved to the lane's usual one too; undefined: no such check (a lane not in the config). */
   usual?: boolean | undefined
-  /** Sub-lanes are on (#1251): a lane in the config offers its sub-lanes' editor. */
+  /** Only an explicit opt-out hides Add a part. */
   subLanes?: boolean | undefined
 }
 
@@ -701,10 +701,11 @@ export function laneMenu(cat: MenuCategory, ctx: LaneMenuContext): MenuEntry[] {
       label: t('menu.editCat', { lane: cat.title }),
       ...(ctx.canEdit ? {} : { disabled: true, reason: t('live.off') }),
     },
-    ctx.subLanes &&
-      cat.configured && {
+    ctx.subLanes !== false &&
+      cat.configured &&
+      !cat.nodeOnly && {
         id: 'subLanes',
-        label: t('menu.subLanes'),
+        label: t('sub.addLabel'),
         ...(ctx.canEdit ? {} : { disabled: true, reason: t('live.off') }),
       },
     ctx.tab &&

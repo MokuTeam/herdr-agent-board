@@ -18,6 +18,9 @@ export function ProjectMenu({
   close,
   move,
   change,
+  parts,
+  add,
+  field,
 }: {
   directory: Directory
   assign(edit: Selection, previous: { key: string; title: string }): void
@@ -27,6 +30,9 @@ export function ProjectMenu({
   groups: Map<string, BoardCategory[]>
   close(): void
   move(project: BoardCategory, to: Destination): void
+  parts: boolean | undefined
+  add(parent?: string, group?: string): void
+  field(id: string, selector: string): void
   change(from: string, group: string): void
 }) {
   const t = useT()
@@ -40,12 +46,23 @@ export function ProjectMenu({
   const sub = 'id' in target && target.sub ? project?.subLanes?.find(s => s.id === target.sub) : undefined
   const row = sub && project ? { ...sub, id: `${project.id}/${sub.id}` } : project
   const current = project?.group ?? ''
-  const peers = groups.get(current)?.filter(movable) ?? []
-  const index = project ? peers.indexOf(project) : -1
+  const peers = sub
+    ? (project?.subLanes?.filter(s => s.configured) ?? [])
+    : (groups.get(current)?.filter(movable) ?? [])
+  const index = peers.findIndex(p => p.id === (sub ?? project)?.id)
   const title = row
-    ? t(role === 'master' ? 'cats.masterFor' : role === 'backup' ? 'cats.backupFor' : 'cats.actions', {
-        title: row.title,
-      })
+    ? t(
+        role === 'master'
+          ? 'cats.masterFor'
+          : role === 'backup'
+            ? 'cats.backupFor'
+            : sub
+              ? 'sub.actions'
+              : 'cats.actions',
+        {
+          title: row.title,
+        },
+      )
     : mode === 'name'
       ? t(from ? 'cats.rename' : 'cats.newGroup')
       : mode === 'remove'
@@ -62,9 +79,7 @@ export function ProjectMenu({
   useLayoutEffect(() => {
     const el = dialog.current
     if (!el) return
-    const rect = (
-      role ? (target.origin.closest('.cat-line,.cat-sub-role') ?? target.origin) : target.origin
-    ).getBoundingClientRect()
+    const rect = (role ? (target.origin.closest('.cat-line') ?? target.origin) : target.origin).getBoundingClientRect()
     el.style.left = `${Math.max(8, Math.min(window.innerWidth - el.offsetWidth - 8, rect.right - el.offsetWidth))}px`
     el.style.top = `${Math.max(8, Math.min(window.innerHeight - el.offsetHeight - 8, rect.bottom + 4))}px`
     const input = el.querySelector('input')
@@ -75,7 +90,11 @@ export function ProjectMenu({
   }, [target, mode, role])
   function step(delta: number) {
     if (!project) return
-    move(project, { group: current, before: peers[index + (delta < 0 ? -1 : 2)]?.id ?? null })
+    move(project, {
+      group: current,
+      ...(sub && { sub: sub.id }),
+      before: peers[index + (delta < 0 ? -1 : 2)]?.id ?? null,
+    })
   }
   const block = project ? `category:${project.id}` : `group:${from}`
   const position = top.indexOf(block)
@@ -148,10 +167,11 @@ export function ProjectMenu({
                 assign({ id: row.id, key, role, expected: choice.at }, { key: choice.before, title: row.title })
               }
             />
-          ) : sub ? null : project ? (
+          ) : project && row ? (
             <>
-              {groups.size > 1 && <p className="cat-move-hint">{t('cats.move', { title: project.title })}</p>}
-              {groups.size > 1 &&
+              {!sub && groups.size > 1 && <p className="cat-move-hint">{t('cats.move', { title: project.title })}</p>}
+              {!sub &&
+                groups.size > 1 &&
                 [...groups.keys()].map(group => (
                   <button
                     key={group}
@@ -164,7 +184,22 @@ export function ProjectMenu({
                     {group === current && '✓'}
                   </button>
                 ))}
-              {!current && groups.size > 1 ? (
+              {!sub && parts !== false && (
+                <button type="button" className="cat-add-part" onClick={() => add(project.id)}>
+                  {t('sub.addLabel')}
+                </button>
+              )}
+              {parts && (
+                <>
+                  <button type="button" className="cat-rename" onClick={() => field(row.id, '.cat-title')}>
+                    {t('cats.renameItem')}
+                  </button>
+                  <button type="button" className="cat-folders" onClick={() => field(row.id, 'input[name="cwd"]')}>
+                    {t('cats.folders')}
+                  </button>
+                </>
+              )}
+              {!sub && !current && groups.size > 1 ? (
                 topSteps
               ) : (
                 <>
@@ -182,6 +217,11 @@ export function ProjectMenu({
               <button type="button" onClick={() => setMode('name')}>
                 {t('cats.rename')}
               </button>
+              {parts && (
+                <button type="button" onClick={() => add(undefined, from)}>
+                  {t('cats.addProject')}
+                </button>
+              )}
               <button type="button" className="cat-remove" onClick={() => setMode('remove')}>
                 {t('cats.remove')}
               </button>

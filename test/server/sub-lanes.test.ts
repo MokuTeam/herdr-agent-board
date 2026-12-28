@@ -157,7 +157,7 @@ describe('a sub-lane folder set in the categories panel (#1315)', () => {
    * to it, as its "+ folder" does; then a session starts in a folder of Zevra's. The board once it
    * shows that session, and config.json as the edits left it.
    */
-  async function startedInSubFolder(on: boolean) {
+  async function startedInSubFolder(on: boolean | undefined) {
     const box = await sandbox()
     const centium = join(box.dir, 'centium')
     const zevra = join(centium, 'Zevra')
@@ -165,13 +165,19 @@ describe('a sub-lane folder set in the categories panel (#1315)', () => {
     const cfg = {
       language: 'en',
       categories: [
-        { id: 'centium', title: 'Centium', color: 'blue', paths: [centium] },
+        {
+          id: 'centium',
+          title: 'Centium',
+          color: 'blue',
+          paths: [centium],
+          ...(on === false && { subLanes: [{ id: 'zevra', title: 'Zevra', paths: [zevra] }] }),
+        },
         { id: 'other', title: 'Other', color: 'gray', paths: [] },
       ],
       wakeUrl: null,
       refreshSec: 3600,
       browserView: false,
-      ...(on && { subLanes: true }),
+      subLanes: on,
     }
     const configPath = join(box.env.APPDATA as string, 'herdr/plugins/config/agent-board/config.json')
     mkdirSync(join(configPath, '..'), { recursive: true })
@@ -190,6 +196,10 @@ describe('a sub-lane folder set in the categories panel (#1315)', () => {
       { op: 'sub-create', id: 'centium', sub: 'zevra', title: 'Zevra' },
       { op: 'sub-update', id: 'centium', sub: 'zevra', paths: [zevra] },
     ]) {
+      if (on === false) {
+        expect(await edit(body)).toMatchObject({ ok: false })
+        continue
+      }
       const n = reloads()
       expect(await edit(body)).toEqual({ ok: true })
       await until(() => reloads() > n, 10_000)
@@ -221,10 +231,16 @@ describe('a sub-lane folder set in the categories panel (#1315)', () => {
     ])
   }, 30_000)
 
+  test('adding the first part enables its folder on the running board', async () => {
+    const { board } = await startedInSubFolder(undefined)
+    expect(board?.subLanes).toBe(true)
+    expect(board?.items.find(i => i.key === 's2')?.subLane).toBe('zevra')
+  }, 30_000)
+
   test('off: the same folder in config.json, the session lands in the lane alone, as before', async () => {
     const { board, zevra, lane } = await startedInSubFolder(false)
     expect(lane?.subLanes).toEqual([{ id: 'zevra', title: 'Zevra', paths: [zevra] }])
-    expect(board).not.toHaveProperty('subLanes')
+    expect(board?.subLanes).toBe(false)
     expect(board?.items.map(i => [i.key, i.category])).toEqual([
       ['s1', 'centium'],
       ['s2', 'centium'],

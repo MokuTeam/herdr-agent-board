@@ -99,8 +99,13 @@ test("a node's page and its sessionless terminal reach the master's time, calend
   expect((await post(`${node.url}/api/feature-settings`, { watches: true })).status).toBe(200)
   expect((await post(`${node.url}/api/categories`, { op: 'create', id: 'atlas', title: 'Atlas' })).status).toBe(200)
   expect((await post(`${node.url}/api/categories`, { op: 'update', id: 'atlas', alwaysShow: true })).status).toBe(200)
+  expect((await post(`${node.url}/api/categories`, { op: 'sub-create', id: 'atlas', sub: 'web' })).status).toBe(200)
   const masterFile = JSON.parse(
     readFileSync(join(pair.master.box.env.APPDATA as string, 'herdr/plugins/config/agent-board/config.json'), 'utf8'),
+  )
+  expect(masterFile.subLanes).toBe(true)
+  expect(masterFile.categories).toContainEqual(
+    expect.objectContaining({ id: 'atlas', subLanes: [{ id: 'web', title: 'web' }] }),
   )
   expect(masterFile.watches).toBeTruthy()
   expect((masterFile.categories as { id: string }[]).map(c => c.id)).toContain('atlas')
@@ -116,6 +121,7 @@ test("a node's page and its sessionless terminal reach the master's time, calend
     config: { on: false, every: 'day', at: '06:40' },
   })
   const nodeFile = Bun.file(join(node.box.env.APPDATA as string, 'herdr/plugins/config/agent-board/config.json'))
+  expect((await nodeFile.exists()) ? (await nodeFile.json()).subLanes : undefined).toBeUndefined()
   expect((await nodeFile.exists()) ? (await nodeFile.json()).autoUpdate : undefined).toBeUndefined()
   // The settings write is in the master's admin log, as the node's owner's.
   const log = (await getJson(`${master}/api/links/log`)).body as { edges?: Record<string, unknown>[] }
@@ -202,4 +208,15 @@ test('a board without node answers its own presence and has no relay-only paths'
   expect((await post(`${url}/api/node-cli`, { cmd: 'presence', argv: [] })).status).toBe(unknown)
   const b = (await getJson(`${url}/api/board`)).body
   for (const key of ['time', 'calendar', 'journal', 'presence']) expect(key in b).toBe(false)
+}, 30_000)
+
+test("a node's page distinguishes a disabled main board from one awaiting its first part", async () => {
+  const pair = await nodePair({ count: 1, masterCfg: { subLanes: { on: false } } })
+  const node = pair.nodes[0] as PairNode
+  await pair.waitDevice(node.id, d => d.link?.state === 'online', 10_000)
+  const board = await until('main board flags reach the page', async () => {
+    const { body } = await getJson(`${node.url}/api/board`)
+    return body.masterFlags ? body : null
+  })
+  expect(board.subLanes).toBe(false)
 }, 30_000)

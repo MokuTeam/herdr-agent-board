@@ -178,7 +178,7 @@ export interface BoardMenuDeps {
       /** A node's own page (#744): its sessions move only through its master. */
       nodeMaster?: unknown
       /** Sub-lanes are on (#1251). */
-      subLanes?: true | undefined
+      subLanes?: boolean | undefined
     }
   }
   /** A card's kept move was given up from this page and the board has not dropped it yet (#1119). */
@@ -448,7 +448,7 @@ function forLane(board: BoardMenuDeps, cat: MenuCategory, at: Point, tab = false
       filter: state.filter,
       tab,
       tidyCount: days => board.tidyCount(days, cat.id),
-      ...(state.data.subLanes && { subLanes: true }),
+      subLanes: state.data.subLanes,
       ...(profiles && {
         profiles,
         moving: (id: string) => outside(id).length,
