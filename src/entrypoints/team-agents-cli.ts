@@ -30,7 +30,7 @@ import { storeMutes } from '../services/team-notify.ts'
 import { OUT_MAX } from './mcp.ts'
 
 export const AGENT_USAGE =
-  'board team post <name|peer-id|team|@name.agent> [--new "<title>"] [--link <url>] [--file <path>] "<text>" | board team reply <thread> [--to <message>] [--file <path>] "<text>" | board team react <thread> <message> <emoji> [--remove] | board team thread <thread> [--last <n>] [--since <message>] [--json] [--read] | board team drafts | board team assign <thread> <session> | board team release <thread> | board team listen [off] | board team loop <name|peer-id|team> [<1-100>|default] | board team agents [<name|peer-id>] | board team mark-master [off]'
+  'board team post <name|peer-id|team|@name.agent> [--new "<title>"] [--link <url>] [--file <path>] "<text>" | board team reply <thread> [--to <message>] [--file <path>] "<text>" | board team react <thread> <message> <emoji> [--remove] | board team thread <thread> [--last <n>] [--since <message>] [--json] [--read] | board team drafts | board team assign <thread> <session> | board team release <thread> | board team hide <thread> | board team unhide <thread> | board team listen [off] | board team loop <name|peer-id|team> [<1-100>|default] | board team agents [<name|peer-id>] | board team mark-master [off]'
 
 export const CHANNEL_USAGE = 'board team channel delete <ref> | board team channel leave <ref>'
 
@@ -668,6 +668,23 @@ export async function teamAgents(op: string, args: string[], ctx: Ctx): Promise<
     const threads = reply.threads.filter(isRecord)
     const drafts = Array.isArray(reply.drafts) ? reply.drafts.filter(isRecord) : []
     return draftsList(drafts, threads, ctx)
+  }
+  if (op === 'hide' || op === 'unhide') {
+    // Puts a finished topic out of the list, or back (#1718); nothing is sent to the other side.
+    if (rest.length !== 1) throw new Error(`usage: ${AGENT_USAGE}`)
+    const key = await threadKeyOf(ctx, rest[0] ?? '')
+    const parts = splitKey(key)
+    if (!parts) throw new Error('no such thread')
+    if (ctx.canRead && !ctx.canRead(parts.scope, key))
+      throw new Error('This Team thread has no lane shared with the owner service')
+    const { status, reply } = await call(ctx.webPort, `/api/team/threads/${key}/${op}`, {})
+    if (isRecord(reply) && reply.ok === true)
+      return op === 'hide'
+        ? 'ok · hidden from the list; a new incoming message brings it back'
+        : 'ok · back in the list'
+    const error = isRecord(reply) ? String(reply.error ?? status) : String(status)
+    if (error === 'unhidable') throw new Error('not done: the general chat and channels cannot be hidden')
+    throw new Error(error === 'thread' ? 'no such thread on this board' : `not done: ${refusedWhy(error)}`)
   }
   if (op === 'assign' || op === 'release') {
     if (rest.length !== (op === 'assign' ? 2 : 1)) throw new Error(`usage: ${AGENT_USAGE}`)

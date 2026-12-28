@@ -22,6 +22,8 @@ export const uploadPlace = (path: string): string => path.split(/[\\/]/).slice(-
 
 export interface ThreadFiles {
   of(key: string): readonly Attachment[]
+  /** The threads with a file waiting to go. */
+  writing(): string[]
   add(key: string, files: readonly File[]): void
   remove(key: string, id: number): void
   /** Puts files already uploaded back on a thread (a message taken back, #1680). */
@@ -112,5 +114,9 @@ export function useThreadFiles(): ThreadFiles {
     }
   })
 
-  return { of: (key: string) => (Object.hasOwn(all, key) ? (all[key] ?? []) : []), ...controls }
+  return {
+    of: (key: string) => (Object.hasOwn(all, key) ? (all[key] ?? []) : []),
+    writing: () => Object.keys(all).filter(key => (all[key]?.length ?? 0) > 0),
+    ...controls,
+  }
 }

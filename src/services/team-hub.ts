@@ -488,8 +488,11 @@ export interface TeamService {
   lasts?(): Record<string, ThreadLast>
   /** What this board calls a peer: its roster's name, its pins', else the short fingerprint (#216). */
   nameOf(peer: string): string
-  /** Changes who handles a thread, or whether it is muted (#216); false when there is no such thread. */
-  setThread(key: string, change: { handler?: SessionRef | null; muted?: boolean }): boolean
+  /**
+   * Changes who handles a thread, whether it is muted (#216) or hidden from the list (#1718);
+   * false when there is no such thread, or it is one that is never hidden (general, a channel).
+   */
+  setThread(key: string, change: { handler?: SessionRef | null; muted?: boolean; hidden?: boolean }): boolean
   /**
    * Adds members to a channel this board started (#355): peers of the roster. They get its posts
    * from the next one on, the list with them; what was said before stays with who was there.
@@ -1410,6 +1413,8 @@ export function createTeam({
       const have = Object.hasOwn(threads, key) ? threads[key] : undefined
       if (have) {
         have.lastAt = now
+        // What comes in brings a hidden topic back (#1718); this board's own posts leave it hidden.
+        if (by !== 'me') delete have.hidden
         if (!have.title && ref?.title) have.title = ref.title
         if (!have.link && ref?.link) have.link = ref.link
         // A channel's member list moves on with its creator's posts only (#355).
@@ -2406,8 +2411,11 @@ export function createTeam({
       const ok = changeThreads(threads => {
         const t = Object.hasOwn(threads, key) ? threads[key] : undefined
         if (!t) return false
+        if (change.hidden && (t.id === GENERAL || t.members)) return false
         if (change.handler !== undefined) t.handler = change.handler
         if (change.muted !== undefined) t.muted = change.muted
+        if (change.hidden === true) t.hidden = true
+        else if (change.hidden === false) delete t.hidden
         return true
       })
       if (ok) changed()

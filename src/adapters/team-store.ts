@@ -682,6 +682,11 @@ export interface ThreadRecord {
   /** The session that gets notices of new messages in it; null: the listener's. */
   handler: SessionRef | null
   muted: boolean
+  /**
+   * Put away from this board's list (#1718): the list folds it under "Hidden (N)" and nothing else
+   * changes. An incoming message clears it; never sent anywhere. Absent: in the list.
+   */
+  hidden?: boolean
   /** `me`, or the peer that started it. */
   by: string
   createdAt: number

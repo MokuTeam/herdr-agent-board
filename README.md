@@ -4104,6 +4104,15 @@ agents" mutes every team thread at once: a muted thread raises no notification, 
 session hears of it (#216's routing). Its messages still come in and stay readable, and when you
 unmute it what came in meanwhile and is not read counts again.
 
+**Hiding a topic.** A topic's row has a menu (the ⋯ button, a right click or the menu key) with
+"Hide from the list"; the note that follows has Undo. Hidden topics stand under a folded
+"Hidden (N)" row of their person, and each comes back from the same menu. An incoming message brings
+a topic back by itself, this board's own posts do not. A topic that is unread, open, has a draft or
+something waiting for the owner is never out of sight. Nothing is deleted or sent: the mark is kept
+on this board with the thread, and the other side sees no change. A general thread, the team chat
+and a channel cannot be hidden. The button beside a person folds all their topics into their row.
+Agents do the same with `board team hide <ref>` and `board team unhide <ref>`.
+
 **For agents and monitors.** Read only, in the board's words:
 
 ```
