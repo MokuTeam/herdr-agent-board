@@ -63,6 +63,7 @@ export type SessionRef = { key: string; name: string }
  * fields (runs, missed, lastRun, gone, pendingSince, claim, ...), which pass through untouched.
  */
 export type ScheduleEntry = {
+  laneRoute?: import('./lane-master.ts').LaneRoute
   /** Master-side upload snapshots. Only the destination chooses the paths put in the prompt. */
   attachments?: string[]
   id: string

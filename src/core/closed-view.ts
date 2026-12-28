@@ -126,6 +126,7 @@ export const closedBriefLine =
 export const CLOSED_COMMANDS: Readonly<Record<string, 'own' | 'filtered' | 'refused'>> = {
   help: 'own',
   cats: 'filtered',
+  'lane-master': 'refused',
   list: 'filtered',
   agents: 'filtered',
   tail: 'filtered',

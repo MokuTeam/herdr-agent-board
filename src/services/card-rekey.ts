@@ -28,11 +28,13 @@
 // What stays under the old key: history (the logs, board.db's `journal` rows) and what belongs to
 // the native session (wake's lists, its context file, native ids of Codex and Workdesk, a fork's
 // `forkOf`). Handoff, the device move and `board db rekey` do not come here.
+
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { getArchived, listArchive, updateArchived } from '../adapters/archive-store.ts'
 import { allCards, readCard, removeCard, rewriteCard } from '../adapters/cards.ts'
+import { rekeyLaneMasters } from '../adapters/config-file.ts'
 import { countDbKeys, rewriteDbKeys } from '../adapters/db-rekey.ts'
 import { fileKeyJournal } from '../adapters/journal-store.ts'
 import { createFile, isRecord, readJson, replaceFile } from '../adapters/json-store.ts'
@@ -595,6 +597,7 @@ function run(ctx: CardRekeyCtx, want: CardRekeyMarker, resume = false): CardReke
       journal.rekey(from, to)
       return 1
     })
+    rekeyLaneMasters(from, to)
     step('card', () => (m.back ? cardBack(from, to) : cardForward(m)))
   } catch (err) {
     if (err instanceof Refused) return refuse(err)

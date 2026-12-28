@@ -144,7 +144,7 @@ export function createNodeUplink(o: NodeUplinkOptions): NodeUplink {
 
   /** The files a call names, copied and registered by their number; or why not, in the words a local post uses. */
   function register(id: string, paths: string[], cmd: string): { files: OutboxCall['files'] } | { error: string } {
-    if (cmd === 'send') {
+    if (cmd === 'send' || cmd === 'lane-send') {
       if (!paths.length) return { files: [] }
       const packed = packSendBundle(paths)
       if ('error' in packed) return { error: packed.error }

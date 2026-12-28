@@ -1433,3 +1433,80 @@ describe('quiet window', () => {
     )
   })
 })
+
+describe('category delivery', () => {
+  for (const scenario of ['gone', 'offline', 'uncertain', 'waiting']) {
+    test(`category delivery: ${scenario}`, async () => {
+      const box = await sandbox()
+      twoSessions(box, 's2')
+      const now = Date.now()
+      const key = scenario === 'gone' ? 'missing' : '@desk:remote'
+      const laneRoute = {
+        lane: 'other',
+        ...(scenario === 'gone' && { missingSince: now - 60001 }),
+        since: scenario === 'waiting' ? now : now - 610000,
+        attempted: scenario === 'uncertain',
+      }
+      put(box, {
+        id: 'aaaeb1',
+        key,
+        text: 'category prompt',
+        from: { key: 's1', name: 'Author' },
+        next: now,
+        at: now,
+        laneRoute,
+      })
+      await scheduler(box, {
+        categories: [
+          {
+            id: 'other',
+            title: 'Other',
+            color: 'gray',
+            laneMaster: { master: key, backup: 's2', by: 'owner', at: now },
+          },
+        ],
+      })
+      if (scenario === 'waiting') {
+        await until(() => !!read(box, 'aaaeb1')?.tried)
+        expect(prompts(box)).toEqual([])
+        expect(read(box, 'aaaeb1')).toMatchObject({ key, laneRoute: { since: now } })
+        expect(read(box, 'aaaeb1')?.why).toBeUndefined()
+        return
+      }
+      await until(
+        () =>
+          !read(box, 'aaaeb1') &&
+          prompts(box).some(p => p.includes(scenario === 'uncertain' ? 'unconfirmed' : 'Delivered to backup')),
+      )
+      const deliveries = box.calls().filter(a => a[1] === 'prompt' && a[3]?.includes('category prompt'))
+      expect(deliveries.map(a => a[2])).toEqual(scenario === 'uncertain' ? [] : ['p2'])
+    })
+  }
+})
+
+for (const backup of [undefined, 's1']) {
+  test(`review: a snapshot gap leaves the message for the master (backup ${backup})`, async () => {
+    const box = await sandbox()
+    herdrWith(box, 'idle')
+    const now = Date.now()
+    put(box, {
+      id: 'abc171',
+      key: 's2',
+      text: 'gap',
+      from: { key: 'author', name: 'Author' },
+      next: now,
+      laneRoute: { lane: 'other' },
+    })
+    await scheduler(box, { categories: [{ id: 'other', color: 'blue', laneMaster: { master: 's2', backup } }] })
+    await until(() => read(box, 'abc171')?.why === 'gone' || read(box, 'abc171')?.key !== 's2')
+    expect(read(box, 'abc171')).toMatchObject({ key: 's2', why: 'gone' })
+    twoSessions(box, 's2')
+    await until(() => prompts(box).length > 0)
+    expect(
+      box
+        .calls()
+        .filter(c => c[1] === 'prompt')
+        .map(c => c[2]),
+    ).toEqual(['p2'])
+  })
+}

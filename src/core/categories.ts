@@ -133,6 +133,11 @@ export function subLanesIn(c: Pick<Category, 'subLanes'> | null | undefined): Su
     : []
 }
 
+export function hasLaneMaster(cfg: Pick<Config, 'categories' | 'subLanes'>): boolean {
+  const subs = subLanesOn(cfg)
+  return !!cfg.categories?.some(c => c?.laneMaster?.master || (subs && subLanesIn(c).some(s => s.laneMaster?.master)))
+}
+
 /** Sort key of a lane: config order, with lanes agents made up just before "other". */
 export function laneRank(cfg: Pick<Config, 'categories'>, id: string): number {
   const order = cfg.categories.map(c => c.id)

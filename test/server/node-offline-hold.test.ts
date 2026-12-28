@@ -599,7 +599,10 @@ describe('offline node hold (#695)', () => {
     }
   })
 
-  test('#1689 a node resume refusal holds the queue past scheduleWaitMin and new work retries the head once', async () => {
+  test('#1689 a node resume refusal holds the queue past scheduleWaitMin and new work retries the head once', () =>
+    refusedResume(false))
+  test('#1689 a refused node wake holds a lane message without a backup', () => refusedResume(true))
+  async function refusedResume(lane: boolean) {
     const box = await sandbox()
     enterSandbox(box)
     showPanes(box, [])
@@ -610,7 +613,15 @@ describe('offline node hold (#695)', () => {
       scheduleWaitMin: 0.005,
       nodes: { id: 'master', devices: { 'server-1': { link: { kind: 'direct', url: 'http://127.0.0.1:1' } } } },
     }
-    const item = { key: S1, session: 's-server-1', name: 'Remote', agent: 'claude', status: 'idle', sleeping: true }
+    const item = {
+      key: S1,
+      pane: 'p1',
+      session: 's-server-1',
+      name: 'Remote',
+      agent: 'claude',
+      status: 'idle',
+      sleeping: true,
+    }
     const tried: string[] = []
     const error = 'board resume: not available to sessions of this profile'
     const link = {
@@ -634,7 +645,12 @@ describe('offline node hold (#695)', () => {
       remote: remoteItems,
       local: [],
     })
-    putEntry(box, { id: 'a16891', text: 'one', next: Date.now() - 1000 })
+    putEntry(box, {
+      id: 'a16891',
+      text: 'one',
+      next: Date.now() - 1000,
+      ...(lane && { laneRoute: { lane: 'other' } }),
+    })
     const sched = startScheduler({ deps: defaultDeps(cfg as never), remote: () => proxy, remoteItems })
     try {
       const first = () => readEntry(box, 'a16891')
@@ -656,7 +672,7 @@ describe('offline node hold (#695)', () => {
     } finally {
       sched.stop()
     }
-  })
+  }
 
   test('a node that takes a delivery and never answers does not hold its session for good (#876)', async () => {
     // The laptop's update restarts its board in seconds: its link stays online, and a request the
@@ -968,3 +984,72 @@ describe('one-time recovery of bare node keys held as gone (#869)', () => {
     }
   })
 })
+
+test('category delivery at a node distinguishes failed wake from unknown delivery', async () => {
+  const pair = await nodePair({
+    masterSetup: box => {
+      const panes = ['sender', 'reserve'].map((value, n) => ({
+        pane_id: `m${n}`,
+        agent: 'claude',
+        agent_session: { value },
+        agent_status: 'idle',
+        cwd: box.dir,
+      }))
+      box.state({
+        'api snapshot': { result: { snapshot: { panes, tabs: [], workspaces: [] } } },
+        'agent get m0': { result: { agent: panes[0] } },
+        'agent get m1': { result: { agent: panes[1] } },
+        'agent read': { text: `${'─'.repeat(40)}\n❯ \n${'─'.repeat(40)}\n  ? for shortcuts` },
+        'agent prompt': { result: {} },
+      })
+    },
+    masterCfg: {
+      scheduleTickSec: 0.2,
+      categories: [
+        {
+          id: 'atlas',
+          title: 'Atlas',
+          color: 'blue',
+          paths: [],
+          laneMaster: { master: S1, backup: 'reserve', by: 'owner', at: 1 },
+        },
+      ],
+    },
+  })
+  const node = pair.nodes[0]
+  if (!node) throw new Error('no node')
+  await waitOnline(pair)
+  let calls = 0
+  let failure: Record<string, unknown> = { wakeFailed: true }
+  node.proxy.intercept = async (_method, path) => {
+    if (!path.endsWith('/message')) return null
+    calls++
+    return Response.json({ ok: false, error: 'failed', ...failure }, { status: 409 })
+  }
+  const put = (id: string, text: string) =>
+    putEntry(pair.master.box, {
+      id,
+      text,
+      from: { key: 'sender', name: 'Sender' },
+      next: Date.now(),
+      laneRoute: { lane: 'atlas', since: Date.now() - 610000 },
+    })
+  put('fe0101', 'wake test')
+  await until(() => prompts(pair.master.box).some(p => p.includes('wake test')), 10000)
+  failure = { deliveryUnknown: true, busy: true }
+  put('fe0102', 'uncertain test')
+  await until(() => prompts(pair.master.box).some(p => p.includes('unconfirmed')), 10000)
+  expect(prompts(pair.master.box).filter(p => p.includes('uncertain test'))).toEqual([])
+  expect(calls).toBe(2)
+  failure = { wakeFailed: true, wakeRefused: true }
+  putEntry(pair.master.box, {
+    id: 'fe0103',
+    text: 'permanent refusal',
+    from: { key: 'sender', name: 'Sender' },
+    next: Date.now(),
+    laneRoute: { lane: 'atlas' },
+  })
+  await until(() => calls > 3 || prompts(pair.master.box).some(p => p.includes('permanent refusal')))
+  expect(calls).toBe(3)
+  expect(prompts(pair.master.box).filter(p => p.includes('permanent refusal'))).toHaveLength(1)
+}, 30000)

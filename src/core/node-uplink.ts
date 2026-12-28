@@ -16,6 +16,8 @@ export const UPLINK_COMMANDS: ReadonlySet<string> = new Set([
   'thread',
   'threads',
   'send',
+  'lane-master',
+  'lane-send',
   'agents',
   'time',
   'cal',
@@ -121,7 +123,16 @@ export function isRememberedCall(cmd: string, argv: readonly string[]): boolean 
   const sub = argv[0] ?? ''
   // A thread ask with options (#781), not kept (isKeptCall): sent again, still one decision.
   if (cmd === 'thread' || cmd === 'threads') return sub === 'verdict' || sub === 'ask' || sub === 'turn'
-  if (cmd === 'send' || cmd === 'away' || cmd === 'remind' || cmd === 'every' || cmd === 'unschedule') return true
+  if (
+    cmd === 'lane-master' ||
+    cmd === 'lane-send' ||
+    cmd === 'send' ||
+    cmd === 'away' ||
+    cmd === 'remind' ||
+    cmd === 'every' ||
+    cmd === 'unschedule'
+  )
+    return true
   // spawn-agent's start (#760): a call sent again on a new stream must not start a second session.
   if (cmd === 'spawn' || cmd === 'workdesk') return true
   // A node session's question with options (#781): sent again, it must not open a second decision.
@@ -151,7 +162,7 @@ export function isSlowCall(cmd: string, argv: readonly string[]): boolean {
   if (cmd === 'team')
     return sub === 'post' || sub === 'reply' || sub === 'assign' || sub === 'release' || sub === 'listen'
   if (cmd === 'time') return sub === 'post' || sub === 'unpost' || sub === 'import'
-  if (cmd === 'send') {
+  if (cmd === 'send' || cmd === 'lane-send') {
     const cut = argv.indexOf('--')
     const flags = cut < 0 ? argv : argv.slice(0, cut)
     return flags.includes('--file') || flags.includes('--now')
