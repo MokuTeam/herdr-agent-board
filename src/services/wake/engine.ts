@@ -2066,7 +2066,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
 
   /** The entry marked awake again, saved, and its pane's 💤 label cleared. */
   async function awaken(pane: string): Promise<void> {
-    const next = markAwake(sessions, pane)
+    const next = markAwake(sessions, pane, now())
     if (!next) return
     sessions = next
     save()

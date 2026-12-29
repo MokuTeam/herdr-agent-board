@@ -932,24 +932,49 @@ for (const restart of [true, false]) {
   })
 }
 
-test('#1209: with wake looking all along, a pane agentless for longer than the window stays out', async () => {
+test('#1737: a session its registry still lists after herdr stopped naming it comes back asleep once it ends', async () => {
   const pane = claudePane('w1:p1', SID)
   const w = world({ panes: [pane] })
   runningSession(w.work, { id: SID, name: 'Billing', cwd: PROJECT, n: 1 })
   const engine = createWakeEngine(w.deps)
   await engine.remember()
 
-  // Claude left the pane, its registry still listing it for longer than the window.
+  // Not named in the pane for longer than the window, still running by its registry.
   Object.assign(pane, { agent: null, agent_session: null })
   for (let minute = 0; minute < 12; minute++) {
     w.clock.at += 60_000
     await engine.remember()
   }
+  expect(await engine.sleeping()).toEqual([])
   rmSync(join(w.work, 'sessions', '1.json'))
   await engine.remember()
 
-  expect(await engine.sleeping()).toEqual([])
-  expect(w.log.filter(line => line.includes('was exited'))).toEqual([])
+  expect(await engine.sleeping()).toMatchObject([{ session: SID, pane: 'w1:p1', exited: true }])
+})
+
+test('#1737: a session that exits right after its wake is asleep again, a day after it was last seen', async () => {
+  const pane = claudePane('w1:p1', SID)
+  const w = world({ panes: [pane], shells: { 'w1:p1': 'bash' } })
+  runningSession(w.work, { id: SID, name: 'Billing', cwd: PROJECT, n: 1 })
+  const engine = createWakeEngine(w.deps)
+  await engine.remember()
+  Object.assign(pane, { agent: null, agent_session: null })
+  rmSync(join(w.work, 'sessions', '1.json'))
+  await engine.remember()
+  for (let hour = 0; hour < 24; hour++) {
+    w.clock.at += HOUR
+    await engine.remember()
+  }
+
+  startsOnRun(w.io, pane, w.work, { id: SID, name: 'Billing', n: 2 })
+  expect(await engine.wake('Billing')).toMatchObject({ ok: true })
+  // Gone before the next look.
+  Object.assign(pane, { agent: null, agent_session: null })
+  rmSync(join(w.work, 'sessions', '2.json'))
+  w.clock.at += 15_000
+  await engine.remember()
+
+  expect(await engine.sleeping()).toMatchObject([{ session: SID, pane: 'w1:p1', exited: true }])
 })
 
 test('#1248 native rename survives sleep and wake on the same SID', async () => {
