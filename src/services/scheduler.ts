@@ -473,10 +473,14 @@ export function startScheduler({
       }
       const unseen = all.filter(e => e.why === CODEX_DELIVERY_UNKNOWN && !onItsWay(e, now))
       // Also one whose result nobody wrote (its board ended): it may have gone in.
-      for (const e of unseen) typedAgain(e, typedOf(e), unseen)
+      for (const e of unseen) if (!e.agyPending) typedAgain(e, typedOf(e), unseen)
       let board: Promise<Item[]> | undefined
       const boardNow = (): Promise<Item[]> => (board ??= collect(deps).then(withRemote))
-      for (const e of unseen) lookAgain(e, boardNow)
+      for (const e of unseen) {
+        // The process stopped after reserving an agy prompt. Never replay a possibly accepted turn.
+        if (e.agyPending) unconfirmed(e, now)
+        else lookAgain(e, boardNow)
+      }
       // A run that waits for its session is tried again once a tick, not on every file change; a
       // restart herdr-wake refused, not before its retry time.
       const tried = (e: ScheduleEntry): boolean => typeof e.tried === 'number' && e.tried > now - tickMs() * 0.9
@@ -1049,6 +1053,12 @@ export function startScheduler({
                 prepareText: async () => appendSendFiles(prompt, await incomingUploads(item, files, entry.id)),
               }),
             ...(batch.some(e => e.asked || e.decision !== undefined) && { stillOpen: may }),
+            ...(item.agent === AGY_AGENT &&
+              !entry.laneRoute &&
+              !continuation &&
+              !entry.receipt && {
+                reserveAgy: () => holdAgyDelivery(entry),
+              }),
             free: !!entry.idle,
             draft: true,
             verifyDelivery,
@@ -1111,7 +1121,10 @@ export function startScheduler({
         for (const e of batch) sent(e)
         return
       }
-      if (r.deliveryUnknown) return
+      if (r.deliveryUnknown) {
+        if (item.agent === AGY_AGENT) unconfirmed(entry, Date.now())
+        return
+      }
       if (r.replaced) return lost(entry, now)
       if (r.code === 'file' && entry.attachments?.length) return waitForFile(entry, now)
       why = whyNot(r)
@@ -1343,6 +1356,8 @@ export function startScheduler({
     const typed = codexTyped(text, remoteItem?.session)
     if (entry.laneRoute && !reserveLane(entry)) return false
     if (!entry.laneRoute && codex && !holdCodexDelivery(entry, now, typed)) return false
+    const agy = remoteItem?.agent === AGY_AGENT
+    if (!entry.laneRoute && agy && !holdAgyDelivery(entry)) return false
     // What an earlier try left unknown stays so, whatever this one is told (#1647).
     const before = maybeTyped(entry.asked ?? [])
     const r = await via.send(entry.key, text, {
@@ -1382,6 +1397,10 @@ export function startScheduler({
       return true
     }
     if (r.deliveryUnknown) {
+      if (agy) {
+        unconfirmed(entry, Date.now())
+        return true
+      }
       holdCodexDelivery(entry, now, typed)
       return false
     }
@@ -1547,11 +1566,17 @@ export function startScheduler({
     const text = promptOf(veiledEntry(entry, item), Date.now())
     const typed = codexTyped(text, item.session)
     if (verifyDelivery && !holdCodexDelivery(entry, now, typed)) return
-    const r = await send(deps, item, text, { free: true, draft: true, verifyDelivery })
+    const r = await send(deps, item, text, {
+      free: true,
+      draft: true,
+      verifyDelivery,
+      ...(item.agent === AGY_AGENT && { woken: true, reserveAgy: () => holdAgyDelivery(entry) }),
+    })
     if (verifyDelivery && (r.ok || r.unsent)) typedAgain(entry, typed)
     // Typed in with its Enter unconfirmed (#1327) counts as typed: not again.
     if (!r.ok && !r.unsent) {
       if (!r.deliveryUnknown) wait(entry, now, whyNot(r), false)
+      else if (item.agent === AGY_AGENT) unconfirmed(entry, Date.now())
       return
     }
     const failed = typeof entry.failed === 'string' ? entry.failed : ''
@@ -1918,6 +1943,15 @@ export function startScheduler({
     updateEntry(entry.id, ({ codexRun: _, ...e }) => ({ ...withoutStretch(e), ...state, key, ...(name && { name }) }))
   }
 
+  /** Reserve before input. As for Codex, one agy prompt carries just one entry (alongside). */
+  function holdAgyDelivery(entry: ScheduleEntry): boolean {
+    return !!updateEntry(entry.id, e =>
+      e.next === entry.next && e.key === entry.key && (e.claim as { pid: number } | undefined)?.pid === process.pid
+        ? { ...e, why: CODEX_DELIVERY_UNKNOWN, agyPending: true }
+        : undefined,
+    )
+  }
+
   /**
    * Persist before submitting. After a crash or an uncertain result it is never typed again: lookAgain settles
    * it by `typed`, what goes in and when.
@@ -1937,7 +1971,7 @@ export function startScheduler({
    */
   function typedAgain(entry: ScheduleEntry, typed: CodexTyped, among = listEntries()): void {
     for (const e of among) {
-      if (e.why !== CODEX_DELIVERY_UNKNOWN || e.id === entry.id || e.key !== entry.key) continue
+      if (e.why !== CODEX_DELIVERY_UNKNOWN || e.agyPending || e.id === entry.id || e.key !== entry.key) continue
       const before = typedOf(e)
       if (before.digest === typed.digest && before.at < typed.at && typed.at < (before.until ?? Infinity))
         updateEntry(e.id, x => ({ ...x, codexTyped: { ...before, until: typed.at } }))
@@ -2015,8 +2049,8 @@ export function startScheduler({
     return codexTookIn(deps.codex.transcriptPath(typed.session ?? null), typed)
   }
 
-  /** A delivery to Codex nothing shows (#1151): the entry ends, a repeating one goes on to its next time. */
-  function unconfirmed(entry: ScheduleEntry, now: number, waited: number): void {
+  /** A delivery to Codex or agy nothing confirms (#1151, #1725): the entry ends, a repeating one goes on to its next time. */
+  function unconfirmed(entry: ScheduleEntry, now: number, waited?: number): void {
     if (entry.cron) updateEntry(entry.id, e => settle(e, now, { missed: (Number(e.missed) || 0) + 1 }))
     else removeEntry(entry.id, 'missed')
     logRun(record(entry, now, CODEX_DELIVERY_UNKNOWN))
@@ -2026,7 +2060,14 @@ export function startScheduler({
     // One of its own is in the log: a line on it would go the same way.
     if (!from || from.key === entry.key || entry.alert === true) return
     const text = entry.text.length > 200 ? `${entry.text.slice(0, 200)}…` : entry.text
-    tell(from, t('sched.codexUnconfirmed.told', { name: entry.name || entry.key, after: span(waited, t), text }), now)
+    const name = entry.name || entry.key
+    tell(
+      from,
+      waited === undefined
+        ? t('sched.agyUnconfirmed.told', { name, text })
+        : t('sched.codexUnconfirmed.told', { name, after: span(waited, t), text }),
+      now,
+    )
     log(`schedule: ${from.name || from.key} told: its message to ${entry.name || entry.key} was not confirmed`)
   }
 
@@ -2215,6 +2256,7 @@ export function startScheduler({
   /** A cron entry after a run: its next time, the waiting fields cleared. */
   function settle(e: ScheduleEntry, now: number, counts: Record<string, unknown>): ScheduleEntry | undefined {
     const { pendingSince, tried, waited, why, claim, gone, draftId, draftSince, held, told, codexTyped: _, ...left } = e
+    if (left.agyPending) delete left.agyPending
     // On the owner's clock (#806): config.json's time.zone, else this computer's.
     const next = e.cron ? nextRun(e.cron, now, scheduleZone(cfg.time)) : null
     // Missed, and due again soon: still the stretch it was told in (#1389).

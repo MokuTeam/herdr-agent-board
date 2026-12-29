@@ -876,7 +876,11 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
         }
       }
       const verifyDelivery = o.verifyDelivery === true && isCodexItem(item) && !item.day
-      const uncertain = { ok: false, deliveryUnknown: true, error: t('err.codexDeliveryUnknown') } as const
+      const uncertain = {
+        ok: false,
+        deliveryUnknown: true,
+        error: t(isAgyItem(item) ? 'err.agyDeliveryUnknown' : 'err.codexDeliveryUnknown'),
+      } as const
       const limit = AbortSignal.timeout(Math.min(sendMs(), o.continuationBudgetMs ?? Infinity))
       const res = await forward(
         at.device,
@@ -904,10 +908,12 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
       )
       const answer = await answerOf(res)
       if (o.lane && isRecord(answer) && answer.deliveryUnknown === true) return uncertain
-      if (res.ok && isRecord(answer) && answer.ok === true)
+      if (res.ok && isRecord(answer) && answer.ok === true) {
+        if (isAgyItem(item) && answer.agyDeliveryConfirmed !== true) return uncertain
         return !verifyDelivery || answer.codexDeliveryConfirmed === true ? { ok: true } : uncertain
+      }
       if (
-        (verifyDelivery || agy) &&
+        (verifyDelivery || agy || isAgyItem(item)) &&
         (limit.aborted || res.status >= 500 || (isRecord(answer) && answer.deliveryUnknown === true))
       )
         return uncertain

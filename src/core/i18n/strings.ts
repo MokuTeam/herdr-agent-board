@@ -429,6 +429,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'err.codexDeliveryUnavailable': 'Waiting for the Codex conversation journal',
     'err.codexWhich':
       'This Codex has had no prompt yet, and the board cannot tell which one the message is for. Type its first prompt in its terminal, or send the message again',
+    'err.agyDeliveryUnknown': 'Antigravity delivery could not be confirmed. Check the conversation before resending.',
     'err.codexDeliveryUnknown': 'Codex delivery could not be confirmed. Check the conversation before resending.',
     'err.gone': 'The session is no longer on the board',
     'err.unavailable': 'Session unavailable',
@@ -918,6 +919,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     ],
     'sched.codexGone.told':
       'Your message to {name} was not delivered: the board could not reach the Codex it was for, and does not type it into another one. Send it again if it is still needed. It said: {text}',
+    'sched.agyUnconfirmed.told':
+      'The board could not confirm that your message to {name} arrived. Check the conversation before resending. Your message was “{text}”.',
     'sched.codexUnconfirmed.told':
       'The board could not confirm that your message to {name} arrived: its conversation has not shown it for {after}. The board does not send it again. Look there or ask before you do. It said: {text}',
     'sched.dialog': 'Waits: a dialog is open in the session',
@@ -1398,6 +1401,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'err.codexDeliveryUnavailable': 'Ждём журнал диалога Codex',
     'err.codexWhich':
       'У этого Codex ещё не было ни одного запроса, и доска не может понять, какому Codex сообщение. Напиши ему первый запрос в терминале или отправь сообщение ещё раз',
+    'err.agyDeliveryUnknown':
+      'Не удалось подтвердить доставку в Antigravity. Проверь диалог перед повторной отправкой.',
     'err.codexDeliveryUnknown': 'Не удалось подтвердить доставку в Codex. Проверь диалог перед повторной отправкой.',
     'err.gone': 'Сессии больше нет на доске',
     'err.unavailable': 'Сессия недоступна',
@@ -1889,6 +1894,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     ],
     'sched.codexGone.told':
       'Твоё сообщение для {name} не доставлено: доска не смогла достучаться до Codex, которому оно предназначалось, а в другой его не печатает. Отправь ещё раз, если оно ещё нужно. Текст: {text}',
+    'sched.agyUnconfirmed.told':
+      'Доска не смогла подтвердить доставку сообщения для {name}. Проверь диалог перед повторной отправкой. Текст сообщения «{text}».',
     'sched.codexUnconfirmed.told':
       'Доска не смогла подтвердить, что твоё сообщение для {name} дошло: в диалоге его нет уже {after}. Ещё раз доска его не отправит. Посмотри там или спроси, прежде чем отправлять снова. Текст: {text}',
     'sched.dialog': 'Ждёт: в сессии открыт диалог',
