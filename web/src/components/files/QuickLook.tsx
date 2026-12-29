@@ -147,6 +147,27 @@ function Gallery({
   const t = useT()
   const { items, index } = gallery
   const current = useRef<HTMLButtonElement>(null)
+  const strip = useRef<HTMLDivElement>(null)
+  // Remote attachments can require a transfer. Resolve only thumbnails entering the strip.
+  useLayoutEffect(() => {
+    if (!strip.current || !items[0]?.resolve || typeof IntersectionObserver === 'undefined') return
+    const observer = new IntersectionObserver(
+      entries => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting || !(entry.target instanceof HTMLImageElement)) continue
+          const img = entry.target
+          observer.unobserve(img)
+          const item = items[Number(img.parentElement?.dataset.index)]
+          void item?.resolve?.().then(path => {
+            if (path && img.isConnected) img.src = rawUrl(path, token, nodeKey)
+          })
+        }
+      },
+      { root: strip.current },
+    )
+    for (const img of strip.current.querySelectorAll('img')) observer.observe(img)
+    return () => observer.disconnect()
+  }, [items, token, nodeKey])
   useLayoutEffect(() => {
     const button = current.current
     if (!button || button.dataset.index !== String(index)) return
@@ -158,7 +179,7 @@ function Gallery({
       <button type="button" aria-label={t('ql.prevImage')} disabled={index === 0} onClick={() => select?.(index - 1)}>
         ←
       </button>
-      <div className="ql-strip">
+      <div className="ql-strip" ref={strip}>
         {items.map(({ path, caption, label }, i) => (
           <button
             type="button"
@@ -173,7 +194,7 @@ function Gallery({
           >
             <img
               loading="lazy"
-              src={rawUrl(path, token, nodeKey)}
+              src={path ? rawUrl(path, token, nodeKey) : undefined}
               alt=""
               onError={e => {
                 e.currentTarget.hidden = true
@@ -253,7 +274,7 @@ export function QuickLookView({
           </span>
           <div className="ql-titles">
             <h3 id="ql-name">
-              {gallery && <>{gallery.items[gallery.index]?.label} · </>}
+              {gallery?.report && <>{gallery.items[gallery.index]?.label} · </>}
               {head.name ?? ''}
             </h3>
             <Crumbs head={head} drawn={view.drawn} onGo={on.go} />
@@ -332,7 +353,7 @@ export function QuickLookView({
             <FileIcon name="close" />
           </button>
         </header>
-        <div className={bodyClassOf(base)} ref={refs.body} hidden={!!gallery}>
+        <div className={bodyClassOf(base)} ref={refs.body} hidden={!!gallery?.report}>
           <LookBody
             view={base}
             token={token}
@@ -346,9 +367,11 @@ export function QuickLookView({
         </div>
         {gallery && (
           <>
-            <div className={bodyClassOf(view)}>
-              <LookBody view={view} token={token} onImage={onImage} onImageGone={onImageGone} on={on} />
-            </div>
+            {gallery.report && (
+              <div className={bodyClassOf(view)}>
+                <LookBody view={view} token={token} onImage={onImage} onImageGone={onImageGone} on={on} />
+              </div>
+            )}
             <Gallery gallery={gallery} token={token} nodeKey={nodeKey} select={on.selectImage} />
           </>
         )}
@@ -487,7 +510,7 @@ export function QuickLook({ engine }: { engine: QuickLookEngine }) {
       if (!previous) refs.win.current?.focus({ preventScroll: true })
       return
     }
-    if (previous && body && previous.report.top === view.top && !view.hidden) {
+    if (previous && body && previous.report?.top === view.top && !view.hidden) {
       reportImages(body, view.top?.key)[previous.origin]?.focus({ preventScroll: true })
       return
     }

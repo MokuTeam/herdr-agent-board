@@ -124,6 +124,7 @@ function Files({ entry, thread }: { entry: ThreadEntryView; thread: string }) {
           className="fs-chip wt-file"
           data-fs="file"
           data-thread-file={thread}
+          data-file-name={f.name}
           data-attachment={f.previewId ?? f.id ?? ''}
         >
           {f.name}

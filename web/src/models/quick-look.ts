@@ -38,8 +38,8 @@ export interface HistoryReply {
 export type HistoryState = { loading: true } | HistoryReply
 
 export interface ReportGallery {
-  report: LookView
-  items: { path: string; caption: string; label: string }[]
+  report?: LookView
+  items: { path: string; caption: string; label: string; resolve?: () => Promise<string | null> }[]
   index: number
   origin: number
 }
@@ -196,9 +196,17 @@ export function quickLookNav(deps: QuickLookDeps): QuickLookNav {
     htmlTicket = null
     if (target.kind === 'changes') return showChanges(target, at, fresh)
     if (target.kind === 'history') return shown({ kind: 'history', name: deps.t()('history.title'), path: target.cwd })
-    drawHead({ path: target.path, name: fileName(target.path), kind: 'file' })
+    const item = target.gallery?.items[target.gallery.index]
+    if (item?.resolve) data = null
+    drawHead({ path: target.path, name: item?.resolve ? item.label : fileName(target.path), kind: 'file' })
     loading = true
     changed()
+    if (item?.resolve) {
+      const path = await item.resolve()
+      if (at !== seq) return
+      if (!path) return shown({ name: item.label, error: deps.t()('thread.err.file'), line: null })
+      target.path = path
+    }
     const d = await (target.key ? deps.preview(target.path, target.key) : deps.preview(target.path))
     if (at !== seq) return
     if (!hasViewMode(d) || d.kind !== modeKind) {
