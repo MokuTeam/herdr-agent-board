@@ -47,12 +47,13 @@ export function useBoardView(): BoardView {
     if (!data) return { visible: [], categoryOf, subOf: subOfItem, anyProfile: [], anyDevice: [], lanes: [] }
     const matchingThreads = new Set<string>()
     const needle = query.trim().toLowerCase()
-    if (needle && rows) {
+    if (rows && /^i?ndrive-\d+$/.test(needle)) {
       for (const r of rows) {
         if (
           r.assignee?.kind === 'session' &&
           r.status !== 'done' &&
           r.status !== 'dropped' &&
+          r.key.startsWith('ndrive-') &&
           threadLabel(r.key).toLowerCase().includes(needle)
         )
           matchingThreads.add(r.assignee.key)

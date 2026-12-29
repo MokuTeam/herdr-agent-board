@@ -553,3 +553,13 @@ test('#1749: old and new cards show inDrive and both link spellings reach the st
   expect(render(card({ key: MAPPER, name: 'ndrive · скрипт' }), board())).toContain('inDrive · скрипт')
   expect(threadHref('other-1', '')).toBe('/#thread=other-1')
 })
+
+test('#1749: unrelated card labels, paths and session keys are preserved', () => {
+  for (const key of [MAPPER, 'pane-wP:p1']) {
+    for (const name of ['atlas-12 · 東京 50%', 'C:\\Projects\\my dir\\ndrive-18', 'other-ndrive-18']) {
+      const html = render(card({ key, name }), board())
+      expect(html).toContain(`data-key="${key}"`)
+      expect(html).toContain(name)
+    }
+  }
+})

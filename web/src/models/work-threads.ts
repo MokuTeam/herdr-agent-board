@@ -184,6 +184,7 @@ export function keyParts(text: string, known: ReadonlySet<string>): (string | { 
   let at = 0
   for (const m of text.matchAll(new RegExp(KEY_IN_TEXT.source, 'gi'))) {
     const raw = m[1] as string
+    if (m.index && text[m.index - 1] === '\\' && /^i?ndrive-/i.test(raw)) continue
     const key = storedThreadKey(raw)
     if (!known.has(key)) continue
     const i = m.index ?? 0
