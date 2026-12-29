@@ -321,11 +321,12 @@ export function oldBoardMenus(s: BoardScene): MenuSide {
 }
 
 /** The React board's listeners, with menuFor and the same board. */
-export function reactBoardMenus(s: BoardScene): MenuSide {
+export function reactBoardMenus(s: BoardScene, cardLabel?: (name: string) => string): MenuSide {
   const world = newWorld()
   const log: string[] = []
   const { recorder, menu } = recordingMenu(log)
   const board = boardOf(s, log, menu)
+  if (cardLabel) board.cardLabel = cardLabel
   boardMenuListeners({
     menu,
     menuFor: (target, at) => menuFor(target, at, board),

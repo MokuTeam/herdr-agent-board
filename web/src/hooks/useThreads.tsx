@@ -10,10 +10,13 @@ import { askedInTurn } from '../models/time.ts'
 import type { ThreadRow, ThreadView } from '../models/work-threads.ts'
 import { BoardContext, useBoardContext } from '../state/BoardProvider.tsx'
 
+// A peer's namespace cannot reserve a local lane name.
+const hasLocalIndrive = (rows: readonly ThreadRow[]) => rows.some(r => /^indrive-\d{1,9}$/.test(r.key))
+
 export function useThreadLabels() {
   const data = useContext(BoardContext)?.data
   const threads = useThreadsContext()
-  const collision = threads?.collision ?? threads?.rows.some(r => r.key.startsWith('indrive-'))
+  const collision = threads?.collision ?? (threads ? hasLocalIndrive(threads.rows) : false)
   return labelsFor(data?.categories, collision)
 }
 
@@ -92,7 +95,7 @@ export function ThreadsProvider({ children }: { children: ReactNode }) {
     .sort()
     .join(' ')
   const known = useMemo(() => new Set(keys ? keys.split(' ') : []), [keys])
-  const collision = useMemo(() => list.rows.some(r => r.key.startsWith('indrive-')), [list.rows])
+  const collision = useMemo(() => hasLocalIndrive(list.rows), [list.rows])
   const value = useMemo<Threads | null>(
     () => (on ? { rows: list.rows, collision, known, rev: list.rev, open, asked, shown: shown && on, setShown } : null),
     [on, list, collision, known, open, asked, shown],

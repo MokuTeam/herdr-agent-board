@@ -12,7 +12,8 @@ import { Card } from '../../web/src/components/Card.tsx'
 import { NavRail } from '../../web/src/components/NavRail.tsx'
 import { CardThreadChips, SheetThreads } from '../../web/src/components/threads/bits.tsx'
 import { ThreadPane } from '../../web/src/components/threads/ThreadPane.tsx'
-import { type Threads, ThreadsContext } from '../../web/src/hooks/useThreads.tsx'
+import { useBoardView } from '../../web/src/hooks/useBoardView.ts'
+import { type Threads, ThreadsContext, useThreadLabels } from '../../web/src/hooks/useThreads.tsx'
 import { I18nProvider } from '../../web/src/i18n/I18nProvider.tsx'
 import { visibleItems } from '../../web/src/models/board-view.ts'
 import {
@@ -29,6 +30,7 @@ import {
 } from '../../web/src/models/work-threads.ts'
 import { type Board, BoardContext } from '../../web/src/state/BoardProvider.tsx'
 import { board, item, payload } from './support/board.tsx'
+import { reactBoardMenus, scene } from './support/board-menu-sides.ts'
 import { answers, restoreFetch } from './support/fetch-answers.ts'
 import { byClass, findAll, hasClass, type Node, parseHtml } from './support/markup.ts'
 
@@ -623,4 +625,55 @@ test('#1749: card search distinguishes exact local and shared ids, both spelling
   }
   expect(visibleItems([old], { ...options, categories: [legacyLane], query: 'inDrive-55' })).toEqual([old])
   expect(visibleItems([old], { ...options, categories: [], query: 'inDrive-55' })).toEqual([])
+})
+
+test('#1749: peer prefixes do not disable local headings, chips or copy name', async () => {
+  const session = item({ key: 's1', name: 'ndrive-55 · new', category: 'ndrive' })
+  const value = board({ data: payload({ categories: [legacyLane], items: [session] }) })
+  let label = (s: string) => s
+  function Sample() {
+    label = useThreadLabels().cardLabel
+    return card(session)
+  }
+  for (const other of ['atlas-55@ben', 'indrive-55@ben', 'indrive-99@ben', 'ndrive-55@ben', 'indrive-55']) {
+    const rows = [row({ key: 'ndrive-55', assignee: { ...mapper, key: 's1' } }), row({ key: other })]
+    const shown = other === 'indrive-55' ? 'ndrive-55' : 'inDrive-55'
+    const html = render(<Sample />, value, threads(rows))
+    expect(html).toContain(`${shown} · new`)
+    expect(html).toContain(`>${shown}</button>`)
+    expect(threadInHash(new URL(threadHref(other, 'https://board')).hash)).toBe(other)
+    const menu = reactBoardMenus(scene({ items: [session] }), label)
+    try {
+      await menu.fire(menu.page('card-name'), 'contextmenu', { button: 2, clientX: 210, clientY: 330 })
+      menu.pick('copy:name')
+      expect(menu.log).toContain(`do.copy("${shown} · new", "Copied")`)
+    } finally {
+      await menu.dispose()
+    }
+  }
+})
+
+test('#1749: card search matches either local spelling with or without assigned threads', () => {
+  function Results() {
+    return (
+      <span>
+        {useBoardView()
+          .visible.map(i => i.key)
+          .join(',')}
+      </span>
+    )
+  }
+  for (const name of ['inDrive-55 · new', 'ndrive-55 · old', 'unrelated']) {
+    const local = item({ key: MAPPER, name, category: 'ndrive' })
+    const peer = item({ key: 'pane-2', name: 'indrive-55@ben · shared' })
+    const data = payload({ categories: [legacyLane], items: [local, peer] })
+    for (const query of ['ndrive-55', 'inDrive-55']) {
+      const value = board({ data, ui: { query, sleepers: true } })
+      const remote = row({ key: 'indrive-55@ben' })
+      const assigned = row({ key: 'ndrive-55', assignee: mapper })
+      expect(render(<Results />, value, threads([]))).toBe(`<span>${name === 'unrelated' ? '' : MAPPER}</span>`)
+      expect(render(<Results />, value, threads([remote]))).toBe(`<span>${name === 'unrelated' ? '' : MAPPER}</span>`)
+      expect(render(<Results />, value, threads([assigned, remote]))).toBe(`<span>${MAPPER}</span>`)
+    }
+  }
 })

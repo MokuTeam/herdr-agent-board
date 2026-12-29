@@ -20,6 +20,8 @@ export function labelsFor(categories?: readonly Lane[], collision = false) {
 // Searching for ndrive-5 must not match the tail of indrive-5 (or a peer's key).
 export function matchesLabel(text: string, query: string, alias: boolean) {
   if (!/^i?ndrive-\d{1,9}(?:@[a-z0-9_-]+)?$/.test(query)) return text.includes(query)
-  const target = alias && !query.includes('@') ? query.replace(/^indrive-/, 'ndrive-') : query
-  return text.split(/[^a-z0-9_@-]+/).includes(target)
+  const tokens = text.split(/[^a-z0-9_@-]+/)
+  if (!alias || query.includes('@')) return tokens.includes(query)
+  const local = query.replace(/^indrive-/, 'ndrive-')
+  return tokens.some(token => token === local || token === `i${local}`)
 }
