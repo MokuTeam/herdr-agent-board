@@ -1,5 +1,5 @@
 // Document-level http(s) link interception in useFileLinks (#1246): any web link (including
-// calendar JoinButton with stopPropagation, PlainWebLinks, and desktop TeamFile images) goes through
+// calendar JoinButton with stopPropagation, PlainWebLinks, excluding Team pictures) goes through
 // POST /api/open-url on left or middle click, while board-handled links stay in-page and refused
 // /api/open-url responses preserve the new-tab and 409 toast fallbacks.
 import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test'
@@ -200,7 +200,7 @@ test('calendar JoinButton (no ext class, stopPropagation) and description links 
   expect(openCalls.length).toBe(3)
 })
 
-test('plain links, PlainWebLinks, Reminder-style onClick side effects, and desktop TeamFile images route via /api/open-url', async () => {
+test('plain links, PlainWebLinks, Reminder-style onClick side effects route via /api/open-url while desktop Team pictures stay in the board', async () => {
   const openCalls: string[] = []
   const reminderSideEffects: string[] = []
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -242,12 +242,10 @@ test('plain links, PlainWebLinks, Reminder-style onClick side effects, and deskt
   }
 
   expect(reminderSideEffects).toEqual(['joined'])
-  expect(openCalls).toEqual([
-    'https://example.com/ask?x=1&y=2',
-    ZOOM,
-    'https://example.com/plain',
-    'http://localhost/uploads/2026-12-11/shot.png',
-  ])
+  expect(openCalls).toEqual(['https://example.com/ask?x=1&y=2', ZOOM, 'https://example.com/plain'])
+  const { pictureLook } = await import('../../web/src/state/picture-look.ts')
+  expect(pictureLook.get()?.picture.name).toBe('shot.png')
+  pictureLook.set(null)
 })
 
 test('board-handled links stay untouched: chips, fs-inline, downloads, in-page anchors, board deep links, mailto, and remote TeamFile', async () => {
@@ -331,7 +329,10 @@ test('board-handled links stay untouched: chips, fs-inline, downloads, in-page a
     remoteImgLink.dispatchEvent(remoteEv)
     await flush()
   })
-  expect(remoteEv.defaultPrevented).toBe(false)
+  expect(remoteEv.defaultPrevented).toBe(true)
+  const { pictureLook } = await import('../../web/src/state/picture-look.ts')
+  expect(pictureLook.get()?.picture.name).toBe('shot.png')
+  pictureLook.set(null)
   expect(openCalls).toEqual([])
 })
 

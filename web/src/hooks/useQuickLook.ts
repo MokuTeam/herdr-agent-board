@@ -81,6 +81,7 @@ export interface QuickLookEngine {
   /** That viewer is no longer drawn: its zoom goes. */
   zoomGone(el: Element): void
   /** The footer's button: in to 100% from fit, else back to fit. */
+  adjustZoom(by: -1 | 0 | 1): void
   toggleZoom(): void
   /** A key, before the page's own: Esc closes it, Backspace or Alt+← walks back, + − 0 and the arrows zoom. */
   keydown(e: LookKey): void
@@ -379,6 +380,7 @@ export function quickLookEngine(deps: EngineDeps): QuickLook {
     zoomGone(el) {
       if (zoom?.el === el) dropZoom()
     },
+    adjustZoom: by => zoom?.control.adjust?.(by),
     toggleZoom: () => zoom?.control.toggle(),
     keydown(e) {
       // Taken before the page's own keys: Esc here must not close the session sheet as well.

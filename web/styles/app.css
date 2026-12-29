@@ -1632,3 +1632,11 @@ button.swatch:active { transform: scale(0.88); }
   .card { touch-action: pan-y; user-select: text; -webkit-user-select: text; }
   .sheet-body, .sheet-title, .ql-body { user-select: text; -webkit-user-select: text; }
 }
+
+.picture-zoom { gap: 4px; margin: -3px 0; }
+.picture-zoom .ql-zoom-button { min-width: 30px; height: 28px; font-size: 16px; }
+.picture-zoom .ql-zoom-button:nth-child(2) { min-width: 64px; font-size: 13px; }
+.picture-zoom .ql-zoom-button::after { content: none; }
+@media (pointer: coarse) {
+  .picture-zoom .ql-zoom-button { min-width: 44px; height: 44px; }
+}

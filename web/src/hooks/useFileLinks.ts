@@ -29,7 +29,13 @@ export function webLinkOf(
   here: { href: string; origin: string; pathname: string },
   remote = false,
 ): string | null {
-  if (a.matches(CHIP) || a.classList.contains('fs-inline') || a.hasAttribute('data-path')) return null
+  if (
+    a.hasAttribute('data-team-picture') ||
+    a.matches(CHIP) ||
+    a.classList.contains('fs-inline') ||
+    a.hasAttribute('data-path')
+  )
+    return null
   if (a.hasAttribute('download')) return null
   const raw = a.getAttribute('href')?.trim() ?? ''
   if (!raw || raw.startsWith('#')) return null
