@@ -97,6 +97,11 @@ export const AWAY: RouteResult = {
   retry: 60,
   note: '⏳ Сессия переносится на другое устройство и, возможно, уже работает там. Доставлю, когда оно ответит. Если там её нет, разбудите её здесь, на доске.',
 }
+/** Its Claude profile is logged out (#1745): retried, so the message goes in by itself after a login. */
+export const LOGIN: RouteResult = {
+  retry: 300,
+  note: '🔑 Сессия не проснулась: её профиль Claude разлогинен. Войди в него (/login), и я доставлю.',
+}
 export const LATE: RouteResult = { retry: 60, note: '⏳ Сессия не успела запуститься, попробую ещё раз.' }
 /** A sleeper whose wake waited its turn to start (#1207) until it gave up: memory short, or others starting. */
 export const QUEUED: RouteResult = {
@@ -231,6 +236,9 @@ export function notWoken(
         skip: true,
         note: 'Профиль не разрешил запуск. Разбудите сессию на её карточке. Сообщение ждёт в очереди.',
       }
+    case 'login':
+      log(`cannot wake the session in ${pane}: ${woke.error}`)
+      return LOGIN
     case 'line':
       log(`cannot wake the session in ${pane}: ${woke.error}`)
       return missing(topic)

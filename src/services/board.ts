@@ -49,7 +49,7 @@ import { type HelperSummary, summarize } from '../core/helpers.ts'
 import { t } from '../core/lang.ts'
 import { isLaunchSlug, sameDir } from '../core/launch/names.ts'
 import { relate } from '../core/links.ts'
-import { lostAccessLine } from '../core/lost-access.ts'
+import { type LostAccess, lostAccessLine } from '../core/lost-access.ts'
 import { modelCheck, modelsConfig } from '../core/model-check.ts'
 import { MAX_DAY_FROM } from '../core/mokupilot-day.ts'
 import { heldMove } from '../core/move-device.ts'
@@ -649,6 +649,8 @@ type Base = Pick<
   nativeName?: string
   /** Herdr agent name on the pane (for agyDisplayName manual Herdr rename detection, #1248). */
   herdrName?: string
+  /** A sleeper's last wake failed because its Claude profile is logged out (#1745): since when. */
+  loginSince?: number
 }
 
 export interface CollectOptions {
@@ -777,7 +779,7 @@ export async function collect(
   // A MokuPilot call agent (#326) runs with no pane and no hook: its card is told the Claude folder
   // MokuPilot started it in, where its records are, unless its own card says one.
   const add = (
-    { nativeName, herdrName, startupDialog, ...base }: Base,
+    { nativeName, herdrName, startupDialog, loginSince, ...base }: Base,
     call?: CallAgent,
     parent?: Item,
     preloadedAgy?: TranscriptInfo | null,
@@ -842,7 +844,9 @@ export async function collect(
     // A Claude session's question form can be the hook's still (core/held-question.ts).
     const tool = pi || codex || agy ? (info.tool ?? null) : waitingTool(base.status, info, card.asking)
     // A fork or call starts from copied transcript history: ignore lost-access errors recorded before it began.
-    const rawLost = info.lostAccess
+    const rawLost: LostAccess | undefined = loginSince
+      ? { kind: 'logged_out', resetsAt: null, at: loginSince }
+      : info.lostAccess
     const floorAt = call ? call.started : typeof card.forkAt === 'number' ? card.forkAt : 0
     const lostAccess = rawLost && (!floorAt || !rawLost.at || rawLost.at >= floorAt) ? rawLost : undefined
     // Latest active TodoWrite checklist (#637): Claude sessions only, ignoring copied fork/call lines.
@@ -862,7 +866,11 @@ export async function collect(
       profileRow && (shownProfileCount >= 2 || profileRow.hidden || profileRow.id !== DEFAULT_PROFILE)
         ? profileRow.title || profileRow.id
         : null
-    const lostLine = lostAccess ? lostAccessLine(lostAccess, lostProfileTitle, t) : ''
+    const lostLine = loginSince
+      ? t(lostProfileTitle ? 'access.wakeLoginProfile' : 'access.wakeLogin', { profile: lostProfileTitle ?? '' })
+      : lostAccess
+        ? lostAccessLine(lostAccess, lostProfileTitle, t)
+        : ''
     const callOf = call ? callView(call, base.key) : null
     // Its own words on the board, else what its task board says it does.
     const doing = card.doing || callOf?.tasks.find(x => x.status === 'doing')?.text || ''
@@ -1405,6 +1413,7 @@ export async function collect(
       focused: false,
       activity: Date.parse(s.slept_at ?? '') || 0,
       ...(s.fromFile && { fromFile: true }),
+      ...(s.login && { loginSince: Date.parse(s.login) || 0 }),
       ...(tgKey && { tgKey }),
     })
   }

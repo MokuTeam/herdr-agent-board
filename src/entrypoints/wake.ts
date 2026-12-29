@@ -30,6 +30,7 @@
 import { existsSync } from 'node:fs'
 import { homedir, hostname } from 'node:os'
 import { join } from 'node:path'
+import { claudeLoggedOut } from '../adapters/claude-login.ts'
 import { configFile, liveConfig, loadConfig, readConfigFile } from '../adapters/config-file.ts'
 import { followedJson } from '../adapters/followed-json.ts'
 import { isRecord } from '../adapters/json-store.ts'
@@ -167,6 +168,7 @@ try {
     agy: defaultAgyOps(cliWakeHerdr, deps.agy),
     boardOnPath: () => boardOnPath(),
     scheduled: path => scheduledJobs(path),
+    loggedOut: (dir, profile) => claudeLoggedOut(dir, profile),
     // One queue with the board's starts, at most so many at once, none while memory is short (#1207).
     startGate: startGateFor(() => cfg),
     log,
