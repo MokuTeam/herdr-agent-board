@@ -318,6 +318,29 @@ test('its workspace gone too: a new workspace of its label, its tab under the ol
   expect(w.opened).toEqual([['workspace', PROJECT, 'Solo work', 'main']])
 })
 
+test('#1745: not up as its profile is logged out: it says so, marked in the pane opened for it', async () => {
+  const at = Date.now() - HOUR
+  const w = world({
+    sessions: work => ({
+      [SID]: {
+        session: SID,
+        name: 'Billing',
+        seen_at: at,
+        slept_at: at,
+        profileDir: work,
+        profile: 'work',
+        freed: { pane: 'w1:p2', workspace: 'w1', topic: '', at },
+      },
+    }),
+  })
+  const engine = createWakeEngine({ ...w.deps, loggedOut: async dir => dir === w.work })
+  expect(await engine.wake('Billing')).toMatchObject({
+    ok: false,
+    error: 'its Claude profile "work" is logged out: log in there (/login)',
+  })
+  expect(readSessions(w.file)['w1:new1']).toMatchObject({ session: SID, slept_at: at, login_at: expect.any(Number) })
+})
+
 test('not up in time: it sleeps on in the new pane, 💤, woken there next time', async () => {
   const at = Date.now() - HOUR
   const w = world({

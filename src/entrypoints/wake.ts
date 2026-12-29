@@ -168,7 +168,7 @@ try {
     agy: defaultAgyOps(cliWakeHerdr, deps.agy),
     boardOnPath: () => boardOnPath(),
     scheduled: path => scheduledJobs(path),
-    loggedOut: dir => claudeLoggedOut(dir),
+    loggedOut: (dir, profile) => claudeLoggedOut(dir, profile),
     // One queue with the board's starts, at most so many at once, none while memory is short (#1207).
     startGate: startGateFor(() => cfg),
     log,

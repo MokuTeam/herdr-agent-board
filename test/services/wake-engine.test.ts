@@ -990,19 +990,20 @@ function loginWorld() {
   })
   const out = new Set([w.work])
   const asked: string[] = []
-  const loggedOut = (dir: string) => {
-    asked.push(dir)
-    return Promise.resolve(out.has(dir))
+  const says: { mute?: boolean } = {}
+  const loggedOut = (dir: string, profile: string) => {
+    asked.push(profile)
+    return Promise.resolve(says.mute ? undefined : out.has(dir))
   }
-  return { w, out, asked, engine: createWakeEngine({ ...w.deps, loggedOut }) }
+  return { w, out, asked, says, engine: createWakeEngine({ ...w.deps, loggedOut }) }
 }
 
 test('#1745: a wake that fails with its profile logged out says so, and marks that sleeper until a login', async () => {
-  const { w, out, asked, engine } = loginWorld()
+  const { w, out, asked, says, engine } = loginWorld()
 
   const r = await engine.wake('Billing')
   expect(r).toMatchObject({ ok: false, error: 'its Claude profile "work" is logged out: log in there (/login)' })
-  expect(asked).toEqual([w.work])
+  expect(asked).toEqual(['work'])
   const marked = readSessions(w.file)
   expect(marked['w1:p2']?.login_at).toBeNumber()
   expect(marked['w1:p3']?.login_at).toBeUndefined()
@@ -1019,6 +1020,13 @@ test('#1745: a wake that fails with its profile logged out says so, and marks th
   const before = asked.length
   await engine.remember()
   expect(asked).toHaveLength(before)
+  // No answer is no login.
+  says.mute = true
+  w.clock.at += 61_000
+  await engine.remember()
+  expect(asked.length).toBeGreaterThan(before)
+  expect(readSessions(w.file)['w1:p2']?.login_at).toBeNumber()
+  says.mute = false
   out.clear()
   w.clock.at += 61_000
   await engine.remember()
@@ -1035,6 +1043,12 @@ test('#1745: a wake that works takes the mark away; one that fails with a login 
 
   expect(await engine.wake('Home')).toMatchObject({ ok: false, error: 'it did not start in time' })
   expect(readSessions(w.file)['w1:p1']?.login_at).toBeUndefined()
+
+  // Moved to a profile that has a login, it is not marked there.
+  expect(await engine.wake('Reports')).toMatchObject({ ok: false })
+  expect(readSessions(w.file)['w1:p3']?.login_at).toBeNumber()
+  engine.moveProfile(SID3, w.claude)
+  expect(readSessions(w.file)['w1:p3']?.login_at).toBeUndefined()
 
   expect(await engine.wake('Billing')).toMatchObject({ ok: false })
   expect(readSessions(w.file)['w1:p2']?.login_at).toBeNumber()

@@ -53,7 +53,13 @@ import { AGY_AGENT, agyDisplayName, agyPaneName, isAgySession } from '../../core
 import { CODEX_AGENT, codexOpenElsewhere, isCodexSession } from '../../core/codex.ts'
 import { limitWait } from '../../core/dialogs/input-box.ts'
 import { isPiSessionFile, parsePiTail, piProvider, piSessionCwd, piSessionId } from '../../core/pi.ts'
-import { absoluteProfileDir, defaultProfileDir, type ProfileSet, profileForDir } from '../../core/profiles.ts'
+import {
+  absoluteProfileDir,
+  DEFAULT_PROFILE,
+  defaultProfileDir,
+  type ProfileSet,
+  profileForDir,
+} from '../../core/profiles.ts'
 import { SESSION_ID } from '../../core/resume.ts'
 import { waitWords } from '../../core/start-gate.ts'
 import {
@@ -178,8 +184,8 @@ export interface WakeEngineDeps {
   tabs?: TabOps
   /** The card and the schedule following a session to its new pane (#204); default: the board's files. */
   follow?: Follow
-  /** Whether Claude Code says the profile in the folder is logged out (#1745); absent: never asked. */
-  loggedOut?(dir: string): Promise<boolean>
+  /** Whether Claude Code says the profile in the folder is logged out (#1745), undefined when it cannot tell; absent: never asked. */
+  loggedOut?(dir: string, profile: string): Promise<boolean | undefined>
   /** Of these session ids, those in the board's archive; default: the archive's records. */
   archived?(sessions: readonly string[]): Set<string>
   /** Of these session ids, those moved to another device; default: the card store's `moved` mark. */
@@ -2110,30 +2116,42 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     }
     const outcome = await wakeInPane(deps.herdr, target, o)
     if (outcome.ok) await awaken(pane)
-    else if ((outcome.why === 'timeout' || outcome.why === 'blocked') && (await deps.loggedOut?.(dir))) {
-      const asleep = sessions[pane]
-      if (asleep?.session === entry.session && asleep.slept_at) {
-        sessions = { ...sessions, [pane]: { ...asleep, login_at: now() } }
-        save()
-      }
-      const id = target.profile ? ` "${target.profile}"` : ''
-      return { ok: false, why: 'login', error: `its Claude profile${id} is logged out: log in there (/login)` }
+    return loginChecked(outcome, entry, set)
+  }
+
+  const claudeDir = (e: WakeEntry): string => e.profileDir ?? defaultProfileDir(homedir(), platform)
+
+  /** The outcome of a wake; one that failed as its profile is logged out says so and marks its sleeper (#1745). */
+  async function loginChecked(outcome: WakeOutcome, entry: WakeEntry, set: ProfileSet): Promise<WakeOutcome> {
+    if (outcome.ok || (outcome.why !== 'timeout' && outcome.why !== 'blocked')) return outcome
+    const dir = claudeDir(entry)
+    const id = listedId(set, dir)
+    if ((await deps.loggedOut?.(dir, id ?? DEFAULT_PROFILE)) !== true) return outcome
+    // Under its pane, or the one just opened for it.
+    const found = Object.entries(sessions).find(([, e]) => e.session === entry.session && e.slept_at)
+    if (found) {
+      sessions = { ...sessions, [found[0]]: { ...found[1], login_at: now() } }
+      save()
     }
-    return outcome
+    return {
+      ok: false,
+      why: 'login',
+      error: `its Claude profile${id ? ` "${id}"` : ''} is logged out: log in there (/login)`,
+    }
   }
 
   /** The sleepers whose wake failed for want of a login (#1745): their mark goes once their profile has one. */
   async function recheckLogins(): Promise<void> {
     if (!deps.loggedOut || deps.readOnly || now() - loginsAt < LOGINS_EVERY_MS) return
-    const dirOf = (s: WakeEntry): string => s.profileDir ?? defaultProfileDir(homedir(), platform)
     const marked = Object.values(sessions).filter(s => s.login_at !== undefined)
     if (!marked.length) return
     loginsAt = now()
-    for (const dir of new Set(marked.map(dirOf))) {
-      if (await deps.loggedOut(dir)) continue
+    const set = deps.profiles()
+    for (const dir of new Set(marked.map(claudeDir))) {
+      if ((await deps.loggedOut(dir, listedId(set, dir) ?? DEFAULT_PROFILE)) !== false) continue
       sessions = Object.fromEntries(
         Object.entries(sessions).map(([key, s]) => {
-          if (s.login_at === undefined || dirOf(s) !== dir) return [key, s]
+          if (s.login_at === undefined || claudeDir(s) !== dir) return [key, s]
           const { login_at: _login, ...rest } = s
           return [key, rest]
         }),
@@ -2186,7 +2204,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     const name = entry.name || entry.title || ''
     // Its old pane's terminal and shell are not the new pane's (#243): those are noted when seen.
     const { freed: was, terminal: _terminal, shellPid: _pid, ...asleep } = entry
-    return wakeClaudeEntry(key, entry, entry.session, {
+    const outcome = await wakeClaudeEntry(key, entry, entry.session, {
       herdr: deps.herdr,
       profiles: set,
       tabs: tabOps,
@@ -2206,6 +2224,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
       },
       onAwake: pane => awaken(pane),
     })
+    return loginChecked(outcome, entry, set)
   }
 
   async function sleeping(): Promise<SleepingAnswer[]> {
@@ -2249,7 +2268,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
       const listed = listedId(deps.profiles(), to)
       const next = { ...sessions }
       for (const k of asleep) {
-        const { profile: _id, ...entry } = next[k] as WakeEntry
+        const { profile: _id, login_at: _login, ...entry } = next[k] as WakeEntry
         next[k] = { ...entry, profileDir: to, ...(listed !== undefined && { profile: listed }) }
       }
       sessions = next
