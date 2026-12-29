@@ -465,7 +465,13 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
   const archived = (ids: readonly string[]): Set<string> => {
     if (deps.archived) return deps.archived(ids)
     const files = archivedFiles()
-    return new Set(ids.filter(id => isArchived(files, id) && getArchived(id)?.state === 'archived'))
+    return new Set(
+      ids.filter(id => {
+        const r = isArchived(files, id) ? getArchived(id) : null
+        // One that left the board by itself (#1743) and is asleep here is back: its record goes, not its sleep.
+        return r?.state === 'archived' && !r.left
+      }),
+    )
   }
   const moved = (ids: readonly string[]): Set<string> => {
     if (deps.moved) return deps.moved(ids)

@@ -5,6 +5,7 @@
 import { expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { updateArchived } from '../../src/adapters/archive-store.ts'
 import { readCard, writeCard } from '../../src/adapters/cards.ts'
 import type { MemRow } from '../../src/adapters/pane-facts.ts'
 import { createProfileHomes } from '../../src/adapters/profile-homes.ts'
@@ -433,6 +434,24 @@ test('put in the archive meanwhile: no longer asleep', async () => {
   await engine.remember()
   expect(Object.keys(readSessions(w.file))).toEqual([SID2])
   expect((await engine.sleeping()).map(s => s.name)).toEqual(['Other'])
+})
+
+test('#1743: one the archive holds because it left the board by itself sleeps on; one archived by hand does not', async () => {
+  const at = Date.now() - HOUR
+  const w = world({
+    sessions: () => ({
+      [SID]: { session: SID, name: 'Billing', seen_at: at, slept_at: at, freed: { pane: 'w1:p2', topic: '', at } },
+      [SID2]: { session: SID2, name: 'Other', seen_at: at, slept_at: at, freed: { pane: 'w1:p3', topic: '', at } },
+    }),
+  })
+  const record = (key: string, left?: true) =>
+    updateArchived(key, () => ({ key, session: key, name: key, state: 'archived', held: [], left }) as never)
+  record(SID, true)
+  record(SID2)
+  const { archived: _, ...deps } = w.deps
+  const engine = createWakeEngine(deps)
+  await engine.remember()
+  expect(Object.keys(readSessions(w.file))).toEqual([SID])
 })
 
 test('two wakes at once (the board and a SendMessage): one new tab, both told where it woke', async () => {

@@ -3186,6 +3186,14 @@ it); the agent keeps the conversation on disk, so it can come back.
   it back, Move (to a session on the board; it asks "Move to …?" first) and Unschedule (two clicks).
 - The card file stays as it was (name, lane, notes), so a session with an id comes back with them,
   also when you resume it by hand elsewhere.
+- A session that leaves the board by itself (its tab closed from outside, its agent gone) is not
+  dropped (#1743): off the board for 5 minutes and running nowhere, it goes to the archive with "left
+  the board by itself" on its row and a toast, and Return brings it back. Its reminders stay in the
+  schedule. Shown on the board again, it leaves the archive. Only while the board's own
+  [sleep and wake](#sleep-and-wake) is on and answers, for Claude, Codex and Antigravity sessions
+  with a conversation; not for one that was archived, moved, handed over or replaced in its terminal
+  (`/clear`). What was on the board is kept in `on-board.json` in the state folder, so a restart of
+  the board or the computer in between loses nobody.
 - Pane-only sessions (`pane-<pane>`, no session id) work differently: closing the pane cannot be
   undone afterward because there is no session id to resume. During the undo window Return still
   cancels; once the pane closes, the archive record, card file, and context files are removed and

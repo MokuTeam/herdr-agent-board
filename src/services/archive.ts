@@ -115,10 +115,13 @@ export const hides = (record: ArchiveRecord | null, item: Pick<Item, 'pane' | 's
  * (#323). Only a sleeper: a MokuPilot call agent going on in the session has no pane either, and
  * shows (#326). Closing a Codex sleeper's pane can leave its registry entry visible to a
  * collector until wake prunes it. The resulting paneless sleeper still belongs to the archive.
+ *
+ * One that left the board by itself (#1743) had no pane to close: wherever it shows, it is back.
  */
 const archivedPane = (record: ArchiveRecord, item: Pick<Item, 'pane' | 'sleeping'>): boolean =>
-  record.pane === item.pane ||
-  ((record.pane === '' || record.agent === CODEX_AGENT) && item.pane == null && !!item.sleeping)
+  !record.left &&
+  (record.pane === item.pane ||
+    ((record.pane === '' || record.agent === CODEX_AGENT) && item.pane == null && !!item.sleeping))
 
 // ------------------------------------------------------------------ the session's profile
 
@@ -325,6 +328,30 @@ export async function freeToClose(
 
 // ------------------------------------------------------------------ archiving
 
+/** What a record keeps of a board item: what its card says last (core/board.ts noteOf) and the profile it runs in. */
+export const archiveFacts = (item: Item) => ({
+  key: item.key,
+  session: item.session ?? '',
+  name: item.name,
+  autoName: item.autoName ?? '',
+  category: item.category,
+  ...(item.subLane && { subLane: item.subLane }),
+  cwd: item.cwd ?? '',
+  workspace: item.workspace ?? '',
+  workspaceId: '',
+  pane: item.pane ?? '',
+  tab: '',
+  note: noteOf(item) ?? '',
+  title: item.title ?? '',
+  sleeping: !!item.sleeping,
+  activity: item.activity ?? 0,
+  ...(item.agent && item.agent !== 'claude' && { agent: item.agent }),
+  // The profile it runs in: it comes back in that one, or not at all (bringBack).
+  ...(item.profile !== undefined && { profile: item.profile }),
+  ...(item.profileFolder !== undefined && { profileFolder: item.profileFolder }),
+  ...(item.profileWanted !== undefined && { profileWanted: item.profileWanted }),
+})
+
 export type AskArchive =
   | { ok: true; record: ArchiveRecord; held: number; dropped: number }
   | { ok: false; why: string; detail?: string }
@@ -392,26 +419,9 @@ export async function askArchive(
   if (!free.ok) return free
   if (isProjectMaster(item.key)) return { ok: false, why: 'archive.why.projectMaster' }
   const record: ArchiveRecord = {
-    key: item.key,
-    session: item.session ?? '',
-    name: item.name,
-    autoName: item.autoName ?? '',
-    category: item.category,
-    ...(item.subLane && { subLane: item.subLane }),
-    cwd: item.cwd ?? '',
-    workspace: item.workspace ?? '',
+    ...archiveFacts(item),
     workspaceId: free.pane?.workspace ?? '',
-    pane: item.pane ?? '',
     tab: free.pane?.tab ?? '',
-    note: noteOf(item) ?? '',
-    title: item.title ?? '',
-    sleeping: !!item.sleeping,
-    activity: item.activity ?? 0,
-    ...(item.agent && item.agent !== 'claude' && { agent: item.agent }),
-    // The profile it runs in: it comes back in that one, or not at all (bringBack).
-    ...(item.profile !== undefined && { profile: item.profile }),
-    ...(item.profileFolder !== undefined && { profileFolder: item.profileFolder }),
-    ...(item.profileWanted !== undefined && { profileWanted: item.profileWanted }),
     ...(handoffTo && { handoffTo }),
     archivedAt: now,
     by,
