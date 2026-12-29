@@ -1381,6 +1381,26 @@ herdr that does not take `--env` fails the start, saying so: no Claude was start
 session the board started says the profile it was meant to run in, so a session whose hooks report
 another one shows the "wrong profile" warning; it is not stopped.
 
+### Restrict starts and deliveries to Codex
+
+Set `"codexOnly": {}` in each participating board's config.json, including every node.
+Leave it out to keep the existing launcher and routing. New sessions default to
+`gpt-6.3-astra` with low reasoning effort. Explicit starts of other agents are refused.
+An optional `isolatedProfile` names a closed Claude profile with its own matching lane.
+Set `isolatedDevice` to the ID of the node hosting it. Missing identity blocks the exception.
+Only use this exception on the computer that hosts that profile. For example,
+
+```json
+{ "codexOnly": { "isolatedDevice": "mac", "isolatedProfile": "private", "resume": ["aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"] } }
+```
+
+The optional `resume` list applies the same model and effort to those Codex conversation IDs
+on their next resume. Other conversations keep their settings. Messages for blocked sessions
+stay pending for their original recipient, including past the usual timeout. Check pending
+messages before lifting the restriction. Lane delivery does not switch to a backup in this mode.
+The policy governs Board operations. It does not stop already running processes or prevent
+manual terminal commands.
+
 ### spawn-agent
 
 The command the board starts sessions with, and agents start other sessions with (the install

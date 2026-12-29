@@ -1,3 +1,4 @@
+import { blocked, scope, unavailable } from '../core/agent-policy.ts'
 // What the board can do to a session, shared by the terminal board and the web board. Each
 // returns { ok: true } or { ok: false, error } with a message for the user.
 
@@ -493,6 +494,7 @@ export async function checkWake(
  * very session, so nothing is typed (`wakeBusy`).
  */
 export async function wake(deps: Deps, item: Item, { exactSid = false } = {}): Promise<ActionResult> {
+  if (blocked(scope(deps.cfg), item.agent, item)) return { ok: false, error: unavailable }
   if (item.projectMasterOffline) return { ok: false, error: t('projectMaster.offline') }
   const away = awayRefusal(item)
   if (away) return { ok: false, error: away, busy: true, asleep: true }
@@ -1094,6 +1096,7 @@ export async function send(
     prepareText?: () => Promise<string>
   } = {},
 ): Promise<ActionResult> {
+  if (blocked(scope(deps.cfg), item.agent, item)) return { ok: false, error: unavailable }
   if (item.projectMasterOffline) return { ok: false, error: t('projectMaster.offline') }
   let text = String(message ?? '').trim()
   const prepared = async () => {
@@ -1145,6 +1148,7 @@ export async function send(
   }
   const refused = (agent: HerdrAgent | null): Extract<ActionResult, { ok: false }> | null => {
     // Until herdr has been put right nothing is typed there: it waits as for a session at work.
+    if (agent && blocked(scope(deps.cfg), agent.kind, item)) return { ok: false, error: unavailable }
     if (misnamed(agent)) return { ...changed(), busy: true }
     const actualSession =
       agent?.kind === AGY_AGENT && agent.session && agent.session !== expectedSession

@@ -1,3 +1,4 @@
+import { blocked, defaultModel, scope, unavailable } from '../core/agent-policy.ts'
 // spawn-agent: opens a new herdr tab, starts a Claude session in it, names it and hands it the
 // brief (services/launch/spawn-agent.ts). The board starts new sessions with it when config.json
 // sets no `launch.command`, and agents start other sessions with it (the board links the two by
@@ -246,13 +247,23 @@ async function start(
   if (o.thread) return startCase(o, cfg)
   const hasNodes = cfg.nodes !== undefined && cfg.nodes !== null && cfg.nodes !== false
   const hasNode = cfg.node !== undefined && cfg.node !== null && cfg.node !== false
+  const placedOptions = { ...o }
+  if (
+    cfg.codexOnly &&
+    o.device &&
+    o.device !== 'local' &&
+    o.agent === 'codex' &&
+    o.model === defaultModel &&
+    o.effort === 'low'
+  )
+    delete placedOptions.effort
   // On a node (#760) the master places a new session; nothing of that is loaded elsewhere.
-  const node = hasNode && !hasNodes && !launcherChild ? await nodeStart(o, cfg, trail) : undefined
+  const node = hasNode && !hasNodes && !launcherChild ? await nodeStart(placedOptions, cfg, trail) : undefined
   if (node !== undefined) return node !== null ? { line: node } : startHere(o, cfg)
   // With `nodes` the board places a new session (#505); without it, nothing of that is loaded.
   const placed =
     hasNodes && !launcherChild
-      ? await (await import('../services/launch/spawn-board.ts')).askBoard(o, cfg, {
+      ? await (await import('../services/launch/spawn-board.ts')).askBoard(placedOptions, cfg, {
           profiles: loadProfiles({ home: homedir() }),
           env: process.env,
           home: homedir(),
@@ -268,7 +279,8 @@ async function start(
 
 try {
   // --lane lane/sub (#1251): the config read for it only for a --lane with a slash.
-  const parsed = parseArgs(process.argv.slice(2), { subLanes: () => subLanesHere(loadConfig()) })
+  const argv = process.argv.slice(2)
+  const parsed = parseArgs(argv, { subLanes: () => subLanesHere(loadConfig()) })
   const o = gitBash && !parsed.help ? withConvertedPaths(parsed, cygpath) : parsed
   if (o.help) {
     // Case files (#488): their option says it needs them on; the config is not read for the help.
@@ -283,11 +295,33 @@ try {
     if (shut) adoptSelf(shut)
     const own = shut && closedStart(o, shut)
     // A session's start passes its limits first (#815), wherever it then runs.
-    const gate = await gateOf(own ?? o, cfg)
+    let requested = own ?? o
+    if (cfg.codexOnly) {
+      if (!own && !boards) {
+        const checked = parseArgs(argv, { subLanes: () => subLanesHere(cfg), codexOnly: cfg.codexOnly })
+        if (checked.help) throw new Error(unavailable)
+        requested = gitBash ? withConvertedPaths(checked, cygpath) : checked
+      }
+      if (requested.agent !== 'codex') {
+        const profile = loadProfiles().find(
+          p => p.closed && (requested.configDir ? p.dir === requested.configDir : p.id === requested.profile),
+        )
+        if (
+          blocked(scope(cfg), requested.agent ?? 'claude', {
+            profile: profile?.id,
+            closed: profile?.closed,
+            category: requested.lane,
+            device: requested.device,
+          })
+        )
+          throw new Error(unavailable)
+      }
+    }
+    const gate = await gateOf(requested, cfg)
     let started: { line: string; child?: SpawnParty }
     try {
       // Its own starts here, never placed: no other computer or master is asked.
-      started = own ? await startHere(own, cfg) : await start(o, cfg, gate?.trail)
+      started = own ? await startHere(own, cfg) : await start(requested, cfg, gate?.trail)
     } catch (err) {
       // Failed after herdr reported the agent (a dialog, a brief that did not reach): it runs, so it counts.
       gate?.settle(opened === null ? null : '', opened === null ? undefined : { pane: opened })

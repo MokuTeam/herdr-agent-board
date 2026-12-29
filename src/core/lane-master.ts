@@ -1,3 +1,4 @@
+import { blocked as denied, type Scope, unavailable } from './agent-policy.ts'
 // A category address is explicit. Stored recipients are exact keys, never name queries.
 import { messageEntry, messageText, resolveSendTarget, sendBlocked, targetsOf, whereOf } from './agent-send.ts'
 import { inheritedRoles } from './lane-roles.ts'
@@ -109,6 +110,7 @@ export function lanePlan(
   now: number,
   closed = false,
   removed: (key: string) => boolean = () => false,
+  policy?: Scope,
 ) {
   const sender = items.find(i => i.key === self)
   const hidden = { error: 'Category unavailable to this profile' }
@@ -122,7 +124,7 @@ export function lanePlan(
   const text = messageText(message)
   if ('error' in text) return { error: text.error }
   const targets = targetsOf(items, own)
-  for (const key of [roles.master, roles.backup]) {
+  for (const key of policy ? [roles.master] : [roles.master, roles.backup]) {
     if (!key || typeof key !== 'string' || self === key) continue
     const item = items.find(i => i.key === key)
     const node = parseNodeKey(key)
@@ -138,7 +140,7 @@ export function lanePlan(
       return hidden
     const target = targets.find(t => t.key === key)
     // A fresh snapshot can omit a session during a restart or wake (#267).
-    if (!away && (target ? sendBlocked(target) : removed(key))) continue
+    if (!policy && !away && (target ? sendBlocked(target) : removed(key))) continue
     const backup = key !== roles.master
     const laneRoute: LaneRoute = {
       lane,
@@ -165,7 +167,9 @@ export function lanePlan(
     const who = target ? `${target.name} ${whereOf(target, own)}` : key
     return {
       entry: { ...entry, laneRoute },
-      line: `ok · queued for ${backup ? 'backup' : 'master'} ${who}${away ? ' (offline)' : ''}`,
+      line: denied(policy, item?.agent, item)
+        ? `${unavailable} Message held.`
+        : `ok · queued for ${backup ? 'backup' : 'master'} ${who}${away ? ' (offline)' : ''}`,
     }
   }
   return privateSender ? hidden : { error: 'No reachable master or backup. Nothing was sent.' }

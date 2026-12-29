@@ -1049,3 +1049,54 @@ test('#1715 a thread-stop line never gives a closed recipient the original text 
   expect(open).toContain(entry.text)
   expect(open).toContain(entry.from.name)
 })
+
+test('#1747 held send keeps the closed warning, stages files locally and gives a neutral one-use reply', async () => {
+  const items = [
+    { key: ME, session: ME, agent: 'claude', name: 'Mine', pane: 'p1', status: 'idle', profile: 'work', closed: true },
+    { key: OTHER, session: OTHER, agent: 'claude', name: 'Them', pane: 'p3', status: 'idle', profile: 'default' },
+  ]
+  let uploads = 0
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(req) {
+      if (req.method === 'POST') uploads++
+      return Response.json({ items })
+    },
+  })
+  try {
+    const { box, work, own } = await world(true, { web: true, port: server.port, codexOnly: {} })
+    const file = join(box.dir, 'note.txt')
+    writeFileSync(file, 'private file')
+    const sent = await run(box, 'cli.ts', ['send', '--file', file, ME, 'private note'], {
+      CLAUDE_CODE_SESSION_ID: OTHER,
+      CLAUDE_CONFIG_DIR: own,
+    })
+    expect(sent.text).toContain('Message held')
+    expect(sent.text).toContain("recipient's profile is closed")
+    expect(uploads).toBe(0)
+    const queued = readdirSync(scheduleDir(box)).filter(f => f.endsWith('.json') && f !== 'aaaa11.json')
+    expect(queued).toHaveLength(1)
+    const entry = JSON.parse(readFileSync(join(scheduleDir(box), queued[0] ?? ''), 'utf8'))
+    expect(entry.key).toBe(ME)
+    expect(entry.text).not.toContain(file)
+    expect(readFileSync(entry.attachments[0], 'utf8')).toBe('private file')
+    const veil = await run(
+      box,
+      '../../test/support/closed-veil-run.ts',
+      [],
+      {},
+      {
+        item: { key: ME, profile: 'work' },
+        entry: { id: 'x', key: ME, text: 'q', next: Date.now(), from: { key: OTHER, name: 'Them' } },
+      },
+    )
+    const address = veil.text.match(/reply-[0-9a-f]{16}/)?.[0] ?? ''
+    const env = { CLAUDE_CODE_SESSION_ID: ME, CLAUDE_CONFIG_DIR: work }
+    const reply = await run(box, 'cli.ts', ['send', address, 'answer'], env)
+    expect(reply.text.trim()).toBe('ok · reply queued')
+    expect((await run(box, 'cli.ts', ['send', address, 'again'], env)).code).toBe(1)
+  } finally {
+    server.stop(true)
+  }
+})

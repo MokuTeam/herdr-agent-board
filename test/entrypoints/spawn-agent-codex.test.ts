@@ -830,3 +830,21 @@ test('spawn-agent --agent codex inherits caller lane when unmatched and respects
   assert.equal(r2.code, 0, r2.stderr)
   expect(cardOf(b2.box, SID)).toMatchObject({ key: SID, category: 'agent-board' })
 }, 60_000)
+
+test('#1747 spawn-agent defaults to Astra low and refuses other explicit agents before opening a tab', async () => {
+  const { box, dir } = await codexBox({ codexOnly: {} })
+  const cache = join(box.env.HOME as string, '.codex', 'models_cache.json')
+  writeFileSync(cache, readFileSync(cache, 'utf8').replace('gpt-6.1-sol', 'gpt-6.3-astra'))
+  const args = ['--name', 'Acme invoices', '--cwd', dir, '--workspace', 'wA']
+  for (const agent of ['claude', 'agy', 'pi']) {
+    const refused = await runSpawn(box, [...args, '--agent', agent])
+    assert.equal(refused.code, 1)
+    assert.match(refused.stderr, /only Codex/)
+  }
+  expect(callList(box).some(line => line.startsWith('tab create') || line.startsWith('pane run'))).toBe(false)
+  const result = await runSpawn(box, args)
+  assert.equal(result.code, 0, result.stderr)
+  expect(callList(box)).toContain(
+    `pane run wA:p9 codex ${NO_UPDATE} --model gpt-6.3-astra -c model_reasoning_effort=low`,
+  )
+}, 30000)

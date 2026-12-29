@@ -1,3 +1,4 @@
+import { scope } from '../core/agent-policy.ts'
 // The web board: a small HTTP server (Bun.serve) on 127.0.0.1 that serves web/, the board's data
 // and live updates (Server-Sent Events), and takes the same actions as the terminal board.
 // Runs inside the terminal board's process (entrypoints/tui.ts); `bun src/entrypoints/server.ts` runs it alone.
@@ -2919,6 +2920,7 @@ export async function startServer({
     })
     refreshLocalPilotCallRoutes()
     const nodeLaunch = createNodeLaunch({
+      codexOnly: () => scope(cfg),
       node: () => nodeConfig(cfg.node),
       start: (body, session, o) =>
         launches.start(body, board.items(), {

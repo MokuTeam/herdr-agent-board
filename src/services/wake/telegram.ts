@@ -1,3 +1,4 @@
+import { readCard } from '../../adapters/cards.ts'
 // Wake's Telegram router (#119): long-polls tg-mcp's router queue (`/router/wait`, tg-mcp started
 // with ROUTER=1), finds the herdr pane each topic's messages are for (core/wake/route.ts resolve),
 // wakes the pane's sleeping session first through the engine (`board resume <id> --profile <id>`,
@@ -14,6 +15,7 @@ import { isRecord } from '../../adapters/json-store.ts'
 import { knobMs } from '../../adapters/pacing.ts'
 import type { StartTake } from '../../adapters/start-gate.ts'
 import type { WakeHerdr } from '../../adapters/wake-herdr.ts'
+import { blocked, type Scope, unavailable } from '../../core/agent-policy.ts'
 import { AGY_AGENT } from '../../core/agy.ts'
 import { agyDraft } from '../../core/dialogs/agy-dialogs.ts'
 import { inputDraft } from '../../core/dialogs/input-box.ts'
@@ -29,6 +31,7 @@ import { type Timing, type WakeOutcome, waitReady, withPane } from './pane-ops.t
 export type { RouteResult }
 
 export interface TelegramDeps {
+  codexOnly?: () => Scope | undefined
   engine: WakeEngine
   herdr: WakeHerdr
   /** tg-mcp's url and token now (core/wake/config.ts telegramTarget); null while Telegram is off or none is found. Read at each poll. */
@@ -189,9 +192,21 @@ interface Run {
 }
 
 /** Types the prompt into a running Claude, unless it waits for a decision, shows a dialog, or has text in its input box. */
-export async function deliverLive(herdr: WakeHerdr, pane: string, text: string, timing: Timing): Promise<RouteResult> {
+export async function deliverLive(
+  herdr: WakeHerdr,
+  pane: string,
+  text: string,
+  timing: Timing,
+  policy?: Scope,
+): Promise<RouteResult> {
   const agent = await herdr.agent(pane)
   if (!agent) throw new Error(`no agent runs in ${pane}`)
+  const card = policy && agent.session ? readCard(agent.session) : null
+  if (
+    policy &&
+    blocked(policy, agent.kind, { profile: card?.profile, category: card?.category, closed: policy.localClosed })
+  )
+    return { retry: 300, note: unavailable }
   // A pi or agy session only ever gets here woken from its sleep (#178, #631): its own input box.
   if (agent.kind === 'pi' || agent.kind === AGY_AGENT) {
     if (agent.status === 'blocked') return BLOCKED
@@ -279,6 +294,7 @@ export function deliverTarget(
   target: RouteTarget,
   items: RouteItem[],
   opts: {
+    codexOnly?: (() => Scope | undefined) | undefined
     herdr: WakeHerdr
     wakePane: (target: RouteTarget) => Promise<WakeOutcome>
     /**
@@ -315,6 +331,7 @@ function deliverLocked(
   opts: {
     herdr: WakeHerdr
     wakePane: (target: RouteTarget) => Promise<WakeOutcome>
+    codexOnly?: (() => Scope | undefined) | undefined
     timing: Timing
     log: (text: string) => void
   },
@@ -331,7 +348,9 @@ function deliverLocked(
       pane = woke.pane ?? pane
       if (woke.already) wokeHere = false
     }
-    const r = await withPane(pane, () => deliverLive(opts.herdr, pane, formatPrompt(items), opts.timing))
+    const r = await withPane(pane, () =>
+      deliverLive(opts.herdr, pane, formatPrompt(items), opts.timing, opts.codexOnly?.()),
+    )
     if (!('ok' in r)) return r
     opts.log(`delivered ${items.length} message(s) for ${first.key} to ${pane}${wokeHere ? ' after waking it' : ''}`)
     return wokeHere ? { ok: true, note: wokeNote(target.title) } : r
@@ -381,6 +400,7 @@ export function createTelegram(o: TelegramDeps): Telegram {
       ? Promise.resolve(MOVING)
       : deliverTarget(target, items, {
           herdr: o.herdr,
+          codexOnly: o.codexOnly,
           wakePane: t => o.engine.wakePane(t.pane),
           ...(o.engine.wakeTurn && { turn: (t: RouteTarget) => o.engine.wakeTurn?.(t.pane) ?? Promise.resolve(null) }),
           timing,

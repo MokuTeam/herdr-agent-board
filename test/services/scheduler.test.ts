@@ -114,6 +114,18 @@ function twoSessions(box: Sandbox, other: string): void {
 }
 
 describe('startScheduler', () => {
+  test('#1747 holds a blocked recipient past expiry without forwarding or mutating text', async () => {
+    const box = await sandbox()
+    herdrWith(box, 'idle')
+    const next = Date.now() - 1000
+    put(box, { id: 'aaaaa1', text: 'private', at: next, next, waited: HOUR, laneRoute: { lane: 'other' } })
+    await scheduler(box, { codexOnly: {}, scheduleWaitMin: 1 })
+    await until(() => read(box, 'aaaaa1')?.why?.includes('Codex') === true)
+    expect(read(box, 'aaaaa1')).toMatchObject({ key: 's1', text: 'private', next })
+    expect(prompts(box)).toEqual([])
+    expect(runs(box)).toEqual([])
+  })
+
   test('a due reminder goes into an idle session, then it is gone and logged', async () => {
     const box = await sandbox()
     herdrWith(box, 'idle')
