@@ -1,3 +1,4 @@
+import { type CodexOnly, defaultModel, unavailable } from '../agent-policy.ts'
 // spawn-agent (entrypoints/spawn-agent.ts), the logic without herdr: its command line, the
 // command it types into the new tab (a profile's start command, else `launch.claude`), and whether
 // text typed into a prompt is still on screen. The board's own launcher
@@ -216,7 +217,10 @@ export const drivePath = (p: string): string =>
  * The command line as options; throws with what is wrong and the usage. `subLanes`: whether sub-lanes
  * are on (#1251), asked only for a --lane with a slash; without it --lane takes a lane id alone.
  */
-export function parseArgs(argv: readonly string[], opts: { subLanes?: () => boolean } = {}): SpawnArgs {
+export function parseArgs(
+  argv: readonly string[],
+  opts: { codexOnly?: CodexOnly | undefined; subLanes?: () => boolean } = {},
+): SpawnArgs {
   const out: Partial<Record<Key, string>> = {}
   let help = false
   let keepEnv = false
@@ -288,6 +292,17 @@ export function parseArgs(argv: readonly string[], opts: { subLanes?: () => bool
   if (out.fork !== undefined && out.resume !== undefined) throw new Error('give --resume or --fork, not both')
   const { label, briefFile, brief, workspace, sessionId, resume, fork, pane, profile, configDir } = out
   // A model as Claude or pi takes it; blank is none, the profile's default.
+  if (opts.codexOnly) {
+    const isolated = profile && profile === opts.codexOnly.isolatedProfile
+    const kind = out.agent?.trim().toLowerCase() ?? (isolated ? 'claude' : 'codex')
+    if (kind === 'codex') {
+      out.agent = kind
+      if (!out.model) {
+        out.model = defaultModel
+        out.effort ??= 'low'
+      } else if (out.model === defaultModel) out.effort ??= 'low'
+    } else if (kind !== 'claude' || !isolated) throw new Error(unavailable)
+  }
   const read = readModel(out.model)
   if (!read.ok && read.why === 'long') throw new Error(`--model is longer than ${MODEL_MAX} characters`)
   if (!read.ok)

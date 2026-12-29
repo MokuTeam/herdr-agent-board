@@ -8,6 +8,7 @@ import { isRecord } from '../../adapters/json-store.ts'
 import type { StartGate } from '../../adapters/start-gate.ts'
 import { peekWakeSessions } from '../../adapters/wake-files.ts'
 import { cliWakeHerdr, type WakeHerdr } from '../../adapters/wake-herdr.ts'
+import { blocked, unavailable } from '../../core/agent-policy.ts'
 import { nodeConfig } from '../../core/nodes.ts'
 import type { ProfileSet } from '../../core/profiles.ts'
 import { waitWords } from '../../core/start-gate.ts'
@@ -116,11 +117,18 @@ export function createNodeTelegram(deps: NodeTelegramDeps): NodeTelegram {
         const target = resolve(first, routeSnapshot(snap), sessions, machine)
         if (!target || (liveOnly && target.session)) return { status: 200, body: { matched: false } }
 
+        if (deps.cfg.codexOnly && target.session) {
+          const kept = sessions[target.pane]
+          const profile = deps.profiles().list.find(p => p.closed && p.dir === kept?.profileDir)
+          if (blocked(deps.cfg.codexOnly, 'claude', profile?.id))
+            return { status: 200, body: { matched: true, result: { retry: 300, note: unavailable } } }
+        }
         const gate = deps.startGate
         // Whether the delivery waited for its turn: wake's file is read again then, as it may have
         // changed meanwhile.
         let waited = false
         const result = await deliverTarget(target, items, {
+          codexOnly: () => deps.cfg.codexOnly,
           herdr,
           timing,
           log: deps.log,

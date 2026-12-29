@@ -2919,6 +2919,7 @@ export async function startServer({
     })
     refreshLocalPilotCallRoutes()
     const nodeLaunch = createNodeLaunch({
+      codexOnly: () => cfg.codexOnly,
       node: () => nodeConfig(cfg.node),
       start: (body, session, o) =>
         launches.start(body, board.items(), {

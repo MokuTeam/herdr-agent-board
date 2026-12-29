@@ -1,3 +1,4 @@
+import { blocked, resumeArgs, unavailable } from '../core/agent-policy.ts'
 // `board`: how agents keep their card current. Prints one line, so a call costs next to nothing.
 //   board                    show this session's card
 //   board cat <id> [title]   set the category (lane); a new id with a title is added to the config
@@ -1353,6 +1354,10 @@ async function sendOnce(
   }
   if (attachments) Object.assign(plan.entry, { attachments })
   const recipient = plan.target.key
+  if (config.codexOnly && blocked(config.codexOnly, plan.target.agent, toItem(body, recipient)?.profile)) {
+    addEntry(plan.entry)
+    return { code: 0, out: [`${unavailable} Message held.`], err: [] }
+  }
   // The one answering an address hears nothing of who it was; one writing to a closed session, that it is.
   const sent = answers ? () => 'ok · reply queued' : (line: string) => line + closedWarning(body, recipient, s.key)
   if (urgent && !answers) {
@@ -3104,6 +3109,7 @@ async function resume(): Promise<void> {
     env: process.env,
     home: homedir(),
   }
+  if (blocked(cfg.codexOnly, 'claude', resumeProfileOf(input).profile?.id)) throw new Error(unavailable)
   const dir = resumeProfileOf(input).dir ?? resolveProfileDir(process.env.CLAUDE_CONFIG_DIR, input.home)
   const home = createClaudeHome(dir)
   // As on the card, the status line knows about a model change even before the next reply.
@@ -3137,6 +3143,7 @@ async function resume(): Promise<void> {
  * session files and resumed with `pi --session <file>`. Exits with pi's code.
  */
 async function resumePi(): Promise<void> {
+  if (cfg.codexOnly) throw new Error(unavailable)
   const id = parsePiResume(rest).toLowerCase()
   await resumableHere(id, WAKE_INSTEAD)
   const sleeper = Object.values(peekPiSleepers()).find(s => piSessionId(s.session).toLowerCase() === id)
@@ -3161,6 +3168,7 @@ async function resumePi(): Promise<void> {
  * Exits with `agy`'s code.
  */
 async function resumeAgy(): Promise<void> {
+  if (cfg.codexOnly) throw new Error(unavailable)
   const { session: id, model } = parseAgyResumeArgs(rest)
   await resumableHere(id, spawnInstead(id, '--agent agy '))
   const lower = id.toLowerCase()
@@ -3208,7 +3216,7 @@ async function resumeCodex(): Promise<void> {
   const cwd = rawCwd && statSync(rawCwd, { throwIfNoEntry: false })?.isDirectory() ? rawCwd : undefined
   const command = codexCommand(cfg.launch?.codex)
   const [program = CODEX_AGENT, ...options] = command
-  const argv = [...options, ...(await codexStartArgs(command)), 'resume', id.toLowerCase()]
+  const argv = [...options, ...(await codexStartArgs(command)), ...resumeArgs(cfg.codexOnly, id)]
   const home = codexHomeOf(transcript)
   ;(await import('../adapters/codex-hooks.ts')).trustOwnCodexHooks(home, console.error)
   // The node's env file, as at its start (#1593), the session's own home after it.
@@ -5885,7 +5893,7 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
       } else {
         allItems = await sessions()
       }
-      return findNotifyTarget(allItems, word, own)
+      return findNotifyTarget(allItems, word, own, c.codexOnly)
     },
     sessionAgent: async key => {
       const { parseNodeKey } = await import('../core/node-key.ts')
@@ -6015,7 +6023,7 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
       return item ? handedParty(item, word) : null
     },
     findNotify: async word =>
-      (await import('../services/work-threads.ts')).findNotifyTarget(await closedItems(view), word),
+      (await import('../services/work-threads.ts')).findNotifyTarget(await closedItems(view), word, '', cfg.codexOnly),
   }
 }
 

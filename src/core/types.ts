@@ -311,6 +311,7 @@ export interface LaunchView {
 }
 
 export interface Config {
+  codexOnly?: import('./agent-policy.ts').CodexOnly
   language: string
   categories: Category[]
   placement: 'workspace' | 'tab' | 'overlay'

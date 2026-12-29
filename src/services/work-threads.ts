@@ -1,3 +1,4 @@
+import { type CodexOnly, blocked as policyBlocked } from '../core/agent-policy.ts'
 // Threads (#379, core/work-threads.ts): a write, then the watchers told. Every write opens the
 // board's database itself, as `board time` does, so it is durable the moment the command prints ok,
 // with the board running or not (4.2).
@@ -276,6 +277,7 @@ const sessionWatch = (p: Party, target: string, what: WatchWhat): Omit<Watch, 's
 
 /** A session to notify directly on write (#1192), with optional pane/cwd for local /clear following and agent kind. */
 export interface NotifyTarget {
+  unavailable?: boolean
   key: string
   name: string
   pane?: string
@@ -293,12 +295,22 @@ export interface NotifyTarget {
  * (`targetsOf` + `resolveTarget`, including `/clear` chain fallback), carrying `agent` and local
  * `pane`/`cwd`, and throwing `ThreadError('ambiguous', ...)` on ambiguity (#1192).
  */
-export function findNotifyTarget(items: readonly unknown[], word: string, own = ''): NotifyTarget | null {
+export function findNotifyTarget(
+  items: readonly unknown[],
+  word: string,
+  own = '',
+  policy?: CodexOnly,
+): NotifyTarget | null {
   const hit = resolveTarget(targetsOf(items, own), word, own)
   if (hit && 'error' in hit) throw new ThreadError('ambiguous', hit.error)
   if (!hit) return null
   const item = items.find(i => isRecord(i) && i.key === hit.target.key)
   return {
+    ...(policyBlocked(
+      policy,
+      hit.target.agent,
+      isRecord(item) && typeof item.profile === 'string' ? item.profile : null,
+    ) && { unavailable: true }),
     ...paneTerminal(hit.target.key, isRecord(item) && item.terminal),
     key: hit.target.key,
     name: hit.target.name,
@@ -329,6 +341,7 @@ function resolveNotifyList(raw: readonly NotifyTarget[] | undefined, actor: Part
       name,
       ...(pane && { pane }),
       ...(cwd && { cwd }),
+      ...(item.unavailable && { unavailable: true }),
       ...(item.agent !== undefined && { agent: item.agent }),
       ...(item.day && { day: true }),
       ...paneTerminal(key, item.terminal),
@@ -357,6 +370,19 @@ function notifySessions(
   for (const t of targets) {
     const party: SessionParty = { kind: 'session', key: t.key, name: t.name }
     try {
+      if (t.unavailable) {
+        schedule.add({
+          key: t.key,
+          name: t.name,
+          text,
+          at: ctx.now,
+          next: ctx.now,
+          by: NOTIFY_BY,
+          from: { ...EVENT_FROM },
+        })
+        failed.push(party)
+        continue
+      }
       const targetKey = ctx.resolveKey ? ctx.resolveKey(t.key) : t.key
       const idle = t.day ? !canSendNowAgent(t.agent) : waitsUntilFree(t)
       schedule.add({
@@ -812,7 +838,12 @@ export function postEntry(ctx: ThreadsCtx, head: ThreadHead, input: PostInput): 
     input.directOwner && !input.noDirect && isOwnerPostContent(entry)
       ? (() => {
           const target = ownerPostTarget(done.written.head)
-          if (!target || direct.delivered.some(p => p.key === target.key)) return undefined
+          if (
+            !target ||
+            direct.delivered.some(p => p.key === target.key) ||
+            targets.some(t => t.unavailable && t.key === target.key)
+          )
+            return undefined
           return { session: target.key, name: target.name, seq: entry.seq }
         })()
       : undefined

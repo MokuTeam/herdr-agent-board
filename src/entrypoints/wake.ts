@@ -157,6 +157,7 @@ const deps = defaultDeps(cfg, log)
 let engine: WakeEngine
 try {
   engine = createWakeEngine({
+    codexOnly: () => cfg.codexOnly,
     herdr: cliWakeHerdr,
     homes: deps.homes,
     // The board's profiles with the folder this process's env points to, as `board resume` reads them.
@@ -199,6 +200,7 @@ const boardPort = (): number => {
 /** The Telegram router over the engine: `target` gives tg-mcp's url and token, `onState` hears its state. */
 const telegramRouter = (target: () => TelegramTarget | null, onState?: (s: TelegramStatus) => void): Telegram =>
   createTelegram({
+    codexOnly: () => cfg.codexOnly,
     engine,
     herdr: cliWakeHerdr,
     target,

@@ -1,3 +1,4 @@
+import { blocked, unavailable } from '../core/agent-policy.ts'
 // Runs the schedule (schedule-store.ts) in the board's process: when an entry is due, its text goes
 // into the session's prompt as "[board reminder] <text>", waking the session first when
 // herdr-wake put it to sleep. On time by default: a working session gets it queued into its turn.
@@ -649,6 +650,14 @@ export function startScheduler({
           finish(entry)
           continue
         }
+        if (cfg.codexOnly && entry.kind !== 'sleep') {
+          const recipient = onBoard.find(i => i.key === entry.key)
+          if (!recipient || blocked(cfg.codexOnly, recipient.agent, recipient.profile)) {
+            if (entry.why !== unavailable)
+              updateEntry(entry.id, e => ({ ...e, why: unavailable, pendingSince: e.pendingSince ?? now }))
+            continue
+          }
+        }
         if (entry.laneRoute) {
           if (onItsWay(entry, now) || switchUnderWay(entry.key)) continue
           const node = parseNodeKey(entry.key)
@@ -909,6 +918,17 @@ export function startScheduler({
   ): Promise<void> {
     const continuation = entry.kind === CONTINUATION_KIND
     const now = Date.now()
+    if (cfg.codexOnly && entry.kind !== 'sleep' && (!item || blocked(cfg.codexOnly, item.agent, item.profile))) {
+      for (const due of [entry, ...more])
+        updateEntry(due.id, e => ({
+          ...e,
+          claim: undefined,
+          tried: now,
+          pendingSince: e.pendingSince ?? now,
+          why: unavailable,
+        }))
+      return
+    }
     const access = deliveryBlock(item, now)
     if (access?.source === 'agy-quota' && (continuation || !entry.kind || entry.kind === 'telegram')) {
       for (const due of [entry, ...more]) refuseQuota(due, now)
@@ -1724,6 +1744,7 @@ export function startScheduler({
     const roles = assignment(cfg.categories, route.lane)
     const from = entry.from
     if (
+      !cfg.codexOnly &&
       action === 'backup' &&
       !route.backup &&
       roles?.master === entry.key &&

@@ -4,6 +4,7 @@
 // where it can be typed safely: a live Claude session, no dialog or overlay open, nothing typed in
 // its input box. Otherwise it says why and types nothing; there is no other way it asks.
 import { agentGet, type HerdrAgent, herdr, herdrText } from '../adapters/herdr.ts'
+import { blocked, unavailable } from '../core/agent-policy.ts'
 import { ASIDE_MAX, btwLine, mergeScroll, readBtw } from '../core/aside.ts'
 import { inputDraft } from '../core/dialogs/input-box.ts'
 import { t } from '../core/lang.ts'
@@ -71,8 +72,8 @@ const pause = (ms: number): Promise<void> => new Promise(resolve => setTimeout(r
  * false, error } with why there is none (busy: the session is occupied, try again later).
  */
 export async function askAside(
-  deps: Pick<Deps, 'log'>,
-  item: Pick<Item, 'agent' | 'session' | 'name' | 'pane' | 'sleeping'>,
+  deps: Pick<Deps, 'log'> & Partial<Pick<Deps, 'cfg'>>,
+  item: Pick<Item, 'agent' | 'profile' | 'session' | 'name' | 'pane' | 'sleeping'>,
   question: unknown,
   {
     signal,
@@ -86,6 +87,7 @@ export async function askAside(
     sleep = pause,
   }: AsideOptions = {},
 ): Promise<AsideReply> {
+  if (blocked(deps.cfg?.codexOnly, item.agent, item.profile)) return { ok: false, error: unavailable }
   const q = String(question ?? '').trim()
   const name = item.name
   const line = btwLine(q)
