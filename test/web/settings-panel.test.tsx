@@ -21,7 +21,7 @@ import { isWakeView } from '../../web/src/models/wake.ts'
 import { BoardContext } from '../../web/src/state/BoardProvider.tsx'
 import { PanelProvider } from '../../web/src/state/PanelProvider.tsx'
 import { board, payload, renderInBoard } from './support/board.tsx'
-import { byId, findAll, hasClass, type Node } from './support/markup.ts'
+import { byClass, byId, findAll, hasClass, type Node } from './support/markup.ts'
 
 const NOW = Date.now()
 const VP = { w: 1440, h: 900 }
@@ -158,6 +158,13 @@ describe('SettingsPanel static rendering (#651)', () => {
       expect(findAll([panel], el => hasClass(el, 'set-switch'))).toHaveLength(8)
       // Zero em or en dashes anywhere in the rendered text.
       const fullText = textOf(panel)
+      const rows = byClass([panel], 'set-lane-rows')
+      expect(textOf(rows)).toContain(lang === 'en' ? 'Groups and categories' : 'Группы и категории')
+      expect(textOf(rows)).toContain(lang === 'en' ? 'Categories below groups' : 'Категории под группами')
+      expect(findAll([rows], el => el.tag === 'button').map(b => b.attrs.get('aria-pressed'))).toEqual([
+        'true',
+        'false',
+      ])
       expect(fullText).not.toContain('\u2014')
       expect(fullText).not.toContain('\u2013')
     }

@@ -508,3 +508,110 @@ describe('apple-design CSS media queries (#835)', () => {
     expect(css).toContain('@media (prefers-contrast: more)')
   })
 })
+
+describe('hiding a topic from the list (#1718)', () => {
+  const GEN = topic(ANNA, 'general', null, 0)
+  const KEPT = topic(ANNA, 'kept', 'Still live', 1)
+  const GONE = topic(ANNA, 'gone', 'Finished report', 1, { hidden: true })
+  const BUSY = topic(ANNA, 'busy', 'Hidden but unread', 1, { hidden: true })
+  const DRAFTED = topic(ANNA, 'drafted', 'Hidden with a draft', 1, { hidden: true })
+  const THREADS = [GEN, KEPT, GONE, BUSY, DRAFTED]
+  const DRAFT: DraftLine = { id: 'd1', to: ANNA, key: DRAFTED.key, ts: isoAt(NOW), text: 'hold' }
+  const shown = (host: Element) =>
+    [...host.querySelectorAll(`[data-peer="${ANNA}"] button.team-row`)].map(el => el.getAttribute('data-thread'))
+  const click = (host: Element, selector: string) =>
+    act(() => {
+      ;(host.querySelector(selector) as HTMLButtonElement).click()
+    })
+
+  test('hidden topics fold under "Hidden (N)"; unread, open and waiting ones stay in sight', () => {
+    const entries = THREADS.map(th => ({ key: th.key, thread: th }))
+    const split = splitScopeEntries(entries, {
+      now: NOW,
+      unread: { [BUSY.key]: 1 },
+      selected: null,
+      held: new Set([DRAFTED.key]),
+    })
+    expect(split.hidden.map(e => e.key)).toEqual([GONE.key])
+    expect(split.visible.map(e => e.key)).toEqual([KEPT.key, BUSY.key, DRAFTED.key])
+    const open = splitScopeEntries(entries, { now: NOW, unread: {}, selected: GONE.key })
+    expect(open.visible.map(e => e.key)).toContain(GONE.key)
+
+    const m = mount('ru')
+    try {
+      m.draw(<TeamBody {...bodyProps({ threads: THREADS, unread: { [BUSY.key]: 1 }, drafts: [DRAFT] })} />)
+      expect(shown(m.host)).toEqual([GEN.key, KEPT.key, BUSY.key, DRAFTED.key])
+      expect(m.host.querySelector(`[data-hidden-toggle="${ANNA}"]`)?.textContent).toBe('Скрытые (1)')
+      click(m.host, `[data-hidden-toggle="${ANNA}"]`)
+      expect(shown(m.host)).toContain(GONE.key)
+    } finally {
+      m.unmount()
+    }
+  })
+
+  test("a row's menu hides and brings back; a general thread has none", () => {
+    const calls: [string, boolean][] = []
+    let labels: string[] = []
+    let pick = () => {}
+    const menu = {
+      open(items: readonly { label?: string; id?: string }[], o: { onPick?: (id: string) => void }) {
+        labels = items.map(i => i.label ?? '')
+        pick = () => o.onPick?.('hide')
+      },
+    }
+    g.matchMedia = () => ({ matches: false })
+    const m = mount('en')
+    try {
+      const props = bodyProps({ threads: THREADS, menu: menu as never, onHide: (k, h) => void calls.push([k, h]) })
+      m.draw(<TeamBody {...props} />)
+      expect(m.host.querySelector(`[data-topic-menu="${GEN.key}"]`)).toBeNull()
+      click(m.host, `[data-topic-menu="${KEPT.key}"]`)
+      expect(labels).toEqual(['Hide from the list'])
+      act(() => pick())
+      click(m.host, `[data-hidden-toggle="${ANNA}"]`)
+      click(m.host, `[data-topic-menu="${GONE.key}"]`)
+      expect(labels).toEqual(['Back to the list'])
+      act(() => pick())
+      expect(calls).toEqual([
+        [KEPT.key, true],
+        [GONE.key, false],
+      ])
+    } finally {
+      m.unmount()
+      delete g.matchMedia
+    }
+  })
+
+  test("a person's topics fold into their row, with the number and the unread, and stay folded", () => {
+    const props = bodyProps({ threads: THREADS, unread: { [BUSY.key]: 2 } })
+    const m = mount('en')
+    try {
+      m.draw(<TeamBody {...props} />)
+      click(m.host, `[data-fold-toggle="${ANNA}"]`)
+      expect(shown(m.host)).toEqual([GEN.key, BUSY.key])
+      expect(m.host.querySelector(`[data-fold-toggle="${ANNA}"]`)?.textContent).toBe('42')
+      expect(m.host.querySelector(`[data-hidden-toggle="${ANNA}"]`)).toBeNull()
+    } finally {
+      m.unmount()
+    }
+    const again = mount('en')
+    try {
+      again.draw(<TeamBody {...props} />)
+      expect(shown(again.host)).toEqual([GEN.key, BUSY.key])
+    } finally {
+      again.unmount()
+    }
+  })
+
+  test('the search finds a hidden topic and says so', () => {
+    const m = mount('en')
+    try {
+      m.draw(<TeamBody {...bodyProps({ threads: THREADS })} />)
+      act(() => setInput(m.host.querySelector('[data-team-filter]') as HTMLInputElement, 'finished'))
+      const row = m.host.querySelector(`[data-thread="${GONE.key}"]`)
+      expect(row?.querySelector('.team-row-meta')?.textContent).toBe('hidden')
+    } finally {
+      m.unmount()
+    }
+  })
+})

@@ -750,6 +750,7 @@ export function App() {
                 back: settingsBack('team'),
                 focus: teamFocus,
                 onFocused: () => setTeamFocus(null),
+                menu: menus.menu,
               },
             }
           : {})}

@@ -457,9 +457,10 @@ export function entriesToCarry(
   entries: readonly { id: string; key: string; text: string; next: number; kind?: string; [k: string]: unknown }[],
   key: string,
 ): PackEntry[] {
+  // Attachments stay with their uploads on the master. Its entry is rekeyed to the new device.
   return entries
     .filter(e => e.key === key && !e.kind && !e.receipt && e.decision === undefined && e.ownerPosts === undefined)
-    .filter(e => e.asked === undefined)
+    .filter(e => e.asked === undefined && e.attachments === undefined)
     .filter(e => e.why !== CODEX_DELIVERY_UNKNOWN)
     .slice(0, MAX_PACK_ENTRIES)
     .map(e => ({

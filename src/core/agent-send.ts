@@ -210,6 +210,7 @@ export const isOtherAgent = (t: Pick<Target, 'device' | 'agent'>): boolean =>
 
 /** JSON-friendly view of a reachable target for `board agents --json`. */
 export interface AgentView {
+  closed?: boolean
   key: string
   name: string
   /** Every name it answers to: the card's and the automatic one (#639: a node matches by them). */
@@ -494,15 +495,22 @@ export interface SendAsk {
 /** Parsed arguments of `board send` (#619, #1035, #1126). */
 export function parseSendArgs(
   argv: readonly string[],
-): { to: string; message: string; files: string[]; now?: true } | { error: string } {
+): { to: string; message: string; files: string[]; lane?: true; now?: true } | { error: string } {
   const files: string[] = []
   const positional: string[] = []
+  let lane: string | undefined
   let now = false
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i] as string
     if (a === '--') {
       positional.push(...argv.slice(i + 1))
       break
+    }
+    if (a === '--lane' && !positional.length) {
+      if (lane !== undefined || !argv[i + 1]?.trim() || argv[i + 1]?.startsWith('-'))
+        return { error: '--lane needs a category id' }
+      lane = argv[++i]
+      continue
     }
     if (a === '--now') {
       now = true
@@ -517,10 +525,11 @@ export function parseSendArgs(
     }
     positional.push(a)
   }
-  const [to = '', ...more] = positional
+  if (lane && now) return { error: '--lane uses queued delivery. Omit --now.' }
+  const [to = '', ...more] = lane ? [lane, ...positional] : positional
   const message = more.join(' ').trim()
   if (!to.trim() || !message) return { error: 'usage: board send <name|key> "<text>" [--file <path>]...' }
-  return { to, message, files, ...(now && { now: true }) }
+  return { to, message, files, ...(lane && { lane: true }), ...(now && { now: true }) }
 }
 
 /** Appends delivered file or folder paths to a session message (#1035). */

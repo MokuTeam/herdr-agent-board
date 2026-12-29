@@ -234,6 +234,7 @@ import { codexHomeOf } from '../adapters/codex-home.ts'
 import {
   configFile,
   editCategories,
+  inspectConfigFile,
   loadConfig,
   readProfilesConfig,
   setRemoteOn,
@@ -347,6 +348,7 @@ import type { Item } from '../core/types.ts'
 import { agyFallbackArgv, agyResumeArgv, parseAgyResumeArgs } from '../core/wake/agy.ts'
 import { wakeConfig } from '../core/wake/config.ts'
 import { parsePiResume, piResumeArgv, piResumeEnv } from '../core/wake/pi.ts'
+import { RESUME_REFUSED } from '../core/wake/screens.ts'
 import { keyFor, type TopicSnapshot } from '../core/wake/topics.ts'
 import { isWatch, type WatchEntry, watchesConfig } from '../core/watches.ts'
 import { scheduleZone } from '../core/when.ts'
@@ -382,7 +384,7 @@ import { compactCli } from './compact-cli.ts'
 import type { NodeUpdateFound } from './node-remote-cli.ts'
 import type { ThreadCmdContext } from './thread-cli.ts'
 
-const USAGE = `board [cat <id> ["<Title>"] | doing <text> | wait <text> | ask <question> [--option "<label>"]... [--recommend <n>] [--default-after <30m|2h>] [--service-ok | --service-confirm] | decisions [--done] [--json] | done [text] | clear | favorite [off] | list | agents [--json] | cats | remind <when> "<text>" [--idle] | send <name|key> "<text>" [--file <path>]... | tail <name|key> [-n <N>] | every "<cron>" "<text>" [--idle] | restart ["<note for after>"] | archive --session <id|name|pane> | sleep <id|name|pane>... [--when-free] [--self] | move <id|name|pane>... --profile <id> [--when-free] [--json] | move <id|name|pane>... --device <id|local> [--dry-run] [--json] | fork [--name "<Name>"] ["<note>"] | handoff [<session>] --to agy|codex|pi|claude[:profile] [--name "<Name>"] ["<note>"] | switch [<session>] --to agy|claude[:<profile>] [--model <name>] [--trust] [--allow-cut] [--json] | switch [<session>] --give-up | schedule [--all | --move <id>] | unschedule <id|all> | call-start --session <id> [--fork <id>] [--title "<title>"] --start <iso> [--call-id <stable-id>] [--harness claude|agy] | call-end --call-id <stable-id> [--session <id>] [--reason discarded|no-report] [--harness claude|agy] | call-report --session <id> --file <report.md> [--report-id <stable-id>] [--call-id <stable-id>] [--harness claude|agy] | remote [on | off | pwa on|off | owner-admin on|off | approve <id> | deny <id> | revoke <id> | desk <id> [off]] | tunnel [on | off | test] | login [link | reset] | node [token [--name <master>] | forget <id> | leave [<master id>]] | nodes [token <id> | key <id> | sync <id> [<profile>] | sync-functions [--dry-run] | update <id> [--force] | secret <id> <sink> | revoke <id> [--keep-running] [--forget]] | master [handover --to <device> [--dry-run] [--reverse-link <spec>] [--node-port <port>] [--allow-offline-nodes] [--json] | rollback [--id <id>] [--local-only] [--discard-since-commit] [--json] | status [--json]] | doctor | update [--force | --ref <ref>] | housekeeping [--dry-run | status | start-profile <name>] [--json] | presence [here | away | call] | journal [--since <when> | --away] [--json] | ns-sessions list [--json] | spend [--day <d> | --month <YYYY-MM> | --from <d> [--to <d>]] [--lane <id>] [--json] | team join <invite> --hub <ws://host:7443> --name <name> | team roster | team draft <name|peer-id> "<text>" | team post <name|peer-id|team> [--new "<title>"] [--link <url>] "<text>" | team reply <thread> "<text>" | team thread <thread> | team assign <thread> <session> | team release <thread> | team listen [off] | team loop <name|peer-id|team> [<1-100>|default] | team channel delete <ref> | team channel leave <ref> | todo add [--mine] [--ref <r>] [--why "<w>"] "<text>" | todo done <key> [--why "<w>"] | todo list | compact [--at <300k|never>] [--clear] | away [on | off] | resume <session id> [--profile <id>] | resume --pi <pi session id> | resume --agy <conversation id> | resume --codex <conversation id> | browser ask <text> | browser profile [<name>] | browser open <url> [--ask <text>] | browser run [--ask <text>] -- <program> [args...] | browser login [--fields username,password,totp] [--enter] [--username <name>] [--site <domain>] [--no-wait] | secret request --title "<what for>" [--sink <id>] [--field <name>[:shown][:once]]... [--param <name>=<value>]... [--global | --profile <id>] [--expires 30m] [--no-wait] | secret status <id> [--wait] | secret cancel <id> | secret requests | secret sinks | secret set|list|rm|get|file [<NAME>] [--profile <id>] | launch <program> [args...] | cal list [--day <d> | --from <t> --to <t>] [--json] | cal add|edit|rm|sources|sync|push (board cal --help) | thread new|post|done|ask|set|show|list|changes|watch|unwatch|link|open|import|share (board thread --help) | workdesk workers link|unlink|complete|incomplete | mcp [--agents | --http] | backup now|status|list|passphrase|folder <path>|test <target> | db restore [--target <t>] [--snapshot <name>] [--file <path>] | db rekey --from <old> --to <new> [--dry-run] [--json]] [--session <id|name|pane>]`
+const USAGE = `board [cat <id> ["<Title>"] | doing <text> | wait <text> | ask <question> [--option "<label>"]... [--recommend <n>] [--default-after <30m|2h>] [--service-ok | --service-confirm] | decisions [--done] [--json] | done [text] | clear | favorite [off] | list | agents [--json] | cats | remind <when> "<text>" [--idle] | lane-master <id[/sub]> [--master <session|->] [--backup <session|->] [--force] | send --lane <id[/sub]> "<text>" [--file <path>]... | send <name|key> "<text>" [--file <path>]... | tail <name|key> [-n <N>] | every "<cron>" "<text>" [--idle] | restart ["<note for after>"] | archive --session <id|name|pane> | sleep <id|name|pane>... [--when-free] [--self] | move <id|name|pane>... --profile <id> [--when-free] [--json] | move <id|name|pane>... --device <id|local> [--dry-run] [--json] | fork [--name "<Name>"] ["<note>"] | handoff [<session>] --to agy|codex|pi|claude[:profile] [--name "<Name>"] ["<note>"] | switch [<session>] --to agy|claude[:<profile>] [--model <name>] [--trust] [--allow-cut] [--json] | switch [<session>] --give-up | schedule [--all | --move <id>] | unschedule <id|all> | call-start --session <id> [--fork <id>] [--title "<title>"] --start <iso> [--call-id <stable-id>] [--harness claude|agy] | call-end --call-id <stable-id> [--session <id>] [--reason discarded|no-report] [--harness claude|agy] | call-report --session <id> --file <report.md> [--report-id <stable-id>] [--call-id <stable-id>] [--harness claude|agy] | remote [on | off | pwa on|off | owner-admin on|off | approve <id> | deny <id> | revoke <id> | desk <id> [off]] | tunnel [on | off | test] | login [link | reset] | node [token [--name <master>] | forget <id> | leave [<master id>]] | nodes [token <id> | key <id> | sync <id> [<profile>] | sync-functions [--dry-run] | update <id> [--force] | secret <id> <sink> | revoke <id> [--keep-running] [--forget]] | master [handover --to <device> [--dry-run] [--reverse-link <spec>] [--node-port <port>] [--allow-offline-nodes] [--json] | rollback [--id <id>] [--local-only] [--discard-since-commit] [--json] | status [--json]] | doctor | update [--force | --ref <ref>] | housekeeping [--dry-run | status | start-profile <name>] [--json] | presence [here | away | call] | journal [--since <when> | --away] [--json] | ns-sessions list [--json] | spend [--day <d> | --month <YYYY-MM> | --from <d> [--to <d>]] [--lane <id>] [--json] | team join <invite> --hub <ws://host:7443> --name <name> | team roster | team draft <name|peer-id> "<text>" | team post <name|peer-id|team> [--new "<title>"] [--link <url>] "<text>" | team reply <thread> "<text>" | team thread <thread> | team assign <thread> <session> | team release <thread> | team hide <thread> | team unhide <thread> | team listen [off] | team loop <name|peer-id|team> [<1-100>|default] | team channel delete <ref> | team channel leave <ref> | todo add [--mine] [--ref <r>] [--why "<w>"] "<text>" | todo done <key> [--why "<w>"] | todo list | compact [--at <300k|never>] [--clear] | away [on | off] | resume <session id> [--profile <id>] | resume --pi <pi session id> | resume --agy <conversation id> | resume --codex <conversation id> | browser ask <text> | browser profile [<name>] | browser open <url> [--ask <text>] | browser run [--ask <text>] -- <program> [args...] | browser login [--fields username,password,totp] [--enter] [--username <name>] [--site <domain>] [--no-wait] | secret request --title "<what for>" [--sink <id>] [--field <name>[:shown][:once]]... [--param <name>=<value>]... [--global | --profile <id>] [--expires 30m] [--no-wait] | secret status <id> [--wait] | secret cancel <id> | secret requests | secret sinks | secret set|list|rm|get|file [<NAME>] [--profile <id>] | launch <program> [args...] | cal list [--day <d> | --from <t> --to <t>] [--json] | cal add|edit|rm|sources|sync|push (board cal --help) | thread new|post|done|ask|set|show|list|changes|watch|unwatch|link|open|import|share (board thread --help) | workdesk workers link|unlink|complete|incomplete | mcp [--agents | --http] | backup now|status|list|passphrase|folder <path>|test <target> | db restore [--target <t>] [--snapshot <name>] [--file <path>] | db rekey --from <old> --to <new> [--dry-run] [--json]] [--session <id|name|pane>]`
 /** The commands that print a help of their own for `--help` (#305). */
 const OWN_HELP: ReadonlySet<string> = new Set(['thread', 'time', 'cal', 'spend'])
 
@@ -490,7 +492,8 @@ const said = cmd === 'ask' ? words.filter((w, i) => !isServiceFlag(w) || i >= fl
 const text = said.join(' ').replace(/\s+/g, ' ').trim()
 /** `board <command> --help` or `-h`, a word of its own before any `--` (#305). */
 const helpAsked = flagWords.includes('--help') || flagWords.includes('-h')
-const cfg = loadConfig()
+const startup = cmd === 'resume' ? inspectConfigFile() : undefined
+const cfg = loadConfig(startup)
 const deps = defaultDeps(cfg)
 /**
  * What this board's gates read (#775): the config, and on a node the card-level features its master
@@ -515,7 +518,9 @@ interface Session {
   remoteItem?: Record<string, unknown> | undefined
 }
 
-const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
+function messageOf(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
 const paneOf = async (pane: string): Promise<HerdrPane | undefined> => {
   try {
     return (await snapshot()).panes.find(x => x.pane_id === pane)
@@ -1160,6 +1165,7 @@ async function boardProfiles(): Promise<ProfileSet> {
  * was taken, and a refusal says nothing of who it was to.
  */
 async function runSend(...args: Parameters<typeof sendOnce>): ReturnType<typeof sendOnce> {
+  if (args[2]?.lane) return sendOnce(...args)
   const word = args[0].trim()
   // Looked up by the session the address was given to: a closed one by who it is, never by --session.
   const self = !isReply(word) ? null : closed ? closed.self : (await resolveSession()).key
@@ -1200,6 +1206,13 @@ async function replyFromNode(
   return answer?.state === 'answered' && answer.code === 0 ? { code: 0, out: ['ok · reply queued'], err: [] } : failed
 }
 
+async function closedFolder(view: ClosedView): Promise<string> {
+  const item = (await closedItems(view)).find(i => i.key === view.self)
+  if (!item) throw new Error('attachment unavailable')
+  const { launchFolder } = await import('../adapters/incoming.ts')
+  return launchFolder(item)
+}
+
 /** Shared implementation of `board send` (#619, #1035, #1126) and MCP `SendMessage` (#628). */
 async function sendOnce(
   to: string,
@@ -1209,28 +1222,58 @@ async function sendOnce(
     fresh = false,
     config = cfg,
     now: urgent = false,
-  }: { files?: readonly string[]; fresh?: boolean; config?: typeof cfg; now?: boolean } = {},
+    lane = false,
+  }: { files?: readonly string[]; fresh?: boolean; config?: typeof cfg; now?: boolean; lane?: boolean } = {},
 ): Promise<{ code: number; out: string[]; err: string[] }> {
   if (!to.trim() || !message.trim())
     return { code: 1, out: [], err: ['usage: board send <name|key> "<text>" [--file <path>]...'] }
-  const s = await resolveSession()
+  const s = lane ? await ownSession() : await resolveSession()
+  if (!s || (lane && (target || isOwnerServiceKey(s.key))))
+    return { code: 1, out: [], err: ['Use --lane from your own session'] }
   const { nodeConfig } = await import('../core/nodes.ts')
   const node = nodeConfig(config.node)
   // A closed profile (#1642) answers an address it was given, once, or writes to its own profile.
   let answers: string | null = null
   if (closed) {
+    if (lane && (closed.self !== s.key || closed.lane !== to.split('/')[0] || !closed.profile))
+      return { code: 1, out: [], err: ['Category unavailable to this profile'] }
+    if (files.length) {
+      try {
+        const { stageFiles } = await import('../adapters/incoming.ts')
+        files = stageFiles(files, await closedFolder(closed))
+      } catch {
+        return { code: 1, out: [], err: ['board send: attachment unavailable'] }
+      }
+    }
     // On a node the master holds the addresses and the sessions: it is asked only when it says it
     // holds this profile to its own.
-    if (node && isReply(to.trim())) return replyFromNode(to.trim(), message, closed.self, config)
+    if (!lane && node && isReply(to.trim()) && !files.length)
+      return replyFromNode(to.trim(), message, closed.self, config)
     if (node && !readMasterFlags()?.closedRule)
       return { code: 1, out: [], err: ["board send: the main board's version cannot hold this profile to its own yet"] }
-    if (!node) answers = peekReply(to.trim(), closed.self)
-  } else if (!node && isReply(to.trim())) {
+    if (!lane && !node) answers = peekReply(to.trim(), closed.self)
+  } else if (!lane && !node && isReply(to.trim())) {
     // A session whose profile the board could not tell got an address too (closedRecipient): it works.
     answers = peekReply(to.trim(), s.key)
   }
   if (node) {
     const { callBoard } = await import('./node-call.ts')
+    if (lane) {
+      const { statSendFiles } = await import('../adapters/send-files.ts')
+      const stated = files.length ? statSendFiles(files) : { items: [] }
+      if ('error' in stated) return { code: 1, out: [], err: [stated.error] }
+      const answer = await callBoard(config.port)({
+        cmd: 'lane-send',
+        argv: ['--lane', to, '--', message],
+        session: s.key,
+        lane: null,
+        files: stated.items.map(i => i.abs),
+        ...(closed && { closed: true }),
+      })
+      return answer?.state === 'answered'
+        ? answer
+        : { code: 1, out: [], err: ['No confirmation from the main board. Check before retrying.'] }
+    }
     let argv: string[] = urgent ? ['--now', '--', to, message] : [to, message]
     let absFiles: string[] = []
     if (files.length) {
@@ -1253,7 +1296,7 @@ async function sendOnce(
           const hits = A.matching(JSON.parse(checked.out.join('\n')) as AgentView[], to).filter(
             t => !t.self && t.key !== `@${node.id}:${s.key}`,
           )
-          sameDevice = hits.length === 1 && hits[0]?.device === node.id
+          sameDevice = hits.length === 1 && hits[0]?.device === node.id && !hits[0]?.closed && !closed
         } catch {}
       }
       const paths = stated.items.map(i => i.abs)
@@ -1291,6 +1334,20 @@ async function sendOnce(
   if (!body) return { code: 1, out: [], err: ['the board does not run: nothing was sent (open it first)'] }
   const A = await import('../core/agent-send.ts')
   const own = A.ownDeviceOf(body)
+  if (lane) {
+    const { queueLane } = await import('../services/lane-master.ts')
+    const staged = files.length && !closed ? (await import('../adapters/incoming.ts')).stageFiles(files) : files
+    return queueLane(
+      to,
+      message,
+      s.key,
+      Array.isArray(body.items) ? body.items : [],
+      own,
+      A.offlineDevices(body),
+      !!closed,
+      staged,
+    )
+  }
   let targets = A.targetsOf(body.items, own)
   const from = { key: s.key, name: targets.find(t => t.key === s.key)?.name ?? s.name ?? '', device: null }
   if (closed) {
@@ -1301,7 +1358,17 @@ async function sendOnce(
   const make = (msg: string) => A.planSend({ targets, to: answers ?? to, message: msg, from, own, now })
   let plan = make(message)
   if ('error' in plan) return { code: 1, out: [], err: [plan.error] }
-  if (files.length) {
+  let attachments: string[] | undefined
+  if (files.length && toItem(body, plan.target.key)?.closed) {
+    const msgErr = A.checkSendFilesMessage(message)
+    if (msgErr) return { code: 1, out: [], err: [msgErr] }
+    try {
+      const { stageFiles } = await import('../adapters/incoming.ts')
+      attachments = closed ? [...files] : stageFiles(files)
+    } catch {
+      return { code: 1, out: [], err: ['board send: attachment unavailable'] }
+    }
+  } else if (files.length) {
     const { packSendBundle, postUpload, statSendFiles } = await import('../adapters/send-files.ts')
     let delivered: string[]
     let slot = ''
@@ -1331,9 +1398,10 @@ async function sendOnce(
     plan = make(A.appendSendFiles(message, delivered, slot || undefined))
     if ('error' in plan) return { code: 1, out: [], err: [plan.error] }
   }
-  const target = plan.target.key
+  if (attachments) Object.assign(plan.entry, { attachments })
+  const recipient = plan.target.key
   // The one answering an address hears nothing of who it was; one writing to a closed session, that it is.
-  const sent = answers ? () => 'ok · reply queued' : (line: string) => line + closedWarning(body, target, s.key)
+  const sent = answers ? () => 'ok · reply queued' : (line: string) => line + closedWarning(body, recipient, s.key)
   if (urgent && !answers) {
     const [{ deliverUrgent }, { promptOf }] = await Promise.all([
       import('../adapters/send-urgent.ts'),
@@ -1346,6 +1414,7 @@ async function sendOnce(
       target: plan.target,
       prompt,
       port,
+      ...(attachments && { attachments }),
       offline: A.offlineDevices(body),
       fetchFn: localFetch(config),
     })
@@ -1393,6 +1462,7 @@ async function sendCmd(): Promise<void> {
   if ('error' in parsed) throw new Error(parsed.error)
   const r = await runSend(parsed.to, parsed.message, {
     files: parsed.files,
+    ...(parsed.lane && { lane: true }),
     ...(parsed.now && { now: true }),
   })
   for (const l of r.out) console.log(l)
@@ -1763,7 +1833,7 @@ async function presence(): Promise<void> {
 }
 
 const TEAM_USAGE =
-  'usage: board team join <invite> --hub <ws://host:7443> --name <name> | board team roster | board team draft <name|peer-id> "<text>" | board team post <name|peer-id|team|@name.agent> [--new "<title>"] [--link <url>] [--file <path>] "<text>" | board team reply <thread> [--to <message>] [--file <path>] "<text>" | board team react <thread> <message> <emoji> [--remove] | board team thread <thread> [--last <n>] [--since <message>] [--json] [--read] | board team drafts | board team inbox [--unread] [--json] | board team watch [--json] [--every <seconds>] | board team wait [--timeout <seconds>] [--json] | board team assign <thread> <session> | board team release <thread> | board team listen [off] | board team loop <name|peer-id|team> [<1-100>|default] | board team agents [<name|peer-id>] | board team mark-master [off] | board team channel delete <ref> | board team channel leave <ref>'
+  'usage: board team join <invite> --hub <ws://host:7443> --name <name> | board team roster | board team draft <name|peer-id> "<text>" | board team post <name|peer-id|team|@name.agent> [--new "<title>"] [--link <url>] [--file <path>] "<text>" | board team reply <thread> [--to <message>] [--file <path>] "<text>" | board team react <thread> <message> <emoji> [--remove] | board team thread <thread> [--last <n>] [--since <message>] [--json] [--read] | board team drafts | board team inbox [--unread] [--json] | board team watch [--json] [--every <seconds>] | board team wait [--timeout <seconds>] [--json] | board team assign <thread> <session> | board team release <thread> | board team hide <thread> | board team unhide <thread> | board team listen [off] | board team loop <name|peer-id|team> [<1-100>|default] | board team agents [<name|peer-id>] | board team mark-master [off] | board team channel delete <ref> | board team channel leave <ref>'
 /** The `board team` ops of agents talking through the hub (#216), in entrypoints/team-agents-cli.ts. */
 const TEAM_AGENT_OPS = [
   'post',
@@ -1773,6 +1843,8 @@ const TEAM_AGENT_OPS = [
   'drafts',
   'assign',
   'release',
+  'hide',
+  'unhide',
   'listen',
   'loop',
   'agents',
@@ -1988,6 +2060,29 @@ async function team(): Promise<void> {
   for (const l of A.teamRosterLines(visible)) console.log(l)
 }
 
+async function laneMasterCmd(args: string[]) {
+  const self = await ownSession()
+  if (!self || target || closed || isOwnerServiceKey(self.key))
+    return { code: 1, out: [], err: ['Run lane-master from your own open session'] }
+  if (nodeConfig(cfg.node)) {
+    const { callBoard } = await import('./node-call.ts')
+    const answer = await callBoard(cfg.port)({
+      cmd: 'lane-master',
+      argv: args,
+      session: self.key,
+      lane: null,
+      files: [],
+    })
+    return answer?.state === 'answered'
+      ? answer
+      : { code: 1, out: [], err: ['No confirmation from the main board. Check the assignment before retrying.'] }
+  }
+  const body = await fetchBoard(cfg.port)
+  if (!Array.isArray(body?.items)) return { code: 1, out: [], err: ['The board is unavailable'] }
+  const { runLaneMaster } = await import('../services/lane-master.ts')
+  return runLaneMaster(args, self.key, body.items)
+}
+
 async function main(): Promise<void> {
   if (cmd === 'help' || cmd === '--help' || cmd === '-h') return console.log(usageText())
   // A command's help, and nothing else: before any session is looked for (#305). thread, time and
@@ -2000,9 +2095,17 @@ async function main(): Promise<void> {
     return console.log(usageOf(cmd))
   }
 
-  closed = await closedView({ cfg, cwd: process.cwd(), paneOf })
+  closed = await closedView({
+    cfg,
+    cwd: process.cwd(),
+    paneOf,
+    ...(cmd === 'resume' && { resume: process.argv.slice(2) }),
+    // A verified wake that outlasted a partial write needs the recovered launch settings.
+    ...(startup?.kind === 'invalid' && { onWake: state => Object.assign(cfg, loadConfig(state)) }),
+  })
   if (closed) {
     // Who calls is the board's to tell: another's id or pane in the env opens nothing.
+    if (cmd === 'resume' && closed.stranger) throw new Error(`${RESUME_REFUSED}. Use Wake on its card.`)
     if (closed.stranger || closed.foreignPane)
       throw new Error(`board ${cmd}: not available to sessions of this profile`)
     adoptSelf(closed)
@@ -2291,6 +2394,13 @@ async function main(): Promise<void> {
   if (cmd === 'spend') return spendCommand()
   if (cmd === 'cal') return calCommand()
   if (cmd === 'thread') return threadCommand()
+  if (cmd === 'lane-master') {
+    const result = await laneMasterCmd(words)
+    for (const line of result.out) console.log(line)
+    for (const line of result.err) console.error(line)
+    process.exitCode = result.code
+    return
+  }
   if (cmd === 'send') return sendCmd()
   if (cmd === 'agents') return agentsCmd()
   if (cmd === 'tail') return tailCmd()
@@ -5842,12 +5952,14 @@ async function mcpCommand(): Promise<void> {
           return { code: 1, out: [], err: [messageOf(e)] }
         }
       },
+      laneMaster: laneMasterCmd,
       sendMessage: async (to, message, opts) => {
         try {
           return await runSend(to, message, {
             fresh: true,
             config: loadConfig(),
             ...(opts?.now && { now: true }),
+            ...(opts?.lane && { lane: true }),
           })
         } catch (e) {
           return { code: 1, out: [], err: [messageOf(e)] }
@@ -6159,6 +6271,7 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
   const view = closed
   return {
     ...context,
+    closedFolder: () => closedFolder(view),
     findSession: async word => {
       const w = word.toLowerCase()
       const all = await closedItems(view)
@@ -7228,7 +7341,9 @@ function printCallStartReceipt(receipt: {
   if (receipt.state === 'delivery-unknown' || receipt.state === 'dispatching') process.exitCode = 2
 }
 
-main().catch((err: unknown) => {
+function fail(err: unknown): never {
   console.error(`board: ${messageOf(err)}`)
   process.exit(1)
-})
+}
+
+main().catch(fail)

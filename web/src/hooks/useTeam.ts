@@ -108,6 +108,8 @@ export interface TeamSource {
   discardDraft(id: string): Promise<void>
   /** Mutes a thread or lets it be heard again. */
   mute(key: string, muted: boolean): Promise<void>
+  /** Puts a topic out of the list or back (#1718); false when the board refused. */
+  hide(key: string, hidden: boolean): Promise<boolean>
   /** One change of the owner's switches (the team chat's mute among them). */
   setAgents(change: AgentsChange): Promise<void>
   /** Adds or removes one of the owner's service agents (#819). */
@@ -339,6 +341,21 @@ export function teamSource(deps: TeamDeps): TeamSource {
       const path = `/api/team/threads/${encodeURIComponent(parts.scope)}/${encodeURIComponent(parts.id)}`
       return change(`${path}/${muted ? 'mute' : 'unmute'}`, {})
     },
+    async hide(key, hidden) {
+      const parts = keyParts(key)
+      if (!parts) return false
+      const path = `/api/team/threads/${encodeURIComponent(parts.scope)}/${encodeURIComponent(parts.id)}`
+      try {
+        await ownerPost(`${path}/${hidden ? 'hide' : 'unhide'}`, {})
+      } catch (err) {
+        const code = err instanceof ApiError ? err.reply.error : undefined
+        deps.toast(sendError(code, deps.t()), true)
+        void load()
+        return false
+      }
+      void load()
+      return true
+    },
     setAgents: c => change('/api/team/agents', c),
     setServices: c => change('/api/team/services', c),
     addMembers(key, peers) {
@@ -433,6 +450,7 @@ export function useTeam(open: boolean): TeamNow & Omit<TeamSource, 'now' | 'sync
     markWord: source.markWord,
     discardDraft: source.discardDraft,
     mute: source.mute,
+    hide: source.hide,
     setAgents: source.setAgents,
     setServices: source.setServices,
     addMembers: source.addMembers,

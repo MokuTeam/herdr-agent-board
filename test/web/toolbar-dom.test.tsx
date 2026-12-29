@@ -9,7 +9,7 @@
 // - Phone drawer button (#rail-toggle) invokes onOpenDrawer and reflects railAlert.
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test'
 import { JSDOM } from 'jsdom'
-import { act } from 'react'
+import { act, useRef } from 'react'
 import type { BoardDevice, BoardPayload } from '../../src/core/payload.ts'
 import type { SegmentPicks } from '../../web/src/hooks/useSegmentPicks.ts'
 
@@ -129,13 +129,18 @@ beforeAll(async () => {
   Object.defineProperty(dom.window.HTMLElement.prototype, 'clientWidth', {
     configurable: true,
     get(this: HTMLElement) {
-      return this.id === 'lanes' ? world.lanesWidth : 0
+      return this.id === 'lanes' || this.classList.contains('lane-level') ? world.lanesWidth : 0
     },
   })
   Object.defineProperty(dom.window.HTMLElement.prototype, 'offsetWidth', {
     configurable: true,
     get(this: HTMLElement) {
       if (this.hidden) return 0
+      if (this.classList.contains('lane-frame'))
+        return 6 + [...this.querySelectorAll<HTMLElement>('button')].reduce((w, b) => w + b.offsetWidth, 0)
+      if (this.matches('.lane-parent, .lane-group-all')) return 50
+      if (this.classList.contains('lane-projects')) return 70
+      if (this.classList.contains('lane-others')) return 38
       return this.hasAttribute('data-id') ? world.tabWidth : 0
     },
   })
@@ -215,7 +220,7 @@ async function scrollTo(y: number) {
 async function resizeLanes(width: number) {
   world.lanesWidth = width
   await act(async () => {
-    for (const w of [...watching]) if (w.el.id === 'lanes') w.notify()
+    for (const w of [...watching]) if (w.el.id === 'lanes' || w.el.classList.contains('lane-level')) w.notify()
   })
   await frames()
 }
@@ -468,3 +473,426 @@ test('jumping to the last card keeps the floor and the seasonal frog in view dur
   await scrollTo(world.scroll - 80)
   expect(filters.hasAttribute('data-folded')).toBe(false)
 })
+
+test('a frame keeps the last picked lane, measures its edges and offers separate overflow menus', async () => {
+  const group = 'group:Bay'
+  const options = [
+    { id: 'all', title: 'All', n: 4 },
+    { id: 'group:Hill', title: 'Hill', group: true as const, n: 1, waiting: 0 },
+    { id: group, title: 'Bay', group: true as const, n: 3, waiting: 1 },
+    ...['Pier', 'Reef', 'Bay'].map(id => ({ id, title: id, memberOf: group, n: 1 })),
+  ]
+  const menus: string[][] = []
+  const picks: SegmentPicks = {
+    expanded: null,
+    open(_id, _button, _keyboard, choices) {
+      menus.push(choices.options.map(o => o.id))
+    },
+  }
+  const root = createRoot(need('#root'))
+  mounted.push(() => act(async () => root.unmount()))
+  const draw = async (picked: string[]) =>
+    act(async () => {
+      root.render(
+        <I18nProvider lang="en">
+          <Lanes options={options} picked={picked} onPick={() => {}} picks={picks} />
+        </I18nProvider>,
+      )
+    })
+  const visible = () =>
+    [...need('#lanes').querySelectorAll<HTMLElement>('[data-id]')]
+      .filter(el => !el.closest('[hidden]'))
+      .map(el => el.dataset.id)
+  await draw(['Bay'])
+  expect(visible()).toEqual(options.map(o => o.id))
+  const tabs = need('.lane-frame').querySelectorAll('[data-id]')
+  expect(tabs[0]?.getAttribute('aria-label')).toContain('Group')
+  expect(tabs[3]?.getAttribute('aria-label')).toContain('Category')
+  // Three top-level controls, 6 x 90px of tabs, two gaps and 6px of frame.
+  await resizeLanes(550)
+  expect(visible()).toEqual(options.map(o => o.id))
+  await resizeLanes(549)
+  expect(visible()).not.toContain('group:Hill')
+  await resizeLanes(400)
+  expect(visible()).toEqual(['all', group, 'Bay'])
+  need('.lane-others').click()
+  need('.lane-projects').click()
+  expect(menus).toEqual([['group:Hill'], ['Pier', 'Reef']])
+  await draw(['Reef'])
+  expect(visible()).toEqual(['all', group, 'Reef'])
+  world.phone = true
+  await resizeLanes(330)
+  expect(visible()).toEqual(['all', group, 'Reef'])
+  world.phone = false
+  await resizeLanes(600)
+  expect(visible()).toEqual(options.map(o => o.id))
+})
+
+test('without groups the phone still scrolls every original tab, even with the last one picked', async () => {
+  world.phone = true
+  world.lanesWidth = 180
+  const root = createRoot(need('#root'))
+  mounted.push(() => act(async () => root.unmount()))
+  const options = ['all', 'Bay', 'Pier', 'Reef'].map(id => ({ id, title: id, n: 1 }))
+  await act(async () =>
+    root.render(
+      <I18nProvider lang="en">
+        <Lanes options={options} picked={['Reef']} onPick={() => {}} />
+      </I18nProvider>,
+    ),
+  )
+  expect([...need('#lanes').children].map(el => [el.getAttribute('data-id'), el.hasAttribute('hidden')])).toEqual(
+    options.map(o => [o.id, false]),
+  )
+  expect(q('#lanes-more, .lane-frame')).toBeNull()
+})
+
+for (const phone of [false, true]) {
+  test(`hidden picks are marked on the ${phone ? 'phone' : 'narrow desktop'} menus`, async () => {
+    world.phone = phone
+    world.lanesWidth = 390
+    const { laneOptions } = await import('../../web/src/models/toolbar.ts')
+    const { translator } = await import('../../src/core/i18n/translator.ts')
+    const categories = ['Fir', 'Elm', 'Ash', 'Fog', 'Bay'].map((id, i) => ({
+      id,
+      title: id,
+      color: '#008080',
+      colorName: 'teal',
+      configured: true,
+      fallback: false,
+      paths: [],
+      ...(i < 3 ? { group: 'Forest' } : id === 'Bay' ? { group: 'Coast' } : {}),
+    }))
+    const items = categories.map(({ id }) => support.item({ key: id, category: id }))
+    const root = createRoot(need('#root'))
+    mounted.push(() => act(async () => root.unmount()))
+    const draw = async (picked: string[]) => {
+      const options = laneOptions(categories, items, picked, it => it.category, translator('en'))
+      await act(async () =>
+        root.render(
+          <I18nProvider lang="en">
+            <Lanes options={options} picked={picked} onPick={() => {}} />
+          </I18nProvider>,
+        ),
+      )
+    }
+    const outside = phone ? '.lane-frame:not([hidden]) .lane-switch' : '.lane-others'
+    const inside = '.lane-frame:not([hidden]) .lane-projects'
+    const marked = (selector: string, on: boolean) => {
+      const button = need(selector)
+      expect(button.hidden).toBe(false)
+      expect(button.classList.contains('on')).toBe(on)
+      expect(button.getAttribute('aria-label')?.includes('1 selected')).toBe(on)
+    }
+    await draw(['Fir', 'Fog'])
+    marked(outside, true)
+    marked(inside, false)
+    await draw(['Bay', 'Fir'])
+    marked(outside, true)
+    await draw(['Fir', 'Ash'])
+    marked(outside, false)
+    marked(inside, true)
+    await draw(['Ash'])
+    marked(inside, false)
+  })
+}
+
+test('digit targets in one and two rows, with two independent All buttons', async () => {
+  const { laneOptions } = await import('../../web/src/models/toolbar.ts')
+  const { translator } = await import('../../src/core/i18n/translator.ts')
+  const { groupPicks } = await import('../../web/src/models/lane-picks.ts')
+  const cats = ['fir', 'mist', 'ash', 'rose', 'oak', 'fern', 'bay'].map((id, i) => ({
+    id,
+    title: id,
+    color: '#008080',
+    colorName: 'teal',
+    configured: true,
+    fallback: false,
+    paths: [],
+    ...(i === 1 ? {} : i === 3 ? { group: 'Flowers' } : { group: 'Trees' }),
+  }))
+  const items = cats.map(c => support.item({ key: c.id, category: c.id }))
+  const calls: string[] = []
+  const root = createRoot(need('#root'))
+  mounted.push(() => act(async () => root.unmount()))
+  const draw = async (twoRows: boolean, picked: readonly string[], groups = true) => {
+    const options = laneOptions(
+      groups ? cats : cats.map(({ group, ...c }) => c),
+      items,
+      picked,
+      i => i.category,
+      translator('en'),
+    )
+    await act(async () =>
+      root.render(
+        <I18nProvider lang="en">
+          <Lanes options={options} picked={picked} twoRows={twoRows} onPick={id => calls.push(id)} />
+        </I18nProvider>,
+      ),
+    )
+  }
+  const digits = () => [...document.querySelectorAll<HTMLElement>('#lanes button[data-id]')].map(b => b.dataset.id)
+  const upper = ['all', 'group:Trees', 'mist', 'group:Flowers']
+  const lower = ['fir', 'ash', 'oak', 'fern', 'bay']
+  await draw(false, ['bay'])
+  expect(digits()).toEqual(['all', 'group:Trees', ...lower, 'mist', 'group:Flowers'])
+  await draw(true, [])
+  expect(digits()).toEqual(upper)
+  expect(q('.lane-group-all')).toBeNull()
+  await draw(true, ['bay'])
+  expect(digits()).toEqual([...upper, ...lower])
+  need('.lane-group-all').click()
+  need('#lanes [data-id="all"]').click()
+  expect(calls).toEqual(['group:Trees', 'all'])
+  expect(need('.lane-group-all').getAttribute('aria-pressed')).toBe('false')
+  await draw(true, groupPicks('Trees', cats))
+  expect(need('.lane-group-all').getAttribute('aria-pressed')).toBe('true')
+  await draw(true, ['rose'])
+  expect(digits()).toEqual([...upper, 'rose'])
+  await draw(true, ['mist', 'fir', 'bay'])
+  await resizeLanes(265)
+  expect(need('[data-id="group:Trees"]').hidden).toBe(false)
+  expect(need('[data-id="bay"]').hidden).toBe(false)
+  expect(need('.lane-upper .lane-more').classList.contains('on')).toBe(true)
+  expect(need('.lane-lower .lane-more').classList.contains('on')).toBe(true)
+  await resizeLanes(1000)
+  expect(need('.lane-upper .lane-more').hidden).toBe(true)
+  expect(need('.lane-lower .lane-more').hidden).toBe(true)
+  await draw(true, [], false)
+  expect(q('.lane-rows')).toBeNull()
+  expect(digits()).toEqual(['all', ...cats.map(c => c.id)])
+})
+
+test('phone edge fades follow the replacement strip after returning from two rows', async () => {
+  world.phone = true
+  const root = createRoot(need('#root'))
+  mounted.push(() => act(async () => root.unmount()))
+  const options = [
+    { id: 'all', title: 'All', n: 2 },
+    { id: 'group:Bay', title: 'Bay', n: 2, group: true as const },
+  ]
+  for (const twoRows of [true, false]) {
+    await act(async () =>
+      root.render(
+        <I18nProvider lang="en">
+          <Lanes options={options} picked={[]} twoRows={twoRows} onPick={() => {}} />
+        </I18nProvider>,
+      ),
+    )
+  }
+  const strip = need('#lanes')
+  Object.defineProperty(strip, 'scrollWidth', { value: strip.clientWidth + 120 })
+  strip.scrollLeft = 120
+  strip.dispatchEvent(new dom.window.Event('scroll'))
+  expect(strip.classList.contains('fade-start')).toBe(true)
+  strip.scrollLeft = 0
+  strip.dispatchEvent(new dom.window.Event('scroll'))
+  expect(strip.classList.contains('fade-end')).toBe(true)
+  expect(strip.classList.contains('fade-start')).toBe(false)
+})
+
+test('the pinned tab stays after All in a compact frame and in the upper row', async () => {
+  world.phone = true
+  world.lanesWidth = 340
+  const root = createRoot(need('#root'))
+  mounted.push(() => act(async () => root.unmount()))
+  const options = [
+    { id: 'all', title: 'All', n: 4 },
+    { id: 'fog', title: 'Fog', n: 1, alwaysShow: true },
+    { id: 'group:Bay', title: 'Bay', n: 2, group: true as const },
+    { id: 'pier', title: 'Pier', n: 1, memberOf: 'group:Bay' },
+    { id: 'sea', title: 'Sea', n: 1, memberOf: 'group:Bay' },
+    { id: 'hill', title: 'Hill', n: 1 },
+  ]
+  for (const twoRows of [false, true]) {
+    await act(async () =>
+      root.render(
+        <I18nProvider lang="en">
+          <Lanes options={options} picked={['sea']} twoRows={twoRows} onPick={() => {}} />
+        </I18nProvider>,
+      ),
+    )
+    const visible = [...document.querySelectorAll<HTMLElement>('#lanes [data-id]:not([hidden])')].map(b => b.dataset.id)
+    expect(visible.slice(0, 3)).toEqual(['all', 'fog', 'group:Bay'])
+    expect(visible).toContain('sea')
+    expect(need('[data-id=fog]').getAttribute('aria-label')).toContain('Pinned')
+  }
+})
+
+test('scroll listeners move when the same ref points at a new strip', async () => {
+  const { useLaneFades } = await import('../../web/src/hooks/useLaneFades.ts')
+  function Strip({ rows }: { rows: number }) {
+    const ref = useRef<HTMLDivElement>(null)
+    useLaneFades(ref)
+    return <div id="lanes" key={rows} ref={ref} />
+  }
+  const root = createRoot(need('#root'))
+  mounted.push(() => act(async () => root.unmount()))
+  await act(async () => root.render(<Strip rows={2} />))
+  const old = need('#lanes')
+  await act(async () => root.render(<Strip rows={1} />))
+  for (const el of [old, need('#lanes')]) {
+    Object.defineProperty(el, 'scrollWidth', { value: el.clientWidth + 120 })
+    el.scrollLeft = 120
+    el.dispatchEvent(new dom.window.Event('scroll'))
+    expect(el.classList.contains('fade-start')).toBe(el !== old)
+  }
+})
+
+test('Next opens a waiting card beside a manual pick, clicking its pin keeps the pick', async () => {
+  const { boardUi } = await import('../../web/src/state/board-ui.ts')
+  const root = createRoot(need('#root'))
+  mounted.push(() => act(async () => root.unmount()))
+  const data = sampleData()
+  data.categories = data.categories.map(c => ({ ...c, alwaysShow: c.id === 'web' }))
+  const context = support.board({
+    data,
+    ui: { filter: ['core'] },
+    dispatch: action => {
+      context.ui = boardUi(context.ui, action)
+    },
+  })
+  const draw = async () =>
+    act(async () =>
+      root.render(
+        <I18nProvider lang="en">
+          <BoardContext.Provider value={{ ...context }}>
+            <Toolbar limitsAnchor={{ current: null }} />
+          </BoardContext.Provider>
+        </I18nProvider>,
+      ),
+    )
+  await draw()
+  need('#next-attention').click()
+  expect(context.ui.open).toBe('b')
+  const manual = context.ui.filter
+  need('#lanes [data-id="web"]').click()
+  expect(context.ui.filter).toBe(manual)
+  need('#lanes [data-id="all"]').click()
+  await draw()
+  need('#lanes [data-id="web"]').click()
+  expect(context.ui.filter).toEqual(['web'])
+  await draw()
+  need('#lanes [data-id="web"]').click()
+  expect(context.ui.filter).toEqual([])
+})
+
+test('on a narrow desktop a pin stays on the strip and out of the overflow list', async () => {
+  world.lanesWidth = 175
+  const root = createRoot(need('#root'))
+  mounted.push(() => act(async () => root.unmount()))
+  const options = ['all', 'fog', 'fern', 'moss'].map(id => ({ id, title: id, n: 1, alwaysShow: id === 'fog' }))
+  const menu: string[] = []
+  const picks: SegmentPicks = {
+    expanded: null,
+    open: (_id, _el, _kb, choices) => {
+      menu.push(...choices.options.map(o => o.id))
+    },
+  }
+  await act(async () =>
+    root.render(
+      <I18nProvider lang="en">
+        <Lanes options={options} picked={['moss']} onPick={() => {}} picks={picks} />
+      </I18nProvider>,
+    ),
+  )
+  expect(need('[data-id="fog"]').hidden).toBe(false)
+  need('#lanes-more').click()
+  expect(menu).toContain('moss')
+  expect(menu).not.toContain('fog')
+})
+
+for (const twoLaneRows of [false, true]) {
+  test(`pin click and digit preserve the group, scroll and highlight in ${twoLaneRows ? 'two rows' : 'one row'}`, async () => {
+    const { boardUi } = await import('../../web/src/state/board-ui.ts')
+    const { groupPicks } = await import('../../web/src/models/lane-picks.ts')
+    const { useTerminalKeys } = await import('../../web/src/hooks/useTerminalKeys.ts')
+    const { MenuEngine } = await import('../../web/src/components/menu/menu-engine.ts')
+    const data = sampleData()
+    data.categories = data.categories.map(c =>
+      c.id === 'web' || c.id === 'ops' ? { ...c, alwaysShow: true } : { ...c, group: 'Garden' },
+    )
+    const group = groupPicks('Garden', data.categories)
+    const notices: string[] = []
+    const context = support.board({
+      data,
+      ui: { filter: group, twoLaneRows },
+      toast: text => notices.push(text),
+      dispatch: action => {
+        context.ui = boardUi(context.ui, action)
+      },
+    })
+    let key: ReturnType<typeof useTerminalKeys> = () => false
+    function Keys() {
+      key = useTerminalKeys({ menu: new MenuEngine(), cardMenu: () => null })
+      return null
+    }
+    const root = createRoot(need('#root'))
+    mounted.push(() => act(async () => root.unmount()))
+    world.phone = true
+    world.reduce = twoLaneRows
+    world.lanesWidth = 390
+    const draw = async () =>
+      act(async () =>
+        root.render(
+          <I18nProvider lang="en">
+            <BoardContext.Provider value={{ ...context }}>
+              <Keys />
+              <Toolbar limitsAnchor={{ current: null }} />
+              <main id="board">
+                <section className="lane" data-cat="web">
+                  <div className="card" />
+                </section>
+              </main>
+            </BoardContext.Provider>
+          </I18nProvider>,
+        ),
+      )
+    await draw()
+    const lane = need('.lane')
+    const pin = need('#lanes [data-id="web"]')
+    const scrolls: ScrollToOptions[] = []
+    const old = window.scrollBy
+    window.scrollBy = ((opts: ScrollToOptions) => scrolls.push(opts)) as typeof window.scrollBy
+    document.documentElement.dataset.look = 'terminal'
+    try {
+      lane.getBoundingClientRect = () => new dom.window.DOMRect(0, 1300, 280, 150)
+      need('.toolbar').getBoundingClientRect = () => new dom.window.DOMRect(0, 0, 390, 120)
+      pin.click()
+      expect(context.ui.filter).toBe(group)
+      expect(lane.hasAttribute('data-pin-highlight')).toBe(true)
+      expect(scrolls[0]?.behavior).toBe(world.reduce ? 'instant' : 'smooth')
+      expect(scrolls[0]?.top).toBeGreaterThan(1000)
+      expect(scrolls[0]?.top).toBeLessThanOrEqual(1180)
+      key(new KeyboardEvent('keydown', { key: '1' }), { typing: false, quickLook: false })
+      expect(context.ui.filter).toBe(group)
+      expect(scrolls).toHaveLength(2)
+      // A solo pin hides the other pin. Both a click and its digit must open it.
+      for (const byDigit of [false, true]) {
+        need('#lanes [data-id="all"]').click()
+        await draw()
+        need('#lanes [data-id="web"]').click()
+        await draw()
+        expect(context.ui.filter).toEqual(['web'])
+        if (byDigit) key(new KeyboardEvent('keydown', { key: '2' }), { typing: false, quickLook: false })
+        else need('#lanes [data-id="ops"]').click()
+        expect(context.ui.filter).toEqual(['ops'])
+        expect(notices).toEqual([])
+        await draw()
+      }
+
+      const manual = ['core', 'docs']
+      context.ui = { ...context.ui, filter: manual }
+      await draw()
+      lane.classList.add('empty-lane')
+      pin.click()
+      expect(context.ui.filter).toBe(manual)
+      expect(notices.at(-1)).toContain('Web')
+      expect(scrolls).toHaveLength(2)
+    } finally {
+      world.reduce = false
+      window.scrollBy = old
+      delete document.documentElement.dataset.look
+    }
+  })
+}

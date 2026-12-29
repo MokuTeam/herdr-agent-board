@@ -1,4 +1,4 @@
-// One lane in the categories editor: its handle (drag to reorder: hooks/useRowReorder.ts), its
+// Settings under a project in the categories editor: its
 // color (a click opens the swatches), its title (saved when the field is left), how many sessions
 // are in it, delete (the first click asks), its id, the folders that sort sessions in with the
 // field that adds one (the new-session window's folder field: lane-folder.ts) and, with two
@@ -107,7 +107,9 @@ export function CategoryRow({ category: c, count, edit, onPicked, folders, subCo
         pick(s) {
           setPicked({ hex: s.hex, base: c })
           onPicked()
-          void edit({ op: 'update', id: c.id, color: s.name })
+          void edit({ op: 'update', id: c.id, color: s.name }).then(ok => {
+            if (!ok) setPicked(old => (old?.base === c && old.hex === s.hex ? null : old))
+          })
         },
         removePath: p => void edit({ op: 'update', id: c.id, paths: withoutPath(c, p) }),
         add: () => void edit({ op: 'create', id: c.id, title: c.title }),
@@ -141,8 +143,12 @@ export function CategoryRow({ category: c, count, edit, onPicked, folders, subCo
             return
           }
           setTitle({ text: value, focused: false, base: c })
-          void edit({ op: 'update', id: c.id, title: next })
+          void edit({ op: 'update', id: c.id, title: next }).then(ok => {
+            if (!ok) setTitle(old => (!old?.focused && old?.base === c ? null : old))
+          })
         },
+        alwaysShow: alwaysShow => void edit({ op: 'update', id: c.id, alwaysShow }),
+        group: group => edit({ op: 'move', id: c.id, group, before: null }),
         profile: id => void edit({ op: 'update', id: c.id, profile: id }),
         plainName: (word, on) => void edit({ op: 'plain-name', id: c.id, word, on }),
         folder: lane,
@@ -162,6 +168,8 @@ export interface RowHandlers {
   titleBlur(e: FocusEvent<HTMLInputElement>): void
   /** A usual profile picked: its id, or '' for none. */
   profile(id: string): void
+  alwaysShow(on: boolean): void
+  group(title: string): Promise<boolean>
   /** Its name marked an everyday word, or not (#1676). */
   plainName(word: string, on: boolean): void
   /** Its "+ folder" (lane-folder.ts). */
@@ -316,6 +324,44 @@ export function CategoryRowView(props: CategoryRowViewProps) {
           <Note field="cwd" note={note} />
           <FolderColumns view={folder} on={on?.folder} />
         </>
+      )}
+      {c.configured && !c.nodeOnly && (
+        <label className="cat-group">
+          <span>{t('cat.group')}</span>
+          <input
+            key={c.group ?? ''}
+            defaultValue={c.group ?? ''}
+            maxLength={40}
+            placeholder={t('cat.noGroup')}
+            disabled={disabled}
+            onKeyDown={e => {
+              if (e.key === 'Enter') e.currentTarget.blur()
+              if (e.key === 'Escape') {
+                e.stopPropagation()
+                e.currentTarget.value = c.group ?? ''
+                e.currentTarget.blur()
+              }
+            }}
+            onBlur={async e => {
+              const input = e.currentTarget
+              const group = input.value.trim()
+              input.value = group
+              if (group !== (c.group ?? '') && !(await on?.group(group)) && input.value === group)
+                input.value = c.group ?? ''
+            }}
+          />
+        </label>
+      )}
+      {c.configured && !c.nodeOnly && (
+        <label className="cat-always">
+          <input
+            type="checkbox"
+            checked={!!c.alwaysShow}
+            disabled={disabled}
+            onChange={e => on?.alwaysShow(e.currentTarget.checked)}
+          />
+          <span>{t('cat.alwaysShow')}</span>
+        </label>
       )}
       {profiles && c.configured && (
         <label className="cat-profile">

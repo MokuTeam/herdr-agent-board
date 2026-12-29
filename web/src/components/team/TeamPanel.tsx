@@ -32,6 +32,7 @@ import {
 import { firstUnread } from '../../models/team-chat.ts'
 import { topicWork } from '../../models/work-share.ts'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
+import type { MenuEngine } from '../menu/menu-engine.ts'
 import { Panel, type PanelBack } from '../panel/Panel.tsx'
 import { TeamList } from './TeamList.tsx'
 import { ShortAddresses } from './TeamMessage.tsx'
@@ -45,11 +46,13 @@ export interface TeamPanelProps {
   /** A thread a notification's click asked for (#355): it is shown once, then onFocused. */
   focus?: string | null
   onFocused?(): void
+  /** The board's one menu, for a topic's row (#1718). */
+  menu?: Pick<MenuEngine, 'open'>
 }
 
-export function TeamPanel({ open, onClose, back, focus, onFocused }: TeamPanelProps) {
+export function TeamPanel({ open, onClose, back, focus, onFocused, menu }: TeamPanelProps) {
   const t = useT()
-  const { canEdit } = useBoardContext()
+  const { canEdit, toast } = useBoardContext()
   const team = useTeam(open)
   const { select } = team
   const drafts = useThreadDrafts()
@@ -73,6 +76,13 @@ export function TeamPanel({ open, onClose, back, focus, onFocused }: TeamPanelPr
     for (const thread of team.threads) if (isArchivedChannel(thread)) drop(thread.key)
   }, [team.threads])
   const key = team.selected ?? ''
+  // Hidden with an Undo at once (#1718); what stays in sight for now says when it will go.
+  const hide = async (k: string, hidden: boolean) => {
+    if (!(await team.hide(k, hidden)) || !hidden) return
+    const why =
+      k === team.selected ? 'team.hiddenToastOpen' : team.unread[k] ? 'team.hiddenToastUnread' : 'team.hiddenToast'
+    toast(t(why), false, { action: { label: t('team.undo'), run: () => void team.hide(k, false) }, ms: 8000 })
+  }
   const show = (k: string | null) => {
     setTopic(null)
     setPeople(false)
@@ -181,6 +191,9 @@ export function TeamPanel({ open, onClose, back, focus, onFocused }: TeamPanelPr
         onAddFiles={given => files.add(key, given)}
         onRemoveFile={id => files.remove(key, id)}
         onMute={(k, muted) => void team.mute(k, muted)}
+        onHide={(k, hidden) => void hide(k, hidden)}
+        menu={menu}
+        writing={[...drafts.writing(), ...files.writing()]}
         onAgents={change => void team.setAgents(change)}
         onServices={change => void team.setServices(change)}
         pending={team.pending}
@@ -205,6 +218,7 @@ export function useThreadDrafts() {
   useHoldReload(Object.values(all).some(draft => !!draft.text?.trim()))
   return {
     text: (key: string): string => of(key)?.text ?? '',
+    writing: (): string[] => Object.keys(all).filter(key => !!of(key)?.text?.trim()),
     replyTo: (key: string): string | null => of(key)?.replyTo ?? null,
     setText: (key: string, text: string) => setAll(d => ({ ...d, [key]: { ...d[key], text } })),
     setReply: (key: string, id: string | null) =>
@@ -259,6 +273,10 @@ export interface TeamBodyProps {
   onTopic(topic: NewTopic | null): void
   onSend(): void
   onMute(key: string, muted: boolean): void
+  onHide?(key: string, hidden: boolean): void
+  menu?: Pick<MenuEngine, 'open'> | undefined
+  /** Threads with text or a file not sent yet. */
+  writing?: readonly string[]
   onAgents(change: AgentsChange): void
   /** Adds or removes one of the owner's service agents (#819); none given: not offered. */
   onServices?(change: ServicesChange): void
@@ -326,6 +344,9 @@ function TeamSides(props: TeamBodyProps) {
         {...(props.onMarkWord && { onMarkWord: props.onMarkWord })}
         {...(props.onWelcome && { onWelcome: props.onWelcome })}
         {...(props.onNewChannel && { onNewChannel: props.onNewChannel })}
+        {...(props.onHide && { onHide: props.onHide })}
+        menu={props.menu}
+        {...(props.writing && { writing: props.writing })}
       />
       <div className="team-main">
         {selected ? (

@@ -7,7 +7,8 @@
 // Wake is a stand-in on a port of the test's own; herdr the fake one.
 import { setDefaultTimeout, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { useLanguage } from '../../src/core/lang.ts'
 import { serveBoard } from '../support/board-server.ts'
 import { type FakeWake, fakeWake } from '../support/fake-wake.ts'
@@ -21,6 +22,7 @@ import {
   SCREEN,
   SID,
   SLEPT,
+  stateDir,
   transcript,
   twoProfiles,
   wakeFile,
@@ -121,11 +123,11 @@ async function board(box: Sandbox, wake: FakeWake | null, list: unknown[], fits:
     if (!b.stale && b.items?.some(i => i.key === SID && fits(i))) break
     if (Date.now() > deadline) throw new Error(`the board did not show ${SID} as asked`)
   }
-  const message = async (text: string) => {
+  const message = async (text: string, files?: string[]) => {
     const res = await fetch(`${url}/api/session/${SID}/message`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-board': '1' },
-      body: JSON.stringify({ session: SID, text }),
+      body: JSON.stringify({ session: SID, text, files }),
     })
     return { status: res.status, body: (await res.json()) as Record<string, unknown> }
   }
@@ -332,4 +334,29 @@ test('an awake session: the same herdr calls as before, and no wait for a sessio
   assert.equal(again.body.error, CHANGED)
   assert.equal(reads(box) - before, 1)
   assert.deepEqual(wakes(wake), [])
+})
+
+test('#1693 the screenshot is copied after waking a closed session', async () => {
+  const box = await sandbox()
+  const { cwd, list, asleep } = workSleeper(box)
+  herdrAsleep(box, cwd)
+  const dir = join(stateDir(box), 'uploads')
+  mkdirSync(dir, { recursive: true })
+  const file = join(dir, 'shot.png')
+  writeFileSync(file, 'image')
+  const wake = await fakeWake({
+    sleeping: [asleep],
+    wake: () => {
+      upIn(box, cwd, 'p1', { late: 1 })
+      wake.sleeping = []
+      return { ok: true, pane: 'p1', name: 'Report' }
+    },
+  })
+  const profiles = list.map(p => ({ ...p, closed: p.id === 'work' }))
+  const { message } = await board(box, wake, profiles, asleepIn('p1'))
+  const r = await message('look', [file])
+  assert.equal(r.status, 200, JSON.stringify(r.body))
+  const dest = join(cwd, '.board-incoming', 'shot.png')
+  assert.deepEqual(prompts(box), [['agent', 'prompt', 'p1', `look\n\nFile:\n${dest}`]])
+  assert.equal(readFileSync(dest, 'utf8'), 'image')
 })

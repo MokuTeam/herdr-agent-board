@@ -10,7 +10,7 @@
 import { existsSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { allCards, isProjectMaster, readCard, writeCard } from '../adapters/cards.ts'
+import { allCards, manuallyMarked, readCard, writeCard } from '../adapters/cards.ts'
 import { transcriptCwd } from '../adapters/claude-home.ts'
 import { checkoutFacts, checkoutIdentity, checkoutSubdir, gitInfo } from '../adapters/git.ts'
 import { asPane, HerdrError, herdr, paneProcesses } from '../adapters/herdr.ts'
@@ -443,7 +443,7 @@ export function createMoveOut(o: MoveOutDeps): MoveOut {
         category: item.category,
         // Its sub-lane (#1251): the item has one only while sub-lanes are on.
         ...(item.subLane && { subLane: item.subLane }),
-        teamMaster: isProjectMaster(key),
+        teamMaster: manuallyMarked(key),
         profile: profile.id,
         workspace: item.workspace ?? '',
         cwd,

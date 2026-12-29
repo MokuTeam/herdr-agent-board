@@ -172,8 +172,18 @@ export interface HeldQuestion {
   at: number
 }
 
+/** Exact keys on the main board. An empty record keeps the last edit. */
+export interface LaneMaster {
+  master?: string
+  backup?: string
+  by: string
+  at: number
+  forced?: true
+}
+
 /** A sub-lane of a lane (#1251): a light grouping inside it, its folders routing sessions to it. */
 export interface SubLane {
+  laneMaster?: LaneMaster
   id: string
   title?: string
   /** A color name as lanes have them; without one it takes its lane's. */
@@ -182,10 +192,15 @@ export interface SubLane {
 }
 
 export interface Category {
+  laneMaster?: LaneMaster
   id: string
   title?: string
   color: string
   paths: string[]
+  /** A named pick in the web board's lane tabs (#1692). */
+  group?: string
+  /** Show alongside a pick on the web board (#1708). */
+  alwaysShow?: boolean
   /** The lane's usual profile. */
   profile?: string
   /** Words of its id or title the owner marked everyday ones (#1676): in Team only a reference to the lane

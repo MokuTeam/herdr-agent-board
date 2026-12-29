@@ -28,6 +28,7 @@
 import { randomUUID } from 'node:crypto'
 import { isRecord } from '../../adapters/json-store.ts'
 import { knobMs } from '../../adapters/pacing.ts'
+import { pushAttachments } from '../../adapters/send-files.ts'
 import { AGY_AGENT, isAgyItem, isAgySession } from '../../core/agy.ts'
 import { busyForIdle } from '../../core/board.ts'
 import { browserViewOn } from '../../core/browser-view.ts'
@@ -776,6 +777,11 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
   return {
     route,
     deviceState,
+    archived(device, key) {
+      const log = app.links.link(device)?.payload()?.archive?.log
+      const last = Array.isArray(log) ? log.find(e => e?.key === key) : undefined
+      return last?.result === 'removed' || last?.result === 'closed'
+    },
     async agyReceipt(key, digest) {
       const at = parseNodeKey(key)
       if (!at || deviceState(at.device) !== 'online') return
@@ -830,7 +836,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
       return typeof answer.session === 'string' && isCodexSession(answer.session) ? answer.session : undefined
     },
     async send(key, text, o): Promise<RemoteSent> {
-      const beforeSend = o.continuationBudgetMs !== undefined ? { beforeSend: true as const } : {}
+      const beforeSend = o.lane || o.continuationBudgetMs !== undefined ? { beforeSend: true as const } : {}
       const at = parseNodeKey(key)
       if (!at) return { ok: false, gone: true, ...beforeSend, error: 'gone' }
       // Device and link state come before cached session data so an offline snapshot never expires entries.
@@ -861,6 +867,14 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
       // An older board there would type a confirmation without asking whether it still stands (#1647).
       if (o.asked && isConfirm(o.asked) && link.view().status?.confirms !== true)
         return { ok: false, closed: true, error: t('svc.undelivered') }
+      let files: string[] | undefined
+      if (o.attachments?.length) {
+        try {
+          files = await pushAttachments(o.attachments, (p, init) => link.fetch(p, init))
+        } catch {
+          return { ok: false, error: t('msg.err.copy'), code: 'file', beforeSend: true }
+        }
+      }
       const verifyDelivery = o.verifyDelivery === true && isCodexItem(item) && !item.day
       const uncertain = { ok: false, deliveryUnknown: true, error: t('err.codexDeliveryUnknown') } as const
       const limit = AbortSignal.timeout(Math.min(sendMs(), o.continuationBudgetMs ?? Infinity))
@@ -872,6 +886,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
           text,
           session: item.session ?? null,
           requestId: o.requestId,
+          ...(files && { files, queuedFiles: true }),
           ...(o.draft && { draft: true }),
           ...(o.holdAtLimit && { holdAtLimit: true }),
           ...(o.asked && { answerTo: o.asked, ...(isConfirm(o.asked) && { confirm: true }) }),
@@ -888,6 +903,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
         limit,
       )
       const answer = await answerOf(res)
+      if (o.lane && isRecord(answer) && answer.deliveryUnknown === true) return uncertain
       if (res.ok && isRecord(answer) && answer.ok === true)
         return !verifyDelivery || answer.codexDeliveryConfirmed === true ? { ok: true } : uncertain
       if (
@@ -908,6 +924,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
       return {
         ok: false,
         error: typeof a.error === 'string' && a.error ? a.error : `HTTP ${res.status}`,
+        ...(a.code === 'file' && { code: 'file' as const }),
         ...(res.status === 404 && { gone: true }),
         ...(a.busy === true && { busy: true }),
         ...(a.dialog === true && { dialog: true }),
@@ -918,6 +935,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
         ...(a.unsent === true && { unsent: true }),
         // Its wake there ran and failed (#1389). An older node does not say so: any refusal is a wait then.
         ...(a.wakeFailed === true && { wakeFailed: true }),
+        ...(a.wakeRefused === true && { wakeRefused: true }),
         // Held asleep there for a move to another device (#1529).
         ...(a.asleep === true && { asleep: true }),
         ...(a.replaced === true && { replaced: true }),

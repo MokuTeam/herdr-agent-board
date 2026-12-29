@@ -9,13 +9,15 @@ import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, watch } from
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { BG_TASK_STUCK_DEFAULT_MIN, BG_TASK_STUCK_MAX_MIN } from '../core/bg-task.ts'
-import { builtinTitle, DEFAULT_CONFIG, normalizeConfig, validColor } from '../core/categories.ts'
+import { builtinTitle, DEFAULT_CONFIG, laneGroup, normalizeConfig, validColor } from '../core/categories.ts'
 import { hasClosedProfile } from '../core/closed-view.ts'
 import { limitText, parseCompactLimit } from '../core/compact.ts'
 import { decisionsConfig } from '../core/decisions.ts'
 import { switched, withField } from '../core/feature-switch.ts'
 import { isFoldMode } from '../core/fold-mode.ts'
 import { LANGUAGES } from '../core/i18n/translator.ts'
+import { changeMaster, type MasterPatch, type MasterResult } from '../core/lane-master.ts'
+import { remapAssignments } from '../core/lane-roles.ts'
 import { t, useLanguage } from '../core/lang.ts'
 import { profileCommand } from '../core/launch/spawn-args.ts'
 import { isMokupilotMode } from '../core/mokupilot-mode.ts'
@@ -37,13 +39,13 @@ import type { Admin } from '../core/server-admin.ts'
 import type { SetupCase } from '../core/server-plan.ts'
 import { editedSpawnLimits } from '../core/spawn-limits.ts'
 import { alertToOf } from '../core/stuck.ts'
-import { SUB_ID } from '../core/sub-lanes.ts'
+import { SUB_ID, subLanesOn } from '../core/sub-lanes.ts'
 import { plainWords } from '../core/team-agents.ts'
 import { type ServiceAgent, serviceAgents } from '../core/team-services.ts'
 import { projectKey } from '../core/time.ts'
 import { isTodoMode } from '../core/todos.ts'
 import { fieldProblem, type TunnelField } from '../core/tunnel.ts'
-import type { Category, Config } from '../core/types.ts'
+import type { Category, Config, Item } from '../core/types.ts'
 import { RESUME_LARGE, wakeConfig } from '../core/wake/config.ts'
 import {
   applyVerifyPatch,
@@ -110,8 +112,7 @@ const rememberedFile = (): string => join(configDir(), 'closed-profiles.json')
  * too many, would turn the rule off without a word. While it does not read, the profiles are those
  * of the last one that did and closed one.
  */
-export function readProfilesConfig(): Raw | null {
-  const state = inspectConfigFile()
+export function readProfilesConfig(state = inspectConfigFile()): Raw | null {
   const kept = rememberedFile()
   if (state.kind === 'invalid') {
     try {
@@ -190,8 +191,7 @@ export function editNodeSlice(change: (raw: Raw) => Raw): EditResult {
   })
 }
 
-export function loadConfig(): Config {
-  const state = inspectConfigFile()
+export function loadConfig(state = inspectConfigFile()): Config {
   if (state.kind === 'missing') {
     try {
       writeRaw(DEFAULT_CONFIG)
@@ -1148,6 +1148,37 @@ function ordered(cats: unknown[], ids: unknown[]): unknown[] {
  */
 export const editCategories = (body: unknown): EditResult => editConfig(raw => categoriesEdited(raw, body))
 
+// Assignment authority depends on the previous value. Decide it inside the
+// same lock as the write. Ordinary category updates cannot set these fields.
+export function editLaneMaster(
+  address: string,
+  patch: MasterPatch,
+  actor: string | null,
+  items: readonly Item[],
+): MasterResult {
+  let result: MasterResult | undefined
+  const saved = editConfig(raw => {
+    if (raw.node || (address.includes('/') && !subLanesOn(raw))) return { ok: false, error: 'Category unavailable' }
+    const categories = categoriesOf(raw) as Category[]
+    result = changeMaster(categories, address, patch, actor, items, Date.now())
+    if (result.ok) raw.categories = categories
+    return result
+  })
+  if (!saved.ok) return saved
+  if (!result) throw new Error('No assignment written')
+  return result
+}
+
+export function rekeyLaneMasters(from: string, to: string) {
+  const state = inspectConfigFile()
+  if (state.kind !== 'ok' || state.raw.node || !Array.isArray(state.raw.categories)) return
+  const map = (k: string) => (k === from ? to : k)
+  if (!remapAssignments(state.raw.categories, map)) return
+  withConfigFile((raw, save) => {
+    if (raw && !raw.node && Array.isArray(raw.categories) && remapAssignments(raw.categories, map)) save(raw)
+  })
+}
+
 /**
  * Marks a word of a lane's name an everyday one, or unmarks it (#1676). The word itself is kept:
  * another name of the lane, or a new title, is held as ever. Not an op of editCategories: it
@@ -1172,6 +1203,7 @@ export function categoriesEdited(raw: Raw, body: unknown): EditResult {
   let cats = categoriesOf(raw)
   const find = (id: unknown) => cats.filter(editable).find(c => c.id === id)
   const b: Raw = isRecord(body) ? body : {}
+  const group = laneGroup(b.group)
   switch (b.op) {
     case 'create': {
       const id = String(b.id ?? '')
@@ -1182,6 +1214,8 @@ export function categoriesEdited(raw: Raw, body: unknown): EditResult {
       const cat: Category = {
         id,
         title: cleanTitle(b.title) || id,
+        ...(group && { group }),
+        ...(b.alwaysShow === true && { alwaysShow: true }),
         color: validColor(b.color) ? String(b.color) : 'blue',
         paths: cleanPaths(b.paths) ?? [],
       }
@@ -1198,6 +1232,10 @@ export function categoriesEdited(raw: Raw, body: unknown): EditResult {
       }
       if (b.color !== undefined && validColor(b.color)) cat.color = String(b.color)
       if (b.paths !== undefined) cat.paths = cleanPaths(b.paths) ?? cat.paths
+      if (group) cat.group = group
+      else if (typeof b.group === 'string') delete cat.group
+      if (b.alwaysShow === true) cat.alwaysShow = true
+      else if (b.alwaysShow === false) delete cat.alwaysShow
       // The lane's usual profile: '' clears it; one that is no id is ignored.
       if (b.profile === '') delete cat.profile
       else if (typeof b.profile === 'string' && ID.test(b.profile)) cat.profile = b.profile
@@ -1259,6 +1297,73 @@ export function categoriesEdited(raw: Raw, body: unknown): EditResult {
       }
       if (subs.length) cat.subLanes = subs
       else delete cat.subLanes
+      break
+    }
+    // Resolve a single insertion against the current file under the edit lock. A stale
+    // destination must not change even the project's group, or undo another row's move.
+    case 'move': {
+      const cat = find(b.id)
+      if (!cat || typeof b.id !== 'string' || typeof b.group !== 'string')
+        return { ok: false, error: t('err.cat.changed') }
+      const others = cats.filter(editable).filter(c => c !== cat)
+      const same = others.filter(c => laneGroup(c.group) === group)
+      const before = same.find(c => c.id === b.before)
+      if (b.before !== null && (typeof b.before !== 'string' || !before))
+        return { ok: false, error: t('err.cat.changed') }
+      // A group's position in the toolbar is its first member's slot. When
+      // reordering inside it, leave any interleaved projects in their own slots.
+      if (laneGroup(cat.group) === group) {
+        same.splice(before ? same.indexOf(before) : same.length, 0, cat)
+        let slot = 0
+        cats = cats.map(c => (editable(c) && laneGroup(c.group) === group ? same[slot++] : c))
+        break
+      }
+      const last = same.at(-1)
+      const at = before ? others.indexOf(before) : last ? others.indexOf(last) + 1 : others.length
+      if (group) cat.group = group
+      else delete cat.group
+      others.splice(at, 0, cat)
+      let n = 0
+      cats = cats.map(c => (editable(c) ? others[n++] : c))
+      break
+    }
+    case 'group': {
+      const from = laneGroup(b.from)
+      const members = cats.filter(editable).filter(c => laneGroup(c.group) === from)
+      if (!from || !members.length || typeof b.group !== 'string' || (b.group && !group))
+        return { ok: false, error: t('err.cat.changed') }
+      if (group && group !== from && cats.some(c => editable(c) && laneGroup(c.group) === group))
+        return { ok: false, error: t('err.cat.groupExists') }
+      for (const cat of members) {
+        if (group) cat.group = group
+        else delete cat.group
+      }
+      break
+    }
+    case 'top-step': {
+      // As in the top row, a group stands at its first member. Recheck the
+      // requested neighbour under the lock before moving either whole block.
+      const { block, neighbor, direction } = b
+      const stale = { ok: false, error: t('err.cat.changed') } as const
+      if (typeof block !== 'string' || typeof neighbor !== 'string' || (direction !== 1 && direction !== -1))
+        return stale
+      const listed = cats.filter(editable)
+      const key = (c: Raw) => (laneGroup(c.group) ? `group:${laneGroup(c.group)}` : `category:${String(c.id)}`)
+      const order = [...new Set(listed.map(key))]
+      const at = order.indexOf(block)
+      if (at < 0 || order[at + direction] !== neighbor) return stale
+      const first = direction === 1 ? neighbor : block
+      const second = direction === 1 ? block : neighbor
+      const involved = (c: Raw) => key(c) === first || key(c) === second
+      const rest = listed.filter(c => !involved(c))
+      rest.splice(
+        listed.findIndex(involved),
+        0,
+        ...listed.filter(c => key(c) === first),
+        ...listed.filter(c => key(c) === second),
+      )
+      let n = 0
+      cats = cats.map(c => (editable(c) ? rest[n++] : c))
       break
     }
     case 'order': {

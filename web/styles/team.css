@@ -70,6 +70,21 @@
 .team-older-toggle.open .team-older-chev { transform: rotate(90deg); }
 .team-older-list { display: flex; flex-direction: column; gap: 1px; animation: team-unfold 160ms ease-out; }
 @keyframes team-unfold { from { opacity: 0; transform: translateY(-3px); } }
+.team-head { display: flex; align-items: center; gap: 2px; }
+.team-head > .team-row { flex: 1; min-width: 0; }
+.team-fold-toggle { display: inline-flex; flex: none; align-items: center; gap: 3px; min-width: 34px; min-height: 30px; justify-content: center; padding: 0 5px; border: 0; border-radius: var(--r-sm, 6px); background: none; color: var(--label-3); font: 500 11.5px/1 var(--font); font-variant-numeric: tabular-nums; cursor: pointer; }
+.team-fold-toggle:hover { background: var(--fill-2); color: var(--label-2); }
+.team-fold-toggle.open .team-older-chev { transform: rotate(90deg); }
+.team-entry { position: relative; }
+.team-entry > .team-row.sub { padding-inline-end: 30px; }
+.team-entry-menu { position: absolute; top: 50%; right: 3px; display: grid; place-items: center; width: 24px; height: 24px; padding: 0; transform: translateY(-50%); border: 0; border-radius: var(--r-sm, 6px); background: none; color: var(--label-3); opacity: 0; cursor: pointer; }
+.team-entry-menu svg { width: 14px; height: 14px; fill: currentColor; }
+.team-entry:hover > .team-entry-menu, .team-entry:focus-within > .team-entry-menu { opacity: 1; }
+.team-entry-menu:hover { background: var(--fill); color: var(--label); }
+@media (hover: none), (pointer: coarse) {
+  .team-entry > .team-row.sub { min-height: 36px; padding-inline-end: 38px; }
+  .team-entry-menu { width: 34px; height: 34px; opacity: 1; }
+}
 .team-row { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 38px; padding: 5px 8px; border: 0; border-radius: var(--r-md, 8px); background: none; color: inherit; font: inherit; text-align: start; cursor: pointer; transition: transform 100ms ease-out, background 120ms ease; }
 .team-row:hover { background: var(--fill-2); }
 .team-row:active { transform: scale(0.985); }

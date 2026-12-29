@@ -493,3 +493,18 @@ test('a session of this computer keeps the 30 s it had (#938)', async () => {
   p.clock.now += 31_000
   expect(p.waiting('a')).toEqual([])
 })
+
+test('#1693 a failed copy restores the screenshot and text to the same card', async () => {
+  const p = page([{ ...a, closed: true }])
+  p.open('a')
+  p.box.input('look')
+  const file = done(1, '/u/1.png', 'blob:1')
+  p.state.files = [file]
+  const sent = p.box.send()
+  p.answer({ ok: false, code: 'file', error: 'copy failed' })
+  await sent
+  expect(p.state.text).toBe('look')
+  expect(p.state.files).toEqual([file])
+  expect(p.waiting('a')).toEqual([])
+  expect(p.log).toContain('error: copy failed')
+})

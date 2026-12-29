@@ -34,7 +34,7 @@ const FINE: ReadonlySet<string> = new Set(['busy', 'tasks', 'asleep', 'sleep', '
 export const endsStretch = (why: string): boolean => FINE.has(why)
 
 /** Waits with a line of their own (the device's, the entry's), which say nothing of the session. */
-const NOT_ITS_OWN: ReadonlySet<unknown> = new Set([NODE_OFFLINE_WHY, CODEX_DELIVERY_UNKNOWN])
+const NOT_ITS_OWN: ReadonlySet<unknown> = new Set([NODE_OFFLINE_WHY, CODEX_DELIVERY_UNKNOWN, 'attachment'])
 export const saidElsewhere = (why: unknown): boolean => NOT_ITS_OWN.has(why)
 
 /** Waits behind which a message for one Codex (`codexRun`, #1342) is given up without a word that it is lost: the Codex is there. */

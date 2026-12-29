@@ -10,6 +10,7 @@ const stored = (values: Record<string, string>) => (key: string, fallback: strin
 test('the page state starts from localStorage: lane, sleepers and view receipts, with defaults', () => {
   expect(initialUi(stored({}))).toEqual({
     filter: [],
+    twoLaneRows: false,
     profile: 'all',
     query: '',
     column: null,
@@ -155,4 +156,13 @@ test('a column shown alone (the Terminal style’s W M O D I, #161): set, change
   expect(same).toBe(ui)
   ui = boardUi(ui, { type: 'column', id: null })
   expect(ui.column).toBeNull()
+})
+
+test('only this browser’s explicit two-row choice changes the layout, preserving the pick', () => {
+  const ui = initialUi(stored({ 'board.laneRows': '2', 'board.filter': 'fir' }))
+  expect(ui.twoLaneRows).toBe(true)
+  expect(initialUi(stored({ 'board.laneRows': 'unknown' })).twoLaneRows).toBe(false)
+  const one = boardUi(ui, { type: 'laneRows', two: false })
+  expect(one.twoLaneRows).toBe(false)
+  expect(one.filter).toBe(ui.filter)
 })

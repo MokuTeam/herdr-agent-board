@@ -65,7 +65,7 @@ import { isWakeView, noteShown } from '../../models/wake.ts'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
 import { storage } from '../../state/storage.ts'
 import { classNames } from '../class-names.ts'
-import { ChevIcon, CpuIcon, LayersIcon, PlugIcon, ShieldIcon, SlidersIcon, WarnIcon } from '../icons.tsx'
+import { CheckIcon, ChevIcon, CpuIcon, LayersIcon, PlugIcon, ShieldIcon, SlidersIcon, WarnIcon } from '../icons.tsx'
 import { Panel } from '../panel/Panel.tsx'
 import { setBellsEnabled, useBellsEnabled } from '../SleighBells.tsx'
 import { OwnerServices } from './OwnerServices.tsx'
@@ -572,6 +572,51 @@ export function SettingsPanel({
                     onChange={pickLook}
                   />
                 </div>
+                <fieldset className="set-row set-lane-rows">
+                  <legend>{t('set.laneRows')}</legend>
+                  {[false, true].map(two => {
+                    const selected = ui.twoLaneRows === two
+                    return (
+                      <button
+                        type="button"
+                        key={String(two)}
+                        aria-pressed={selected}
+                        onClick={() => dispatch({ type: 'laneRows', two })}
+                      >
+                        <b>
+                          {t(two ? 'set.twoRows' : 'set.oneRow')}
+                          {selected ? <CheckIcon /> : <span />}
+                        </b>
+                        <span className="lane-sample" aria-hidden="true">
+                          <span>
+                            {t('all')}
+                            {two && (
+                              <>
+                                <strong>
+                                  <LayersIcon /> Nova
+                                </strong>
+                                <LayersIcon /> Vega
+                              </>
+                            )}
+                          </span>
+                          <span>
+                            <strong>
+                              <LayersIcon /> Nova
+                            </strong>
+                            {two && (
+                              <>
+                                <ChevIcon /> {t('all')}
+                              </>
+                            )}
+                            <i>Sky</i>
+                            <i>Iris</i>
+                          </span>
+                        </span>
+                        <small>{t(two ? 'set.twoRowsHint' : 'set.oneRowHint')}</small>
+                      </button>
+                    )
+                  })}
+                </fieldset>
                 <div className="set-row">
                   <div className="set-lbl">
                     <b>{t('set.cardText')}</b>

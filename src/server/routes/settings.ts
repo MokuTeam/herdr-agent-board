@@ -3,6 +3,7 @@
 import { type EditResult, editCategories, editFeatures, editSettings } from '../../adapters/config-file.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { t } from '../../core/lang.ts'
+import type { Item } from '../../core/types.ts'
 import { type Guard, json, type Route } from '../http.ts'
 
 // The edits take any body (main's read it with ?.), a null one included.
@@ -37,7 +38,28 @@ export const settingsRoute = (): Route => ({
     return json(r.ok ? 200 : 409, r)
   },
 })
-export const categoriesRoute = (): Route => edit('/api/categories', editCategories)
+export const categoriesRoute = (items: () => readonly Item[]): Route => ({
+  method: 'POST',
+  path: '/api/categories',
+  guard: ['board-header'],
+  async handle(_req, ctx) {
+    const b = await ctx.rawBody()
+    if (isRecord(b) && b.op === 'lane-master') {
+      if (
+        typeof b.id !== 'string' ||
+        typeof b.expected !== 'number' ||
+        (b.role !== 'master' && b.role !== 'backup') ||
+        typeof b.key !== 'string'
+      )
+        return json(400, { ok: false, error: 'Invalid assignment' })
+      const { saveAssignment } = await import('../../services/lane-master.ts')
+      const r = saveAssignment(b.id, { [b.role]: b.key, expected: b.expected }, null, items())
+      return json(r.ok ? 200 : 409, r)
+    }
+    const r = editCategories(b)
+    return json(r.ok ? 200 : 409, r)
+  },
+})
 /**
  * Settings → Watches, Decisions and Away journal (#596), { watches?, decisions?, decisionsDefaults?,
  * journal? } (editFeatures). On this computer only (core/remote.ts localOnly), as Settings → Threads,

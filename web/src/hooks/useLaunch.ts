@@ -14,6 +14,7 @@ import { useT } from '../i18n/I18nProvider.tsx'
 import type { LaunchMenus, MenuOrigin } from '../models/board-menus.ts'
 import { launchOf } from '../models/card.ts'
 import { deviceShowing } from '../models/devices.ts'
+import { pickedSubs, pinnedLanes } from '../models/lane-picks.ts'
 import { launcherName } from '../models/launch.ts'
 import { pickShowing } from '../models/profiles.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
@@ -247,7 +248,8 @@ export function useLaunch({ onResume, onFork }: LaunchOptions = {}): Launch {
         // A device picked (#502, only on a master's board): all of them, when it is not the start's.
         const device = ui.device ? deviceShowing(ui.device, data?.devices, l) : null
         flushSync(() => {
-          dispatch({ type: 'showLane', id: l.category })
+          if (pickedSubs(ui.filter, l.category) || !pinnedLanes(ui.filter, data?.categories ?? [])?.has(l.category))
+            dispatch({ type: 'showLane', id: l.category })
           if (pick !== null) dispatch({ type: 'profile', id: pick })
           if (device !== null) dispatch({ type: 'device', id: device })
           dispatch({ type: 'launched', launch: l })

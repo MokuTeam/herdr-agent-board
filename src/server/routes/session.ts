@@ -18,6 +18,7 @@ import { windowsChildTranscript } from '../../adapters/claude-windows-transcript
 import { checkoutChanges, isCheckout } from '../../adapters/git.ts'
 import { helpersOf } from '../../adapters/helpers.ts'
 import { herdrText } from '../../adapters/herdr.ts'
+import { incomingUploads } from '../../adapters/incoming.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { readOlderTurns } from '../../adapters/older-turns.ts'
 import { uploadsCheck } from '../../adapters/own-files.ts'
@@ -25,6 +26,7 @@ import { pause } from '../../adapters/pacing.ts'
 import { addEntry, askRestart, endWatches, listEntries, type NewEntry } from '../../adapters/schedule-store.ts'
 import { picturesSentTo, rememberPictures } from '../../adapters/sent-pictures-store.ts'
 import { sessionCommands } from '../../adapters/slash-commands.ts'
+import { appendSendFiles } from '../../core/agent-send.ts'
 import { AGY_AGENT, isAgyItem, isAgySession } from '../../core/agy.ts'
 import { busy, PINS } from '../../core/board.ts'
 import { cardCallWaitsOf, parseCallEndInput, parseCallStartInput } from '../../core/call-start.ts'
@@ -334,7 +336,7 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
   const files = (Array.isArray(body.files) ? body.files : []).filter((p): p is string => typeof p === 'string')
   if (files.length && !files.every(uploadsCheck()))
     return Promise.resolve({ ok: false, error: t('msg.err.file'), code: 'file' })
-  const list = files.length ? `${t('msg.files', { n: files.length })}:\n${files.join('\n')}` : ''
+  const list = (files: string[]) => (files.length ? `${t('msg.files', { n: files.length })}:\n${files.join('\n')}` : '')
   // The card is for one session: a pane that holds another one now gets nothing. Panes with
   // no Claude session id (other agents) are matched by the card alone.
   if ((body.session ?? null) !== (item.session ?? null)) return Promise.resolve(changed(item))
@@ -414,7 +416,8 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
     const held = continued ? continuationHeld(deps, fresh) : null
     if (held)
       return { ok: false, busy: true, ...(held !== 'busy' && { held }), error: t('err.working', { name: item.name }) }
-    const text = [String(body.text ?? '').trim(), list].filter(Boolean).join('\n\n')
+    const withFiles = (paths: string[]) => [String(body.text ?? '').trim(), list(paths)].filter(Boolean).join('\n\n')
+    const text = withFiles(files)
     if (fresh.closed && namesAnother(text))
       return { ok: false, code: 'closed', error: 'not typed: this session is of a closed profile' }
     const pictures = files.filter(p => PICTURE_PATH.test(p))
@@ -423,6 +426,13 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
       rememberPictures({ session: fresh.session, key: messageKey(text), pictures, at: Date.now() }, deps.log)
     // The send says how it went in the log, whichever way (#1327); only what it was, never the words.
     const sent = await send(deps, fresh, text, {
+      ...(fresh.closed &&
+        files.length && {
+          prepareText: async () =>
+            withFiles(
+              await incomingUploads(fresh, files, body.queuedFiles === true ? String(body.requestId) : undefined),
+            ),
+        }),
       look: true,
       anyway,
       verifyDelivery,
@@ -470,14 +480,24 @@ function urgent(app: SessionApp, item: Item, body: Body): Promise<Result> {
     return Promise.resolve({ ...changed(item), why: 'session changed in pane' })
   const text = String(body.text ?? '').trim()
   if (!text) return Promise.resolve({ ok: false, error: t('err.emptyMessage'), why: 'empty message' })
-  return app.gate(item.key, body.requestId ?? randomUUID(), ['urgent', body.session ?? null, text], async () => {
+  const files = Array.isArray(body.files) ? body.files.filter((p): p is string => typeof p === 'string') : []
+  if (files.length && !files.every(uploadsCheck()))
+    return Promise.resolve({ ok: false, code: 'file', error: t('msg.err.file') })
+  return app.gate(item.key, body.requestId ?? randomUUID(), ['urgent', body.session ?? null, text, files], async () => {
     const fresh = await freshItem(deps, item)
     const moved = item.sleeping && !!item.session
     if (!fresh || fresh.session !== item.session || (fresh.pane !== item.pane && !moved))
       return { ...changed(item), why: 'session changed in pane' }
     if (fresh.closed && namesAnother(text))
       return { ok: false, error: 'not typed: this session is of a closed profile', why: 'closed profile' }
-    return sendUrgent(deps, fresh, text)
+    return sendUrgent(
+      deps,
+      fresh,
+      text,
+      files.length
+        ? async () => appendSendFiles(text, fresh.closed ? await incomingUploads(fresh, files) : files)
+        : undefined,
+    )
   })
 }
 

@@ -9,6 +9,7 @@ import { readProfilesConfig } from '../adapters/config-file.ts'
 import { loadProfiles } from '../adapters/profiles.ts'
 import { type ClosedView, hasClosedProfile } from '../core/closed-view.ts'
 import { DECISIONS_FROM } from '../core/decisions.ts'
+import { CLOSED_THREAD_NEWS, CLOSED_THREAD_STOP } from '../core/notices.ts'
 import { type Profile, sessionProfile } from '../core/profiles.ts'
 import type { ScheduleEntry } from '../core/schedule-rules.ts'
 import type { Item } from '../core/types.ts'
@@ -116,7 +117,7 @@ export const LINE_KINDS: Readonly<Record<string, 'as-is' | 'notice'>> = {
   user: 'as-is',
   board: 'as-is',
   decisions: 'as-is',
-  'thread-stop': 'as-is',
+  'thread-stop': 'notice',
   workdesk: 'as-is',
   mokupilot: 'as-is',
   telegram: 'as-is',
@@ -142,9 +143,11 @@ export function veiledEntry(entry: ScheduleEntry, item: Recipient | null | undef
   if (!to) return entry
   const kind = entry.by === undefined ? 'as-is' : Object.hasOwn(LINE_KINDS, entry.by) ? LINE_KINDS[entry.by] : 'notice'
   if (entry.alert || kind !== 'as-is') {
-    const { from: _, fromProfile: __, replyTo: ___, ...rest } = entry
+    // A node refuses the thread sender's signature. A move can also name a previous session.
+    const { from: _, fromProfile: __, replyTo: ___, movedFrom: ____, ...rest } = entry
+    if (entry.by === 'thread-stop') return { ...rest, text: CLOSED_THREAD_STOP }
     const text = String(entry.by).startsWith('threads')
-      ? 'Threads of yours changed. More: board thread changes'
+      ? CLOSED_THREAD_NEWS
       : 'A board notice about other sessions, not shown to this profile.'
     return { ...rest, text }
   }

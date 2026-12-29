@@ -3,14 +3,20 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import { createClaudeHome } from '../../src/adapters/claude-home.ts'
+import { configFile, readProfilesConfig } from '../../src/adapters/config-file.ts'
 import { bareShell, memoryTable, nothingUnder, treeBytes } from '../../src/adapters/pane-facts.ts'
 import { projectFolderName, reportSeq, resumeCommand } from '../../src/core/resume.ts'
 import { agyWakeLine } from '../../src/core/wake/agy.ts'
 import { piWakeLine } from '../../src/core/wake/pi.ts'
-import { codexWakeLine } from '../../src/services/wake/codex.ts'
-import { lineFor } from '../../src/services/wake/pane-ops.ts'
+import { defaultAgyOps, wakeAgy } from '../../src/services/wake/agy.ts'
+import { codexWakeLine, defaultCodexOps } from '../../src/services/wake/codex.ts'
+import { lineFor, wakeInPane } from '../../src/services/wake/pane-ops.ts'
+import { wakePermit } from '../../src/services/wake/permit.ts'
+import { defaultPiOps, wakePi } from '../../src/services/wake/pi.ts'
 import { fakeClaudeOn } from '../support/fake-claude.ts'
-import { inTerminal, registerClaude, root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
+import { fakePiOn } from '../support/fake-pi-program.ts'
+import { fakeWakeHerdr } from '../support/fake-wake-herdr.ts'
+import { enterSandbox, inTerminal, registerClaude, root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
 
 setDefaultTimeout(20_000)
 
@@ -195,6 +201,264 @@ async function boardResume(
   const claude = existsSync(log) ? JSON.parse(readFileSync(log, 'utf8')) : null
   return { code, out: `${stdout}${stderr}`.trim(), pid: proc.pid, claude }
 }
+
+test('#1689 only the board can resume a closed sleeper once in its shell', async () => {
+  const box = await sandbox()
+  enterSandbox(box)
+  const work = join(box.env.USERPROFILE as string, '.claude-work')
+  const s = setUp(box, { profiles: [{ id: 'work', dir: work, closed: true }] })
+  putCard(box, OTHER, { profile: 'work', profileDir: work })
+  putCard(box, SID, { profile: 'work', profileDir: work })
+  const pane = 'w1:p1'
+  const env = { HERDR_PANE_ID: pane, CLAUDE_CONFIG_DIR: work }
+  const args = [SID, '--profile', 'work']
+  const denied = 'board: board resume: not available to sessions of this profile'
+  const hint = `${denied}. Use Wake on its card.`
+  const shell = (pid: number) =>
+    box.state({
+      'pane process-info': { result: { process_info: { shell_pid: pid } } },
+      'agent get': { result: { agent: null } },
+    })
+  const io = fakeWakeHerdr({ panes: [{ pane_id: pane }] })
+  shell(process.pid)
+  expect((await boardResume(box, args, s, env)).out).toBe(hint)
+  io.run = async (at, line) => {
+    expect([at, line]).toEqual([pane, COMMAND.join(' ')])
+    // An agent cannot use the pending wake even when it knows the exact line and pane.
+    registerClaude(work, OTHER)
+    for (const words of [
+      [OTHER, '--profile', 'work'],
+      args,
+      ['b9b314a7-650b-4325-923d-c862da9c94cd', '--profile', 'default'],
+    ])
+      expect((await boardResume(box, words, s, { ...env, CLAUDE_CODE_SESSION_ID: OTHER })).out).toBe(denied)
+    expect((await boardResume(box, args, s, { HERDR_PANE_ID: pane })).out).toBe(denied)
+    rmSync(join(work, 'sessions', `${process.pid}.json`))
+    expect((await boardResume(box, args, s, { ...env, HERDR_PANE_ID: 'w1:p2' })).out).toBe(hint)
+    for (const wrong of [
+      [SID, '--profile', 'default'],
+      ['--codex', SID],
+      [OTHER, '--profile', 'work'],
+      [...args, '--idle'],
+    ])
+      expect((await boardResume(box, wrong, s, env)).out).toBe(hint)
+    expect((await boardResume(box, args, s, env, box.dir, [])).out).toBe(hint)
+    shell(7)
+    expect((await boardResume(box, args, s, env)).out).toBe(hint)
+    shell(process.pid)
+    const result = await boardResume(box, args, s, env)
+    expect(result.out).toBe('')
+    expect(result.claude).toMatchObject({ args: ['--resume', SID], configDir: work })
+    expect((await boardResume(box, args, s, env)).out).toBe(hint)
+    Object.assign(io.panes[0] ?? {}, { agent: 'claude', agent_status: 'idle' })
+  }
+  const opts = { timeoutMs: 5000, closedProfiles: true }
+  expect(await wakeInPane(io, { pane, session: SID, profile: 'work' }, opts)).toEqual({ ok: true })
+})
+
+for (const pane of ['', 'w1:p1'])
+  test(`#1689 broken config on an open board resumes with defaults ${pane ? 'in a pane' : 'outside herdr'}`, async () => {
+    const box = await sandbox()
+    enterSandbox(box)
+    const s = setUp(box)
+    writeFileSync(configFile(), '{')
+    box.state({ 'agent get': { result: { agent: null } } })
+    const r = await boardResume(box, [SID], s, pane ? { HERDR_PANE_ID: pane } : {})
+    expect(r.code, r.out).toBe(7)
+    expect(r.claude?.args).toEqual(['--resume', SID])
+    expect(box.calls()).toEqual(pane ? [['agent', 'get', pane]] : [])
+  })
+
+test('#1689 broken config with a remembered closed profile restricts only its own callers', async () => {
+  const box = await sandbox()
+  enterSandbox(box)
+  const home = box.env.USERPROFILE as string
+  const work = join(home, '.claude-work')
+  const s = setUp(box, { profiles: [{ id: 'work', dir: work, closed: true }] })
+  readProfilesConfig()
+  writeFileSync(configFile(), '{')
+  const pane = 'w1:p1'
+  const env = { HERDR_PANE_ID: pane, BOARD_TEST_PACE: '0.02' }
+  box.state({ 'api snapshot': panesWith({}), 'agent get': { result: { agent: null } } })
+  const blocked = await boardResume(box, [SID], s, { ...env, CLAUDE_CONFIG_DIR: work })
+  expect(blocked.code).toBe(1)
+  expect(blocked.out).toContain('could not verify')
+  expect(blocked.claude).toBeNull()
+  const open = await boardResume(box, [SID], s, { ...env, CLAUDE_CONFIG_DIR: join(home, '.claude') })
+  expect(open.code, open.out).toBe(7)
+  expect(open.claude?.args).toEqual(['--resume', SID])
+})
+
+test('#1689 a verified closed wake uses launch settings recovered after a partial write', async () => {
+  const box = await sandbox()
+  enterSandbox(box)
+  const work = join(box.env.USERPROFILE as string, '.claude-work')
+  const s = setUp(box, { profiles: [{ id: 'work', dir: work, closed: true, args: ['--verbose'] }] })
+  readProfilesConfig()
+  const original = readFileSync(configFile(), 'utf8')
+  writeFileSync(configFile(), '{')
+  const pane = 'w1:p1'
+  const gate = join(box.dir, 'config-ready')
+  box.state({
+    'api snapshot': { ...panesWith({}), waitFor: gate },
+    'pane process-info': { result: { process_info: { shell_pid: process.pid } } },
+    'agent get': { result: { agent: null } },
+  })
+  using permit = wakePermit(COMMAND.join(' '), 120_000)
+  await permit.arm(fakeWakeHerdr({ panes: [{ pane_id: pane }] }), pane)
+  const pending = boardResume(box, COMMAND.slice(2), s, {
+    HERDR_PANE_ID: pane,
+    CLAUDE_CONFIG_DIR: work,
+    BOARD_TEST_PACE: '0.02',
+  })
+  await until(() => box.calls().some(c => c[1] === 'snapshot'))
+  writeFileSync(configFile(), original)
+  writeFileSync(gate, '')
+  const r = await pending
+  expect(r.code, r.out).toBe(7)
+  expect(r.claude?.args).toEqual(['--verbose', '--resume', SID])
+})
+
+test('#1689 a pending wake retries missing evidence and never starts on an unknown answer', async () => {
+  const box = await sandbox()
+  enterSandbox(box)
+  const work = join(box.env.USERPROFILE as string, '.claude-work')
+  const s = setUp(box, { profiles: [{ id: 'work', dir: work, closed: true }] })
+  const pane = 'w1:p1'
+  const io = fakeWakeHerdr({ panes: [{ pane_id: pane }] })
+  const env = { CLAUDE_CONFIG_DIR: work, HERDR_PANE_ID: pane, BOARD_TEST_PACE: '0.02' }
+  const shell = { result: { process_info: { shell_pid: process.pid, foreground_processes: [] } } }
+  const missing = { result: { process_info: {} } }
+  const run = () => boardResume(box, COMMAND.slice(2), s, env)
+  const checkUnknown = async () => {
+    const r = await run()
+    expect(r.code).toBe(1)
+    expect(r.out).toContain('could not verify')
+    expect(r.out).not.toContain('not available to sessions of this profile')
+    expect(r.claude).toBeNull()
+  }
+  using permit = wakePermit(COMMAND.join(' '), 120_000)
+  await permit.arm(io, pane)
+  box.state({ 'pane process-info': missing })
+  await checkUnknown()
+  expect(box.calls().filter(c => c[1] === 'process-info').length).toBeGreaterThan(1)
+  const cfg = join(box.env.APPDATA as string, 'herdr/plugins/config/agent-board/config.json')
+  const original = readFileSync(cfg, 'utf8')
+  writeFileSync(cfg, '{')
+  box.state({ 'pane process-info': shell })
+  await checkUnknown()
+  writeFileSync(cfg, original)
+  box.state({
+    'pane process-info': { seq: [{ error: 'not ready' }, missing, shell] },
+    'agent get': { result: { agent: null } },
+  })
+  const before = box.calls().length
+  const r = await run()
+  expect(r.code, r.out).toBe(7)
+  expect(r.claude?.configDir).toBe(work)
+  expect(
+    box
+      .calls()
+      .slice(before)
+      .filter(c => c[1] === 'process-info'),
+  ).toHaveLength(3)
+  expect((await run()).out).toContain('Use Wake on its card')
+})
+
+test('#1689 herdr restore without a profile env: an empty shell passes, a closed card still needs Wake', async () => {
+  const box = await sandbox()
+  const work = join(box.env.USERPROFILE as string, '.claude-work')
+  const s = setUp(box, { profiles: [{ id: 'work', dir: work, closed: true }] })
+  putCard(box, SID, { profile: 'work', profileDir: work })
+  const env = { HERDR_PANE_ID: 'w1:p1' }
+  box.state({ 'api snapshot': panesWith({ 'w1:p1': SID }) })
+  const refused = await boardResume(box, COMMAND.slice(2), s, env)
+  expect(refused.out).toContain('Use Wake on its card')
+  expect(refused.claude).toBeNull()
+  box.state({ 'api snapshot': panesWith({}) })
+  expect((await boardResume(box, COMMAND.slice(2), s, env)).claude?.configDir).toBe(work)
+})
+
+for (const agent of ['codex', 'pi', 'agy'] as const)
+  test(`#1689 a board wake into a new tab runs ${agent} from a closed shell`, async () => {
+    const box = await sandbox()
+    enterSandbox(box)
+    const home = box.env.HOME as string
+    const work = join(home, '.claude-work')
+    const fake = join(box.dir, 'agent.ts')
+    writeFileSync(fake, "console.log(process.argv.slice(2).join(' '))")
+    const codexHome = join(home, '.codex')
+    const s = setUp(box, {
+      profiles: [{ id: 'work', dir: work, closed: true }],
+      codexHome,
+      launch: { codex: [process.execPath, fake], agy: ['claude'] },
+    })
+    const dir =
+      agent === 'pi'
+        ? join(home, '.pi', 'agent', 'sessions', '--project--')
+        : agent === 'codex'
+          ? join(codexHome, 'sessions', '2026', '01', '01')
+          : join(home, 'conversations')
+    mkdirSync(dir, { recursive: true })
+    const file = join(
+      dir,
+      agent === 'pi'
+        ? `2026-01-01_${SID}.jsonl`
+        : agent === 'codex'
+          ? `rollout-2026-01-01T00-00-00-${SID}.jsonl`
+          : `${SID}.db`,
+    )
+    writeFileSync(
+      file,
+      agent === 'agy' ? '' : `${JSON.stringify({ type: 'session_meta', payload: { id: SID, cwd: home } })}\n`,
+    )
+    if (agent === 'pi') fakePiOn(s.bin)
+    const pane = 'w1:p2'
+    const io = fakeWakeHerdr({ workspaces: [{ workspace_id: 'w1' }] })
+    const snap = await io.snapshot()
+    const newTab = async () => {
+      io.panes.push({ pane_id: pane })
+      return pane
+    }
+    const sleeper = {
+      session: agent === 'pi' ? file : SID,
+      pane: 'w1:p1',
+      name: 'Test',
+      cwd: home,
+      workspace: 'w1',
+      argv: [],
+      slept_at: 1,
+    }
+    box.state({
+      'pane process-info': { result: { process_info: { shell_pid: process.pid } } },
+      'agent get': { result: { agent: null } },
+    })
+    io.run = async (at, line) => {
+      expect([at, line]).toEqual([pane, `board resume --${agent} ${SID}`])
+      const result = await boardResume(box, line.split(' ').slice(2), s, {
+        CLAUDE_CONFIG_DIR: work,
+        HERDR_PANE_ID: pane,
+        ANTIGRAVITY_APP_DATA_DIR: home,
+        FAKE_PI_LOG: s.log,
+      })
+      // For agy, launch.agy points to the same argv recorder as the Claude tests above.
+      expect(result.code, result.out).toBe(agent === 'agy' ? 7 : 0)
+      if (agent === 'codex') expect(result.out).toContain(`resume ${SID}`)
+      else expect(result.claude?.args).toEqual(agent === 'pi' ? ['--session', file] : ['--conversation', SID])
+      Object.assign(io.panes[0] ?? {}, { agent, agent_status: 'idle', agent_session: { value: sleeper.session } })
+    }
+    const opts = { timeoutMs: 5000, closedProfiles: true }
+    const result =
+      agent === 'pi'
+        ? await wakePi({ ...defaultPiOps(io), newTab }, sleeper, snap, opts)
+        : await wakeAgy(
+            { ...(agent === 'codex' ? defaultCodexOps(io) : defaultAgyOps(io)), hasConversation: () => true, newTab },
+            sleeper,
+            snap,
+            opts,
+          )
+    expect(result).toEqual({ ok: true, pane })
+  })
 
 test('board resume: Claude in the profile the card names, with launch.claude and the profile’s args', async () => {
   const box = await sandbox()

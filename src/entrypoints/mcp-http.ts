@@ -36,6 +36,8 @@ import {
   Bad,
   count,
   jsonRpcServer,
+  masterArgs,
+  masterFields,
   OUT_MAX,
   readArgv,
   str,
@@ -150,11 +152,12 @@ export const HTTP_TOOLS = [
   {
     name: 'agents',
     description:
-      'The sessions on the board (every agent kind, running and sleeping, on every device): list, tail (card status and last turns; use tail to see what a session is doing or waiting on before messaging it), or send one a message, typed in even while it works (Antigravity and pi: once free); the reply comes back as a board reminder. Set now: true on send for urgent messages only (types mid-turn into Claude Code, falls back to the queue otherwise).',
+      'The sessions on the board (every agent kind, running and sleeping, on every device): list, tail (card status and last turns; use tail to see what a session is doing or waiting on before messaging it), or send one a message, typed in even while it works (Antigravity and pi: once free); the reply comes back as a board reminder. Use lane instead of to for a category. master: show or set master and backup, use - to clear. Set now: true on direct send for urgent messages only (types mid-turn into Claude Code, falls back to the queue otherwise).',
     inputSchema: {
       type: 'object',
       properties: {
-        op: { type: 'string', enum: ['list', 'send', 'tail'] },
+        op: { type: 'string', enum: ['list', 'send', 'tail', 'master'] },
+        ...masterFields,
         to: { type: 'string', description: 'send, tail: a name, "Name [ref]" or key from list' },
         message: { type: 'string', description: 'send: the text' },
         files: {
@@ -383,8 +386,11 @@ function scheduleArgv(a: Record<string, unknown>): string[] {
 
 function agentsArgv(a: Record<string, unknown>): string[] {
   if (a.op === 'list') return ['agents']
+  if (a.op === 'master') return ['lane-master', ...masterArgs(a)]
   if (a.op === 'send') {
-    const to = need(targetWord(a.to, 'to'), 'send needs to: a session name or key')
+    const lane = flagValue(a.lane, 'lane')
+    if (lane && a.to !== undefined) throw new Bad('Choose lane or to')
+    const to = lane || need(targetWord(a.to, 'to'), 'send needs to: a session name or key')
     if (a.now !== undefined && typeof a.now !== 'boolean') throw new Bad('now must be a boolean')
     const files = a.files === undefined ? [] : a.files
     if (!Array.isArray(files) || !files.every(f => typeof f === 'string' && f.trim() !== ''))
@@ -393,8 +399,7 @@ function agentsArgv(a: Record<string, unknown>): string[] {
       'send',
       ...(a.now === true ? ['--now'] : []),
       ...files.flatMap(f => ['--file', f as string]),
-      '--',
-      to,
+      ...(lane ? ['--lane', lane, '--'] : ['--', to]),
       need(textOf(a.message, 'message'), 'send needs message: the text to send'),
     ]
   }
@@ -736,6 +741,8 @@ export function createHttpMcp(o: {
               if (name === 'card' && args.op === 'cat' && textOf(args.text))
                 throw new Bad('Owner services can select a lane by id only')
               if (name === 'spawn' && args.trust === true) throw new Bad('Folder trust requires the owner')
+              if (name === 'agents' && (args.op === 'master' || args.lane !== undefined))
+                throw new Bad('Category assignments require a board session')
               if (name === 'agents' && args.op === 'send' && Array.isArray(args.files) && args.files.length > 0) {
                 const uploaded = uploadsCheck()
                 if (!args.files.every(f => typeof f === 'string' && uploaded(f)))

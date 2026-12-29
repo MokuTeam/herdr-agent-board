@@ -1,9 +1,11 @@
 // Validates local paths, packs files/directories into one tar, and uploads via `/api/upload` (#1035).
+import { createHash } from 'node:crypto'
 import { lstatSync, readdirSync, readFileSync, type Stats, statSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { sendTooBig } from '../core/agent-send.ts'
 import { MAX_ENTRIES, safeTarPath, type TarEntry, writeTar } from '../core/tar.ts'
 import { MAX_UPLOAD, safeName } from '../core/upload-name.ts'
+import { readUpload } from './incoming.ts'
 
 /** Resolves and checks that every path exists as a file or directory without reading bytes. */
 export function statSendFiles(paths: readonly string[]): { items: { abs: string; st: Stats }[] } | { error: string } {
@@ -80,7 +82,7 @@ export async function postUpload(
   body: Uint8Array,
   extra: Record<string, string> = {},
   ms = 60_000,
-): Promise<{ ok: true; path: string; paths?: string[] } | { ok: false; error: string }> {
+): Promise<{ ok: true; path: string; paths?: string[]; incoming?: true } | { ok: false; error: string }> {
   try {
     const res = await doFetch(url, {
       method: 'POST',
@@ -97,10 +99,33 @@ export async function postUpload(
     if (res.ok && ans?.ok === true && typeof ans.path === 'string') {
       const paths =
         Array.isArray(ans.paths) && ans.paths.every((x): x is string => typeof x === 'string') ? ans.paths : undefined
-      return { ok: true, path: ans.path, ...(paths && { paths }) }
+      return {
+        ok: true,
+        path: ans.path,
+        ...(paths && { paths }),
+        ...(ans.incoming === true && { incoming: true as const }),
+      }
     }
     return { ok: false, error: (typeof ans?.error === 'string' && ans.error) || `HTTP ${res.status}` }
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) }
   }
+}
+
+// Re-upload by digest on each attempt. A cached path alone cannot say whether a node
+// still has the file or whether the session is now on another computer.
+export async function pushAttachments(
+  files: string[],
+  fetchNode: Parameters<typeof postUpload>[0],
+  url = '/api/upload',
+): Promise<string[]> {
+  const paths: string[] = []
+  for (const file of files) {
+    const bytes = readUpload(file)
+    const sha = createHash('sha256').update(bytes).digest('hex')
+    const sent = await postUpload(fetchNode, url, basename(file), bytes, { 'x-sha256': sha })
+    if (!sent.ok) throw new Error('attachment unavailable')
+    paths.push(sent.path)
+  }
+  return paths
 }

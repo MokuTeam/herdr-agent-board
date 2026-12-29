@@ -59,6 +59,8 @@ export type BoardSlices = Partial<
    * mark is the master's, on its cards of them. Only in the answer to a node, and only while Team is on.
    */
   teamMasters?: string[]
+  /** Local protection only. Never grants Team access. */
+  laneMasters?: string[]
   /**
    * The master's lanes as its payload has them (#923): the node's page draws them, so the other
    * machines' cards have their lanes, titles and colours there too. Only in the answer to a node.
@@ -104,6 +106,7 @@ export function boardSlicesOf(raw: unknown): BoardSlices | null {
   const launches = nodeRowsOf<LaunchView>(raw.slices.launches)
   const schedules = nodeRowsOf<ScheduleEntry>(raw.slices.schedules)
   // A master since #1579 with Team on gives its marks of this node's sessions; an older one none.
+  const laneMasters = nodeKeysOf(raw.slices.laneMasters)
   const teamMasters = nodeKeysOf(raw.slices.teamMasters)
   return {
     ...out,
@@ -113,6 +116,7 @@ export function boardSlicesOf(raw: unknown): BoardSlices | null {
     ...(categories && { categories }),
     ...(launches && { launches }),
     ...(schedules && { schedules }),
+    ...(laneMasters && { laneMasters }),
     ...(teamMasters && { teamMasters }),
   }
 }
@@ -385,6 +389,7 @@ export function nodeSlicesView(
     launches,
     schedules,
     teamMasters,
+    laneMasters: _laneMasters,
     ...rest
   } = slices
   const out: NodeSlicesView = { ...rest }

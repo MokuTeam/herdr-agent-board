@@ -145,9 +145,9 @@ export function useTerminalKeys(
         break
       case 'lane': {
         // As the lanes control lists them: 0 is All.
-        const ids = [...document.querySelectorAll<HTMLElement>('#lanes button[data-id]')].map(el => el.dataset.id)
-        const id = ids[key.n]
-        if (id) b.dispatch({ type: 'filter', id })
+        const tab = document.querySelectorAll<HTMLElement>('#lanes button[data-id]')[key.n]
+        if (tab?.dataset.group !== undefined || tab?.dataset.pinned !== undefined) tab.click()
+        else if (tab?.dataset.id) b.dispatch({ type: 'filter', id: tab.dataset.id })
         break
       }
       case 'column':

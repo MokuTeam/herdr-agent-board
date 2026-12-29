@@ -25,6 +25,7 @@ import {
   editSyncPaths,
   loadConfig,
   readConfigFile,
+  rekeyLaneMasters,
   saveFoundProfiles,
   withConfigFile,
 } from '../adapters/config-file.ts'
@@ -135,6 +136,7 @@ import { answerText, decisionsConfig } from '../core/decisions.ts'
 import { deskLanguages } from '../core/desktop.ts'
 import { DICTATION_PATH } from '../core/dictation.ts'
 import { journalConfig } from '../core/journal.ts'
+import { assignedKeys } from '../core/lane-roles.ts'
 import { lang, t } from '../core/lang.ts'
 import { agyCommand } from '../core/launch/agents.ts'
 import {
@@ -1510,6 +1512,7 @@ export async function startServer({
       ...movers(),
       items: () => dropMovedCards([...board.items(), ...(nodeAggregate?.part()?.items ?? [])], moveNodes()?.id ?? ''),
       rekeyThreads: (from, to) => {
+        rekeyLaneMasters(from, to)
         withThreadsDb(false, db => db?.write('board', tx => rekeySession(tx, from, to)))
       },
       masterSchedule: {
@@ -2070,7 +2073,7 @@ export async function startServer({
     // The edge log, every link event read from the transcripts (adapters/edge-log.ts); this computer only.
     ...linksRoutes(board),
     ...fsRoutes(htmlTickets),
-    ...uploadRoutes(),
+    ...uploadRoutes(session => (board.stale() ? undefined : board.items().find(i => i.session === session))),
     revealRoute(board, events, reveals, word => threadReveal({ cfg }, events, threadShown, word), revealUp),
     settingsRoute(),
     // Settings → Watches, Decisions, Away journal (#596), on this computer only.
@@ -2287,7 +2290,7 @@ export async function startServer({
     ...wakeRoutes(wake),
     // The archive: its list, and archiving, bringing back or removing sessions (services/archive.ts).
     ...archiveRoutes({ deps, launches, items: board.items, find: board.find, refresh, nodes: linkedNodes }),
-    categoriesRoute(),
+    categoriesRoute(allItems),
     // The Profiles panel: Install, and its edits, a show installing too (services/profiles.ts).
     profilesRoute(
       async id => {
@@ -2656,6 +2659,10 @@ export async function startServer({
       const shown = withNodeItems(slices, board.shownItems(), from.device, selfId)
       const all = withNodeWork(shown, board.shownWork(), from.device, selfId)
       // With Team on, the marks this board has of that node's own sessions too (#1579).
+      all.laneMasters = [...assignedKeys(cfg.categories)].flatMap(key => {
+        const at = parseNodeKey(key)
+        return at?.device === from.device ? [at.key] : []
+      })
       const marks = teamConfig(cfg.team) !== null
       return json(200, { ok: true, slices: marks ? withNodeMasters(all, board.shownItems(), from.device) : all })
     }
@@ -2972,6 +2979,7 @@ export async function startServer({
       programs: () => [...programsOnPath(NODE_PROGRAMS), ...nodeGit.programs()],
       git: () => nodeGit.facts(),
       agyLimits: () => localAgyLimits(cfg.launch),
+      codexLimits: () => board.codexLimits(),
       addresses: () => ownAddresses().filter(isRoutableNodeAddress),
       // A checkout updates by git in place, anything else from the master's archive (#793).
       updates: () => (holdsGit(pluginRoot()) ? 'git' : 'archive'),

@@ -144,12 +144,13 @@ const rowOf = (nodes: Node[], id: string): Element =>
 
 /**
  * The lanes without their "+ folder", on both sides: the old page's bare field (`.path-add`), and
- * the React row's, the new-session window's folder field with its note and its columns, which the
+ * the React row's group and the new-session window's folder field with its note and its columns, which the
  * old page never had (its tests, at the end, run the React row alone).
  */
 function withoutFolderField(nodes: Node[]): Node[] {
   const field = (n: Node) =>
-    n.kind === 'element' && ['path-add', 'cat-folder', 'field-note', 'folder-cols'].some(c => hasClass(n, c))
+    n.kind === 'element' &&
+    ['cat-group', 'cat-always', 'path-add', 'cat-folder', 'field-note', 'folder-cols'].some(c => hasClass(n, c))
   return nodes
     .filter(n => !field(n))
     .map(n => (n.kind === 'element' ? { ...n, children: withoutFolderField(n.children) } : n))
@@ -182,25 +183,30 @@ function reactRow(props: Partial<Parameters<typeof CategoryRowView>[0]> & { cate
 
 const proj = CATEGORIES[0] as BoardCategory
 
-describe('categories panel markup parity', () => {
+// The settings in each disclosure retain their old fields; the summary and toolbar are new.
+function settings(nodes: Node[]) {
+  return canonical(withoutFolderField(findAll(nodes, n => hasClass(n, 'cat-row'))))
+}
+
+describe('project settings parity', () => {
   test('every kind of lane: folders, colors by name or hex, made by an agent, the fallback; counts with a card moved', () => {
     const scene: Scene = { moved: [['b', 'ops']] }
-    expect(canonical(withoutFolderField(reactBody(scene)))).toBe(canonical(withoutFolderField(oldSide(scene).body())))
+    expect(settings(reactBody(scene))).toBe(settings(oldSide(scene).body()))
   })
 
   test('in Russian', () => {
     const scene: Scene = { lang: 'ru' }
-    expect(canonical(withoutFolderField(reactBody(scene)))).toBe(canonical(withoutFolderField(oldSide(scene).body())))
+    expect(settings(reactBody(scene))).toBe(settings(oldSide(scene).body()))
   })
 
   test('without the board its buttons and fields do nothing', () => {
     const scene: Scene = { canEdit: false }
-    expect(canonical(withoutFolderField(reactBody(scene)))).toBe(canonical(withoutFolderField(oldSide(scene).body())))
+    expect(settings(reactBody(scene))).toBe(settings(oldSide(scene).body()))
   })
 
   test('no lanes yet', () => {
     const scene: Scene = { categories: [] }
-    expect(canonical(withoutFolderField(reactBody(scene)))).toBe(canonical(withoutFolderField(oldSide(scene).body())))
+    expect(settings(reactBody(scene))).toBe(settings(oldSide(scene).body()))
   })
 })
 
@@ -392,6 +398,8 @@ async function newDrag(...gestures: Gesture[]): Promise<string[]> {
   try {
     const body = reactBody({})
     const listNode = find(body, el => el.attrs.get('id') === 'cats-list')
+    // Exercise the original single-list engine (also used for devices) with its flat row fixture.
+    listNode.children = findAll(body, n => hasClass(n, 'cat-row'))
     addButtonTypes([listNode])
     const list = world.mount(listNode)
     // The world is installed: its HTMLElement is the fake one.
@@ -556,8 +564,44 @@ function liveRow(category: BoardCategory, profiles: { id: string; title: string 
   )
   const select = el.querySelector('.cat-profile select')
   if (!select) throw new Error('no usual profile')
-  return { world, select, posts }
+  return { world, select, posts, el }
 }
+
+test('The pin checkbox saves either choice and is only offered for main board categories', async () => {
+  for (const alwaysShow of [true, false]) {
+    const { world, el, posts } = liveRow({ ...proj, alwaysShow }, profileChoices(PROFILES))
+    const box = el.querySelector('.cat-always input')
+    if (!box) throw new Error('missing pin checkbox')
+    expect(el.querySelector('.cat-always')?.textContent).toContain('Pin: in view with any group')
+    expect(box.checked).toBe(alwaysShow)
+    box.checked = !alwaysShow
+    await world.fire(box, 'click')
+    expect(posts).toEqual([{ op: 'update', id: proj.id, alwaysShow: !alwaysShow }])
+  }
+  const rows = reactBody({
+    categories: [proj, cat({ id: 'moss', nodeOnly: true }), cat({ id: 'pine', configured: false })],
+    canEdit: false,
+  })
+  const controls = findAll(rows, el => hasClass(el, 'cat-always'))
+  expect(controls).toHaveLength(1)
+  expect(find(controls, el => el.tag === 'input').attrs.has('disabled')).toBe(true)
+})
+
+test('a configured lane saves and clears its group on blur', async () => {
+  const { world, el, posts } = liveRow(proj, profileChoices(PROFILES))
+  const input = el.querySelector('.cat-group input')
+  if (!input) throw new Error('no group field')
+  input.value = '  Garden  '
+  await world.fire(input, 'focusout')
+  expect(posts).toEqual([{ op: 'move', id: proj.id, group: 'Garden', before: null }])
+  const saved = liveRow({ ...proj, group: 'Garden' }, profileChoices(PROFILES))
+  const field = saved.el.querySelector('.cat-group input')
+  if (!field) throw new Error('no group field')
+  expect(field.value).toBe('Garden')
+  field.value = ''
+  await saved.world.fire(field, 'focusout')
+  expect(saved.posts).toEqual([{ op: 'move', id: proj.id, group: '', before: null }])
+})
 
 describe('a lane’s usual profile', () => {
   test('two shown profiles: a configured lane offers its usual profile; a pick saves it', async () => {
@@ -581,6 +625,8 @@ describe('a lane’s usual profile', () => {
       'cat-sub',
       'field-note',
       'folder-cols',
+      'cat-group',
+      'cat-always',
       'cat-profile',
       'palette',
     ])
@@ -712,6 +758,10 @@ const NO_ROW: Omit<RowHandlers, 'folder'> = {
   titleKey() {},
   titleBlur() {},
   profile() {},
+  alwaysShow() {},
+  async group() {
+    return true
+  },
   plainName() {},
 }
 
@@ -888,6 +938,8 @@ describe('a lane’s "+ folder": the new-session window’s folder field', () =>
       'cat-sub',
       'field-note',
       'folder-cols',
+      'cat-group',
+      'cat-always',
       'palette',
     ])
     expect(canonical(elementsIn(row).slice(2, 4))).toBe(
@@ -1024,4 +1076,27 @@ describe('a lane’s "+ folder": the new-session window’s folder field', () =>
       expect(side.posts).toEqual([])
     }),
   )
+})
+
+test('compact projects start closed, with optional groups and the ungrouped rows last', () => {
+  const plain = reactBody({})
+  expect(findAll(plain, n => hasClass(n, 'cat-section-title'))).toHaveLength(0)
+  expect(findAll(plain, n => hasClass(n, 'cat-summary')).map(n => n.attrs.get('aria-expanded'))).toEqual([
+    'false',
+    'false',
+    'false',
+    'false',
+  ])
+  const grouped = reactBody({
+    categories: [...CATEGORIES, cat({ id: 'ivy', group: 'Garden' }), cat({ id: 'rose', group: 'Garden' })],
+  })
+  expect(findAll(grouped, n => hasClass(n, 'cat-section')).map(n => n.attrs.get('data-group'))).toEqual(['Garden', ''])
+  expect(findAll(grouped, n => hasClass(n, 'cat-project')).map(n => n.attrs.get('data-id'))).toEqual([
+    'ivy',
+    'rose',
+    'proj',
+    'ops',
+    'agent-made',
+    'other',
+  ])
 })

@@ -6,6 +6,7 @@ import { isCodexItem } from '../core/codex.ts'
 import { t } from '../core/lang.ts'
 import { isPiItem } from '../core/pi.ts'
 import type { Item } from '../core/types.ts'
+import { RESUME_REFUSED } from '../core/wake/screens.ts'
 
 /** A session herdr-wake put to sleep, as GET /sleeping lists it. */
 export interface SleepingSession {
@@ -31,7 +32,9 @@ export interface SleepingSession {
  * the session back; without it wake did not begin or finish it (no answer, an HTTP error, no turn to
  * start), which is no word on the session itself (#1389).
  */
-export type WakeResult = { ok: true; pane?: string } | { ok: false; error: string; wakeFailed?: true }
+export type WakeResult =
+  | { ok: true; pane?: string }
+  | { ok: false; error: string; wakeFailed?: true; wakeRefused?: true }
 export type SleepResult = { ok: true } | { ok: false; error: string }
 
 export interface SleepProvider {
@@ -135,6 +138,7 @@ export function createHerdrWake(
             ok: false,
             error: t('err.wake', { name: item.name, why: String(r.error ?? t('err.noAnswer')) }),
             ...(done && r.busy !== true && { wakeFailed: true as const }),
+            ...(done && r.error === RESUME_REFUSED && { wakeRefused: true as const }),
           }
         // Where it woke: a pi/agy session's pane, or a new tab for one whose pane was gone (#178, #204, #631).
         const pane =

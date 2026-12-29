@@ -955,7 +955,7 @@ export function teamRoutes(
     },
     {
       method: 'POST',
-      path: /^\/api\/team\/threads\/([^/]+)\/([^/]+)\/(assign|release|mute|unmute)$/,
+      path: /^\/api\/team\/threads\/([^/]+)\/([^/]+)\/(assign|release|mute|unmute|hide|unhide)$/,
       async handle(_req, ctx) {
         if (!team.view() || !router) return undefined
         const refused = ctx.refuse('board-header') ?? ctx.refuse('origin')
@@ -967,6 +967,11 @@ export function teamRoutes(
           return team.setThread(key, { muted: op === 'mute' })
             ? json(200, { ok: true })
             : json(404, { ok: false, error: 'thread' })
+        if (op === 'hide' || op === 'unhide') {
+          if (team.setThread(key, { hidden: op === 'hide' })) return json(200, { ok: true })
+          const known = team.threads().some(t => t.key === key)
+          return json(known ? 400 : 404, { ok: false, error: known ? 'unhidable' : 'thread' })
+        }
         const raw = await ctx.rawBody()
         const session = op === 'assign' ? sessionFrom(isRecord(raw) ? raw.session : undefined) : null
         if (op === 'assign' && !session) return json(400, { ok: false, error: 'body' })

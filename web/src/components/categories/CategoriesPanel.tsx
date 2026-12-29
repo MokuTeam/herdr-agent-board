@@ -1,18 +1,11 @@
-// The categories panel: the board's lanes, edited where they are seen — rename, recolor, the
-// folders that sort sessions in, the usual profile (with two profiles or more shown), delete, add
-// a lane an agent made to the settings, and drag to reorder. Every change goes to config.json at
-// once (POST /api/categories) and comes back over the live stream, to this page, the terminal
-// board and the agents' next brief alike. A new lane is made in the form at the end of the list.
-// Opened at a lane, its row scrolls into view and lights up. Opening it asks the server for the
-// folders of recent sessions, which a lane's "+ folder" offers. While sub-lanes are on (#1251) each
-// lane in the settings lists its sub-lanes; opened at a lane's sub-lanes, their new field has the focus.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { Swatch } from '../../../../src/core/payload.ts'
+import { createPortal } from 'react-dom'
+import { assignedKeys, inheritedRoles } from '../../../../src/core/lane-roles.ts'
+import type { BoardCategory, Swatch } from '../../../../src/core/payload.ts'
 import { ApiError, api, errorText } from '../../api/client.ts'
 import { launchApi } from '../../api/launch.ts'
 import { useHeld } from '../../hooks/useHeld.ts'
 import { useLatest } from '../../hooks/useLatest.ts'
-import { useRowReorder } from '../../hooks/useRowReorder.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import { catOf, subOf } from '../../models/board-view.ts'
 import {
@@ -26,10 +19,14 @@ import { reducedMotion } from '../../models/spring.ts'
 import { sendError } from '../../models/team.ts'
 import { confirmError, ownerPost } from '../../models/team-confirm.ts'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
-import { NewIcon } from '../icons.tsx'
+import { classNames } from '../class-names.ts'
+import { ChevronGlyph, GripGlyph, LayersIcon, MoreIcon, NewIcon } from '../icons.tsx'
 import { Panel } from '../panel/Panel.tsx'
 import { CategoryDraft } from './CategoryDraft.tsx'
 import { type CategoryEdit, CategoryRow } from './CategoryRow.tsx'
+import { Address, Recipients, type Selection, useDirectory } from './Masters.tsx'
+import { type MenuTarget, movable, ProjectMenu } from './ProjectMenu.tsx'
+import { type Destination, useProjectDrag } from './useProjectDrag.ts'
 
 export interface CategoriesPanelProps {
   open: boolean
@@ -45,7 +42,7 @@ const NEW_LANE_MS = 300
 
 export function CategoriesPanel({ open, focus, onClose, onOpen }: CategoriesPanelProps) {
   const t = useT()
-  const { data, ui, canEdit, toast, dispatch } = useBoardContext()
+  const { data, ui, canEdit, toast } = useBoardContext()
   const list = useRef<HTMLDivElement>(null)
   // The "new category" form, with the color it picked when it opened.
   const [draft, setDraft] = useState<{ color: Swatch } | null>(null)
@@ -90,19 +87,136 @@ export function CategoriesPanel({ open, focus, onClose, onOpen }: CategoriesPane
     [latest],
   )
 
-  const reorder = useRowReorder(list, '.handle', {
-    onLift: () => setPalette(null),
-    onDrop(order, from, to) {
-      if (to === from) return
-      // Lanes take the new order right away; the live stream confirms it.
-      const ids = order.map(row => row.dataset.id ?? '')
-      dispatch({ type: 'edit', edit: { type: 'order', ids } })
-      void edit({ op: 'order', ids })
-    },
+  const [expanded, setExpanded] = useState<string | null>(focus?.id ?? null)
+  const [menu, setMenu] = useState<MenuTarget | null>(null)
+  const [empty, setEmpty] = useState<string[]>([])
+  const [saving, setSaving] = useState(false)
+  const directory = useDirectory()
+  const [undo, setUndo] = useState<(Selection & { title: string }) | null>(null)
+  useEffect(() => {
+    if (!undo) return
+    const timer = setTimeout(() => setUndo(null), 10000)
+    return () => clearTimeout(timer)
+  }, [undo])
+  async function assign(selection: Selection, previous?: { key: string; title: string }) {
+    if (!canEdit || saving) return
+    closeMenu()
+    setSaving(true)
+    setError('')
+    setUndo(null)
+    try {
+      const reply = await api.post('/api/categories', { op: 'lane-master', ...selection })
+      if (previous && typeof reply.at === 'number') setUndo({ ...selection, ...previous, expected: reply.at })
+      if (reply.warning) toast(String(reply.warning), true)
+    } catch (err) {
+      setError(err instanceof ApiError && err.reply.error === 'stale' ? t('cats.staleRole') : t('cats.failed'))
+    } finally {
+      setSaving(false)
+    }
+  }
+  const [error, setError] = useState('')
+  const landing = useRef<(({ id: string; to?: Destination } | { group: string }) & { slot?: number }) | null>(null)
+  const { drag, start, ghost } = useProjectDrag(list, open && canEdit && !saving, move)
+  const shown = useHeld(data, !!drag)
+  const moves = useHeld(ui.moves, !!drag)
+  const projects = shown?.categories ?? []
+  const groups = new Map<string, BoardCategory[]>()
+  for (const c of projects) {
+    const name = c.nodeOnly ? '' : (c.group ?? '')
+    if (!groups.has(name)) groups.set(name, [])
+    groups.get(name)?.push(c)
+  }
+  for (const name of empty) if (!groups.has(name)) groups.set(name, [])
+  const loose = groups.get('') ?? []
+  groups.delete('')
+  groups.set('', loose)
+
+  // Use the stored order, before this page collects all loose categories at the end.
+  const top = [...new Set(projects.filter(movable).map(c => (c.group ? `group:${c.group}` : `category:${c.id}`)))]
+  async function shift(block: string, neighbor: string, direction: -1 | 1) {
+    if (!menu) return
+    closeMenu()
+    const ok = await save({ op: 'top-step', block, neighbor, direction })
+    landing.current = {
+      ...('id' in menu ? { id: menu.id } : { group: menu.group }),
+      ...(ok && { slot: top.indexOf(neighbor) }),
+    }
+  }
+  function closeMenu() {
+    setMenu(null)
+    menu?.origin.focus({ preventScroll: true })
+  }
+  async function save(body: Record<string, unknown>) {
+    setSaving(true)
+    setError('')
+    const ok = await edit(body)
+    setSaving(false)
+    if (!ok) setError(t('cats.failed'))
+    return ok
+  }
+  async function move(c: BoardCategory, to: Destination) {
+    setMenu(null)
+    const peers = groups.get(to.group)?.filter(movable) ?? []
+    if ((c.group ?? '') === to.group && (peers[peers.indexOf(c) + 1]?.id ?? null) === to.before) return
+    landing.current = { id: c.id, to }
+    if (!(await save({ op: 'move', id: c.id, ...to }))) {
+      landing.current = { id: c.id }
+    }
+  }
+  // The stream can arrive before the POST returns. Keep the old layout until the
+  // server confirms the move, then reveal the actual destination just once.
+  useLayoutEffect(() => {
+    const pending = landing.current
+    if (!pending || saving) return
+    if (
+      pending.slot !== undefined &&
+      top[pending.slot] !== ('id' in pending ? `category:${pending.id}` : `group:${pending.group}`)
+    )
+      return
+    let button: HTMLElement | null | undefined
+    if ('id' in pending) {
+      if (pending.to) {
+        const peers = groups.get(pending.to.group)?.filter(movable) ?? []
+        const i = peers.findIndex(c => c.id === pending.id)
+        if (i < 0 || (peers[i + 1]?.id ?? null) !== pending.to.before) return
+      }
+      const row = [...(list.current?.querySelectorAll<HTMLElement>('.cat-project') ?? [])].find(
+        el => el.dataset.id === pending.id,
+      )
+      button = row?.querySelector<HTMLElement>('.cat-more')
+    } else {
+      if (!groups.has(pending.group)) return
+      const section = [...(list.current?.querySelectorAll<HTMLElement>('.cat-section') ?? [])].find(
+        el => el.dataset.group === pending.group,
+      )
+      button =
+        section?.querySelector<HTMLElement>('.cat-section-title button') ??
+        list.current?.parentElement?.querySelector<HTMLElement>('.cat-new-group')
+    }
+    landing.current = null
+    button?.focus({ preventScroll: true })
+    button?.scrollIntoView({ block: 'nearest' })
   })
-  // A row being dragged: the list stays as it was picked up until it is let go.
-  const shown = useHeld(data, reorder.dragging)
-  const moves = useHeld(ui.moves, reorder.dragging)
+  async function change(from: string, group: string) {
+    closeMenu()
+    if (from === group) return
+    const local = !from || !groups.get(from)?.length
+    if (!local && !(await save({ op: 'group', from, group }))) {
+      landing.current = { group: from }
+      return
+    }
+    landing.current = { group }
+    setEmpty(names => [...names.filter(g => g !== from), ...(local && group ? [group] : [])])
+  }
+  useEffect(() => {
+    if (!open) {
+      setMenu(null)
+      setUndo(null)
+      setEmpty([])
+      setError('')
+      landing.current = null
+    }
+  }, [open])
   const counts = categoryCounts(shown?.items ?? [], it => catOf(moves, it))
   const profiles = profileChoices(shown?.profiles)
   const folders: FolderSources = {
@@ -118,11 +232,13 @@ export function CategoriesPanel({ open, focus, onClose, onOpen }: CategoriesPane
 
   useLayoutEffect(() => {
     if (!focus) return
-    const rows = list.current?.querySelectorAll<HTMLElement>('.cat-row') ?? []
+    setExpanded(focus.id)
+    const rows = list.current?.querySelectorAll<HTMLElement>('.cat-project') ?? []
     const row = [...rows].find(r => r.dataset.id === focus.id)
     if (!row) return
     row.scrollIntoView({ block: 'center' })
-    if (focus.part === 'subs') row.querySelector<HTMLElement>('.sub-add')?.focus({ preventScroll: true })
+    if (focus.part === 'subs')
+      queueMicrotask(() => row.querySelector<HTMLElement>('.sub-add')?.focus({ preventScroll: true }))
     if (!reducedMotion.matches)
       row.animate([{ boxShadow: '0 0 0 3px var(--lane)' }, { boxShadow: 'var(--shadow-card)' }], {
         duration: 1200,
@@ -139,33 +255,37 @@ export function CategoriesPanel({ open, focus, onClose, onOpen }: CategoriesPane
         setDraft(null)
         onClose()
       }}
-      title={
-        <>
-          <h2>{t('cats.title')}</h2>
-          <p className="sheet-meta">{t('cats.about')}</p>
-        </>
-      }
+      title={<h2>{t('cats.title')}</h2>}
     >
       <div className="sheet-body cats-body">
-        <div className="cats-list" id="cats-list" ref={list}>
-          {(shown?.categories ?? []).map(c => (
-            <CategoryRow
-              key={c.id}
-              category={c}
-              count={counts.get(c.id) ?? 0}
-              swatches={shown?.swatches ?? []}
-              disabled={!canEdit}
-              paletteOpen={palette === c.id}
-              onSwatch={() => setPalette(was => paletteAfter(was, c))}
-              onPicked={() => setPalette(null)}
-              edit={edit}
-              profiles={profiles}
-              folders={folders}
-              team={shown?.teamRev !== undefined}
-              {...(subCount && { subCount: (sub: string) => subCount(c.id, sub) })}
-            />
-          ))}
+        <div className="cat-tools">
+          <button
+            type="button"
+            className="button primary"
+            id="cat-new"
+            disabled={!canEdit || !!draft || saving}
+            onClick={() => setDraft({ color: draftColor(projects, shown?.swatches ?? []) })}
+          >
+            <NewIcon />
+            {t('cats.new')}
+          </button>
+          <button
+            type="button"
+            className="button cat-new-group"
+            disabled={!canEdit || saving}
+            onClick={e => setMenu({ origin: e.currentTarget, group: '' })}
+          >
+            <NewIcon />
+            {t('cat.group')}
+          </button>
+          <span>{t('cats.count', { n: projects.length })}</span>
         </div>
+        {assignedKeys(projects).size > 0 && <p className="cat-role-hint">{t('cats.roleHint')}</p>}
+        {error && (
+          <p className="cat-error" role="alert">
+            {error}
+          </p>
+        )}
         <div id="cat-draft">
           {draft && (
             <CategoryDraft
@@ -181,20 +301,196 @@ export function CategoriesPanel({ open, focus, onClose, onOpen }: CategoriesPane
             />
           )}
         </div>
+
+        <div className="cats-list" id="cats-list" ref={list} aria-busy={saving}>
+          {[...groups].map(([group, rows]) => {
+            const target = drag?.to?.group === group ? drag.to : null
+            if (!rows.length && groups.size === 1) return null
+            return (
+              <section key={group} className={`cat-section${target ? ' cat-target' : ''}`} data-group={group}>
+                {groups.size > 1 && (
+                  <div className="cat-section-title">
+                    {group && <LayersIcon />}
+                    <strong>{group || t('cat.noGroup')}</strong>
+                    <span>{rows.length}</span>
+                    {group && (
+                      <button
+                        type="button"
+                        aria-label={t('cats.groupMenu', { title: group })}
+                        className="cat-more"
+                        disabled={!canEdit || saving}
+                        onClick={e => setMenu({ origin: e.currentTarget, group })}
+                      >
+                        <MoreIcon />
+                      </button>
+                    )}
+                  </div>
+                )}
+                {!rows.length && <div className="cat-empty">{t('cats.emptyGroup')}</div>}
+                {rows.map(c => {
+                  const count = counts.get(c.id) ?? 0
+                  const show = expanded === c.id
+                  const label = t('cats.actions', { title: c.title })
+                  return (
+                    <div
+                      key={c.id}
+                      className={classNames(
+                        'cat-project',
+                        menu && 'id' in menu && menu.id === c.id && 'cat-highlight',
+                        movable(c) && 'movable',
+                        drag?.project.id === c.id && 'cat-source',
+                        target?.before === c.id && 'cat-before',
+                      )}
+                      data-id={c.id}
+                      style={{ '--lane': c.color }}
+                    >
+                      <div className="cat-line">
+                        <button
+                          type="button"
+                          disabled={!movable(c) || !canEdit || saving}
+                          className="handle"
+                          tabIndex={-1}
+                          title={t('cat.handle')}
+                          aria-label={label}
+                          onPointerDown={e => start(e, c)}
+                          onClick={e => {
+                            if (!e.detail) setMenu({ origin: e.currentTarget, id: c.id })
+                          }}
+                        >
+                          <GripGlyph />
+                        </button>
+                        <div className="cat-identity">
+                          <button
+                            type="button"
+                            className="cat-summary"
+                            aria-expanded={show}
+                            title={c.title}
+                            onClick={event => {
+                              const button = event.currentTarget
+                              requestAnimationFrame(() =>
+                                button.closest('.cat-project')?.scrollIntoView({ block: 'nearest' }),
+                              )
+                              setPalette(null)
+                              setExpanded(show ? null : c.id)
+                            }}
+                          >
+                            <i />
+                            <strong>{c.title}</strong>
+                            <span title={t('cat.sessions', { n: count })}>{count}</span>
+                            <ChevronGlyph />
+                          </button>
+                          <Address id={c.id} />
+                        </div>
+                        <Recipients directory={directory} roles={c.laneMaster} />
+                        {movable(c) && (
+                          <button
+                            type="button"
+                            disabled={!canEdit || saving}
+                            aria-label={label}
+                            title={label}
+                            aria-haspopup="dialog"
+                            className="cat-more"
+                            onClick={e => setMenu({ origin: e.currentTarget, id: c.id })}
+                          >
+                            <MoreIcon />
+                          </button>
+                        )}
+                      </div>
+                      <div hidden={!show} className="cat-settings">
+                        {subCount &&
+                          c.subLanes
+                            ?.filter(sub => sub.configured)
+                            .map(sub => {
+                              const id = `${c.id}/${sub.id}`
+                              const role = sub.laneMaster
+                              return (
+                                <div className="cat-sub-role" key={id}>
+                                  <Address id={id} />
+                                  <Recipients directory={directory} roles={inheritedRoles(c.laneMaster, role)} />
+                                  <button
+                                    className="cat-more"
+                                    type="button"
+                                    disabled={!canEdit || saving || !movable(c)}
+                                    aria-label={t('cats.actions', { title: sub.title })}
+                                    onClick={e => setMenu({ id: c.id, sub: sub.id, origin: e.currentTarget })}
+                                  >
+                                    <MoreIcon />
+                                  </button>
+                                </div>
+                              )
+                            })}
+                        <CategoryRow
+                          category={c}
+                          count={count}
+                          swatches={shown?.swatches ?? []}
+                          disabled={!canEdit || !!c.nodeOnly}
+                          paletteOpen={palette === c.id}
+                          onSwatch={() => setPalette(was => paletteAfter(was, c))}
+                          onPicked={() => setPalette(null)}
+                          edit={edit}
+                          profiles={profiles}
+                          folders={folders}
+                          team={shown?.teamRev !== undefined}
+                          {...(subCount && { subCount: (sub: string) => subCount(c.id, sub) })}
+                        />
+                      </div>
+                    </div>
+                  )
+                })}
+                {target?.before === null && <div className="cat-end" />}
+              </section>
+            )
+          })}
+        </div>
+        {undo && (
+          <div className="cat-role-undo" role="status">
+            <span>✓ {t('cats.updatedRole', { title: undo.title })}</span>
+            <button
+              type="button"
+              disabled={saving || !canEdit}
+              onClick={() => void assign({ id: undo.id, role: undo.role, key: undo.key, expected: undo.expected })}
+            >
+              {t('cats.undoRole')}
+            </button>
+          </div>
+        )}
+        {menu &&
+          canEdit &&
+          ('id' in menu
+            ? projects.some(
+                c =>
+                  c.id === menu.id &&
+                  movable(c) &&
+                  (!menu.sub || c.subLanes?.some(sub => sub.configured && sub.id === menu.sub)),
+              )
+            : groups.has(menu.group)) && (
+            <ProjectMenu
+              key={'id' in menu ? `${menu.id}/${menu.sub ?? ''}` : `group:${menu.group}`}
+              directory={directory}
+              assign={assign}
+              top={top}
+              shift={shift}
+              target={menu}
+              groups={groups}
+              move={move}
+              change={change}
+              close={closeMenu}
+            />
+          )}
+        {drag &&
+          createPortal(
+            <div
+              ref={ghost}
+              className="cat-ghost"
+              style={{ left: drag.x + 10, top: drag.y - 17, '--lane': drag.project.color }}
+            >
+              <GripGlyph />
+              <i />
+              {drag.project.title}
+            </div>,
+            document.body,
+          )}
       </div>
-      <footer className="composer">
-        <button
-          type="button"
-          className="button primary"
-          id="cat-new"
-          hidden={!!draft}
-          disabled={!canEdit}
-          onClick={() => setDraft({ color: draftColor(data?.categories ?? [], data?.swatches ?? []) })}
-        >
-          <NewIcon />
-          <span>{t('cats.new')}</span>
-        </button>
-      </footer>
     </Panel>
   )
 }

@@ -281,5 +281,38 @@ export function codeModeEvent(text: unknown): boolean {
   return EVENT_NONCE.test(attrs) || (EVENT_KIND.test(attrs) && EVENT_AT.test(attrs) && EVENT_CLOSE.test(s))
 }
 
+/** The tag a thread event is typed with, from the scheduler's `from`: `[board reminder from threads]`. */
+export const EVENT_FROM = { key: 'threads', name: 'threads' } as const
+export const CLOSED_THREAD_STOP = 'A thread is still in progress. No report this turn.'
+export const CLOSED_THREAD_NEWS = 'Threads of yours changed. More: board thread changes'
+
+const TASK_BLOCK = /<task-notification>[\s\S]*?<\/task-notification>/g
+const EVENT_BLOCK = /<event\s[^>]*>[\s\S]*?<\/event>/g
+
+/**
+ * A prompt nobody typed (#1397): nothing in it but a background task or a Monitor reporting back, Code Mode's delivery,
+ * and the board's own lines on threads. Anything beside them may be somebody's words, so in doubt it was typed: also
+ * the further lines of a post that a line on a thread quotes.
+ */
+export function nobodyTyped(prompt: string): boolean {
+  const text = prompt.trim()
+  const rest = (codeModeEvent(text) ? text.replace(EVENT_BLOCK, '') : text).replace(TASK_BLOCK, '')
+  const lines = rest.split('\n').filter(l => l.trim())
+  return (
+    !!text &&
+    lines.every(line => {
+      const notice = reminderNotice(line)
+      if (notice?.from === EVENT_FROM.name) return true
+      // A late reminder can carry a time note in the header. Never trust a signed copy.
+      return (
+        notice?.kind === 'reminder' &&
+        !notice.from &&
+        (line.startsWith('[board reminder] ') || line.startsWith('[board reminder; ')) &&
+        (notice.name === CLOSED_THREAD_STOP || notice.name === CLOSED_THREAD_NEWS)
+      )
+    })
+  )
+}
+
 /** True for a prompt the user did not type: a task notification, a board reminder or a call's results. */
 export const isNotice = (text: unknown): boolean => !!(taskNotice(text) || boardNotice(text))

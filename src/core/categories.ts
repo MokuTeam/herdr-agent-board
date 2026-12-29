@@ -133,6 +133,11 @@ export function subLanesIn(c: Pick<Category, 'subLanes'> | null | undefined): Su
     : []
 }
 
+export function hasLaneMaster(cfg: Pick<Config, 'categories' | 'subLanes'>): boolean {
+  const subs = subLanesOn(cfg)
+  return !!cfg.categories?.some(c => c?.laneMaster?.master || (subs && subLanesIn(c).some(s => s.laneMaster?.master)))
+}
+
 /** Sort key of a lane: config order, with lanes agents made up just before "other". */
 export function laneRank(cfg: Pick<Config, 'categories'>, id: string): number {
   const order = cfg.categories.map(c => c.id)
@@ -147,6 +152,9 @@ export function categoryInfo(cfg: Pick<Config, 'categories'>, id: string): Categ
   const found = cfg.categories.find(c => c.id === id)
   return { id, color: 'gray', paths: [], ...found, title: found?.title ?? builtinTitle(id) }
 }
+
+// The same short title in hand-written settings and the Categories panel. Only lanes have one.
+export const laneGroup = (value: unknown): string => (typeof value === 'string' ? value.trim().slice(0, 40) : '')
 
 /** Lane id shape accepted by launch requests and `spawn-agent --lane`. */
 export const LANE_ID = /^[a-z0-9][a-z0-9_-]{0,31}$/

@@ -43,6 +43,7 @@ export function scheduleGroups(list: ScheduleEntry[], now: number, t: Translator
 }
 
 const WAITS: Record<string, string> = {
+  attachment: 'msg.err.copy',
   gone: 'sched.gone',
   draft: 'sched.draft',
   dialog: 'sched.dialog',

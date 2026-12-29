@@ -28,6 +28,7 @@ import { isMokupilotLaunchReply, launchToastLine, mokupilotToolbarTarget } from 
 import { pickedProfile, profileOptions } from '../models/profiles.ts'
 import { adminHere } from '../models/remote-page.ts'
 import { offersWakeSettings } from '../models/settings-menu.ts'
+import { reducedMotion } from '../models/spring.ts'
 import { columnHeads, documentTitle, laneOptions, summaryParts } from '../models/toolbar.ts'
 import { filterCount, filterText } from '../models/toolbar-collapse.ts'
 import { isWakeView, noteShown } from '../models/wake.ts'
@@ -126,7 +127,7 @@ export function Toolbar({
   const collapse = useToolbarCollapse(filters, true)
   useCollapse(filters, collapse.collapsed)
   const parts = data && summaryParts(data.items, t)
-  const heads = data ? columnHeads(data.columns, visible, ui.filter, categoryOf, t, ui.moves, subsOf) : []
+  const heads = data ? columnHeads(data.columns, visible, ui.filter, categoryOf, t, ui.moves, subsOf, categories) : []
   // Idle folded to its counts (#1308) is as narrow as an empty column: no room of its own, no step.
   const shown = narrowIdle(ui) ? heads.map(h => (h.id === 'idle' ? { ...h, vacant: true } : h)) : heads
   useColumnWidths(shown)
@@ -159,6 +160,39 @@ export function Toolbar({
   const filterLabel = filterText(filtersOn)
   const peek = filterLabel ? t('tb.filtersOn', { text: filterLabel }) : t('tb.filters')
   const firstActiveLane = activeLaneOptions[0]
+  const pinOnly = ui.filter.length === 1 && firstActiveLane?.alwaysShow
+  const stopHighlight = useRef<(() => void) | null>(null)
+  useEffect(() => () => stopHighlight.current?.(), [])
+
+  function visitPin(id: string, title: string) {
+    // Keep the strip open during the scroll, including for a digit key or a touch.
+    const pin = [...(filters.current?.querySelectorAll<HTMLElement>('[data-pinned]') ?? [])].find(
+      b => b.dataset.id === id,
+    )
+    collapse.open()
+    pin?.focus({ preventScroll: true })
+    const lane = [...document.querySelectorAll<HTMLElement>('#board .lane:not(.filtered,.empty-lane)')].find(
+      el => el.dataset.cat === id,
+    )
+    if (lane) {
+      const top = (filters.current?.closest('.toolbar')?.getBoundingClientRect().bottom ?? 0) + 12
+      const rect = lane.getBoundingClientRect()
+      if (rect.top < top || rect.bottom > innerHeight)
+        window.scrollBy({ top: rect.top - top, behavior: reducedMotion.matches ? 'instant' : 'smooth' })
+    } else toast(t('tb.pinEmpty', { title }))
+
+    // Highlight in place without moving cards or disturbing the weather layers.
+    stopHighlight.current?.()
+    const target = lane ?? pin
+    if (!target) return
+    target.dataset.pinHighlight = ''
+    const timer = setTimeout(() => stopHighlight.current?.(), 1100)
+    stopHighlight.current = () => {
+      clearTimeout(timer)
+      delete target.dataset.pinHighlight
+      stopHighlight.current = null
+    }
+  }
 
   return (
     <header className={classNames('toolbar', scrolled && 'scrolled', collapse.collapsed && 'folded')}>
@@ -338,7 +372,19 @@ export function Toolbar({
           data-picks={1 + (profiles ? 1 : 0) + (devices ? 1 : 0)}
           data-folded={collapse.collapsed ? '' : undefined}
         >
-          <Lanes options={lanes} picked={ui.filter} onPick={id => dispatch({ type: 'toggleLane', id })} picks={picks} />
+          <Lanes
+            options={lanes}
+            twoRows={ui.twoLaneRows}
+            picked={ui.filter}
+            onPick={id => {
+              const tab = lanes?.find(o => o.id === id)
+              if (data && tab?.group) dispatch({ type: 'pickGroup', group: tab.title, categories: data.categories })
+              else if (tab?.alwaysShow && ui.filter.length && !pinOnly) visitPin(id, tab.title)
+              else if (pinOnly) dispatch({ type: 'filter', id: ui.filter[0] === id ? 'all' : id })
+              else dispatch({ type: 'toggleLane', id })
+            }}
+            picks={picks}
+          />
           <LocalConditions />
           <Summary parts={parts} />
         </div>

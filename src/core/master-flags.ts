@@ -61,6 +61,8 @@ export interface MasterFlagsWire {
   pageOpen?: true
   /** The master holds a closed profile's session to its own (#1642); absent from an older master. */
   closedRule?: true
+  /** A node can advertise category delivery without learning the assignments. */
+  hasLaneMaster?: true
   /** The node's closed profiles the master leaves open, by the node's ids (leftOpen). */
   closedOpen?: string[]
   /** The owner's clock, the master's `time.zone` (#1570): the node's reminders are read on it too. Absent: not set there. */
@@ -105,6 +107,7 @@ export function masterFlagsWireOf(raw: unknown): MasterFlagsWire | null {
   )
     out.presence = { state: presence.state, since: presence.since, by: presence.by, mode: presence.mode }
   if (pageOpen === true) out.pageOpen = true
+  if (raw.hasLaneMaster === true) out.hasLaneMaster = true
   if (raw.closedRule === true) out.closedRule = true
   if (Array.isArray(raw.closedOpen)) {
     const ids = raw.closedOpen.filter((id): id is string => typeof id === 'string').slice(0, 32)

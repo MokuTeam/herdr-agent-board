@@ -189,7 +189,7 @@ describe('the tools', () => {
     expect(bad('agents', { op: 'nope' })).toBe('op is list, send or tail')
     const agentsTool = HTTP_TOOLS.find(t => t.name === 'agents')
     expect(agentsTool?.description).toContain('tail')
-    expect(agentsTool?.inputSchema.properties.op.enum).toEqual(['list', 'send', 'tail'])
+    expect(agentsTool?.inputSchema.properties.op.enum).toEqual(['list', 'send', 'tail', 'master'])
     expect(toolRun('threads', { op: 'show', key: 'atlas-12', last: 3 }).argv).toEqual([
       'thread',
       'show',
@@ -669,3 +669,23 @@ for (const revoke of ['attachment', 'service'] as const) {
       expect(JSON.parse((await call(sibling.attachment)) ?? '').result.isError).toBeUndefined()
   })
 }
+
+test('category addresses and assignments have separate MCP arguments', () => {
+  expect(toolRun('agents', { op: 'master', lane: 'atlas/art', master: 'A B', backup: '-', force: true }).argv).toEqual([
+    'lane-master',
+    'atlas/art',
+    '--master',
+    'A B',
+    '--backup',
+    '-',
+    '--force',
+  ])
+  expect(toolRun('agents', { op: 'send', lane: 'atlas', message: '--session' }).argv).toEqual([
+    'send',
+    '--lane',
+    'atlas',
+    '--',
+    '--session',
+  ])
+  expect(() => toolRun('agents', { op: 'send', lane: 'atlas', to: 'somebody', message: 'hi' })).toThrow()
+})

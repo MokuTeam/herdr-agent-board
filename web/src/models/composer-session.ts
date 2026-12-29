@@ -196,6 +196,23 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
     for (const a of e.attached) if (a.url && !files.some(f => f.id === a.id)) deps.revoke(a.url)
   }
 
+  function edit(id: string) {
+    const page = deps.page()
+    const key = page.open
+    const entry = key ? find(key, id) : undefined
+    if (!key || !entry) return
+    put(
+      key,
+      entries(key).filter(e => e !== entry),
+    )
+    const text = page.text.trim() ? `${entry.text}\n${page.text}` : entry.text
+    deps.setText(text)
+    deps.restoreFiles(entry.attached)
+    save(text)
+    deps.changed()
+    deps.focus()
+  }
+
   /** Send one of the board's messages (again); its bubble says how it goes. */
   async function deliver(key: string, id: string, anyway = false): Promise<void> {
     patch(key, id, { state: 'sending', error: '', anyway: undefined, refused: undefined })
@@ -251,7 +268,10 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
         anyway: !r.ok && r.code === 'stale' ? true : undefined,
         refused: !r.ok && r.code === 'asked' ? true : undefined,
       })
-      if (!onShow) deps.toast(error, true)
+      if (onShow && it?.closed && !r.ok && r.code === 'file') {
+        edit(id)
+        deps.toast(error, true)
+      } else if (!onShow) deps.toast(error, true)
     }
     // The card may show the other question already.
     giveBack()
@@ -428,22 +448,7 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
       if (page.canMutate && !onTheirWay.has(key)) return deliver(key, id, anyway)
     },
 
-    edit(id) {
-      const page = deps.page()
-      const key = page.open
-      const entry = key ? find(key, id) : undefined
-      if (!key || !entry) return
-      put(
-        key,
-        entries(key).filter(e => e !== entry),
-      )
-      const text = page.text.trim() ? `${entry.text}\n${page.text}` : entry.text
-      deps.setText(text)
-      deps.restoreFiles(entry.attached)
-      save(text)
-      deps.changed()
-      deps.focus()
-    },
+    edit,
 
     unsent: onBoard =>
       [...outbox].some(([key, list]) => list.some(e => e.state !== 'sent' && (e.files.length > 0 || onBoard(key)))),

@@ -457,6 +457,20 @@
   background: var(--lane, var(--label-3));
   flex: none;
 }
+.lane-tab[data-group] svg {
+  width: 15px;
+  height: 15px;
+}
+.lane-wait {
+  padding: 0 5px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--orange) 16%, transparent);
+  color: var(--label);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
 .lane-tab.lane-more {
   color: var(--label-3);
   gap: 3px;
@@ -465,6 +479,61 @@
   width: 12px;
   height: 12px;
 }
+
+/* An open group occupies one place in the strip. Only the pressed tab gets the underline. */
+.lane-closed { display: contents; }
+.lane-tab[data-pinned] { flex: 0 1 auto; min-width: 32px; color: var(--label); }
+.lane-tab[data-pinned] svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-linecap: round;
+  transform: rotate(30deg);
+}
+.lane-tab[data-pinned] .lane-tab-title { overflow: hidden; text-overflow: ellipsis; }
+.lane-tabs[data-sizing] [data-pinned] { flex: none; }
+.lane-frame {
+  display: inline-flex;
+  align-items: stretch;
+  flex: 0 1 auto;
+  min-width: 0;
+  height: 30px;
+  border: 1px solid color-mix(in srgb, var(--label) 34%, transparent);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--label) 4%, transparent);
+  overflow: hidden;
+}
+.lane-frame .lane-tab {
+  min-width: 0;
+  height: 100%;
+}
+.lane-frame [data-id] { flex: 0 1 auto; }
+.lane-frame .lane-tab-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lane-frame [data-group],
+.lane-frame .lane-switch {
+  background: color-mix(in srgb, var(--label) 7%, transparent);
+  color: var(--label);
+  border-right: 1px solid color-mix(in srgb, var(--label) 20%, transparent);
+}
+.lane-frame [data-group] { font-weight: 600; }
+.lane-frame .lane-tab:hover { background: var(--fill-2); }
+.lane-open .lane-more.on {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.lane-open .lane-more.on::after { left: 3px; right: 3px; }
+.lane-frame svg, .lane-frame .lane-dot, .lane-frame .lane-wait { flex: none; }
+.lane-projects { font-variant-numeric: tabular-nums; }
+.lane-back svg, .lane-frame .lane-switch { display: none; }
+.lane-open[data-sizing] .lane-frame { flex: none; }
+.lane-open[data-sizing] .lane-frame [data-id] { flex: none; }
 
 /* Quiet summary on far right of Row 2 on wide screens */
 .toolbar-filters .summary {
@@ -660,6 +729,20 @@
   .lane-tabs.fade-start.fade-end {
     mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent);
   }
+  .lane-tabs:not(.lane-open) > [data-pinned] { flex: none; }
+  .lane-tabs.lane-open {
+    overflow-x: hidden;
+    mask-image: none;
+  }
+  .lane-open .lane-others, .lane-back .lane-tab-title { display: none; }
+  .lane-back svg { display: block; width: 16px; height: 16px; }
+  .lane-frame .lane-switch { display: inline-flex; padding: 0 6px; }
+  .lane-frame [data-group]:has(+ .lane-switch:not([hidden])) { border-right: 0; padding-right: 2px; }
+  .lane-frame { height: 32px; }
+  .lane-open:has([data-pinned]) .lane-tab { padding-inline: 4px; gap: 3px; }
+  .lane-open:has([data-pinned]) .lane-switch { padding-inline: 6px; }
+  .lane-open:has([data-pinned]) .lane-wait { padding-inline: 4px; }
+
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -724,4 +807,59 @@ html.perf-no-glass *::after,
 html.perf-no-glass *::backdrop {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
+}
+
+/* Optional second row. Keep both levels in the same folding toolbar as the summary and weather. */
+.toolbar-filters:has(> .lane-rows) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-rows: 35px auto;
+  gap: 0;
+  height: auto;
+}
+.toolbar-filters:has(> .lane-rows) > :is(.summary, .season-here) { margin-left: 12px; }
+.lane-tabs.lane-rows { display: contents; }
+.lane-level {
+  margin: 0;
+  border: 0;
+  padding: 0;
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  overflow: hidden;
+}
+.lane-upper { grid-area: 1 / 1; height: 35px; }
+.lane-lower {
+  grid-area: 2 / 1 / 3 / -1;
+  height: 36px;
+  background: var(--fill);
+  box-shadow: inset 0 1px var(--border);
+  transition: height 160ms ease;
+}
+.lane-lower[aria-hidden=true] { height: 0; }
+.lane-parent {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--label);
+}
+.lane-parent svg { width: 15px; height: 15px; }
+.lane-parent, .lane-level [data-id]:not([data-id="all"]) { min-width: 0; flex: 0 1 auto; }
+.lane-rows[data-sizing] .lane-level > * { flex: none; }
+.lane-level .lane-tab-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lane-level :is(svg,.lane-wait,.lane-dot) { flex: none; }
+.lane-upper .lane-current {
+  height: 28px;
+  background: var(--fill-2);
+  border-radius: 6px;
+  color: var(--label);
+  font-weight: 600;
+}
+.lane-upper .lane-current.on::after { display: none; }
+.lane-rows .lane-more.on { color: var(--accent); background: var(--accent-soft); }
+@media (prefers-reduced-motion: reduce) {
+  .lane-lower { transition: none; }
 }

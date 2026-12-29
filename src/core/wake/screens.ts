@@ -2,6 +2,8 @@
 // does (herdr-wake/src/screen.mjs). Claude Code's input box is read with the board's own
 // inputDraft (src/core/dialogs/input-box.ts), not a copy of it.
 
+export const RESUME_REFUSED = 'board resume: not available to sessions of this profile'
+
 /** /exit in a session with background shells or scheduled tasks asks whether to stop them. */
 export function isExitTasksDialog(plain: string): boolean {
   return /will stop when you exit/.test(plain)

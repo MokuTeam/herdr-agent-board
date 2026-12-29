@@ -49,7 +49,12 @@ export function Dictation({
   discardDraft,
   onCancel,
 }: {
-  live: { start: () => void; update: (text: string, final: boolean) => void; clear: () => void }
+  live: {
+    sending?: boolean
+    start: (stop: () => void) => void
+    update: (text: string, final: boolean) => void
+    clear: (success?: boolean) => void
+  }
   cancelRef: RefObject<(() => void) | null>
   discardDraft: ReactNode
   onCancel: () => void
@@ -62,14 +67,14 @@ export function Dictation({
   const meter = useRef<HTMLSpanElement>(null)
   const clock = useRef<HTMLSpanElement>(null)
   const audio = useRef<ReturnType<typeof startLiveAudio> | null>(null)
-  const cancel = useCallback(() => {
+  const cancel = useCallback((success = false) => {
     const a = attempt.current
     if (!a) return
     attempt.current = null
     if (audio.current) {
       audio.current.cancel()
       audio.current = null
-      callbacks.current.clear()
+      callbacks.current.clear(success)
     }
     clearTimeout(a.deadline)
     a.abort.abort()
@@ -83,7 +88,7 @@ export function Dictation({
       setState('idle')
     }
     // Board updates can reload the page mid-dictation. Save the last hypothesis
-    // in the current draft. Explicit Cancel and target changes still discard it.
+    // in the current draft. Keep it on navigation during a send too. Explicit Cancel discards it.
     const saveAndReset = () => {
       const text = audio.current?.transcript()
       if (text) callbacks.current.update(text, true)
@@ -94,13 +99,14 @@ export function Dictation({
     return () => {
       window.removeEventListener('pagehide', saveAndReset)
       cancelRef.current = null
-      cancel()
+      if (callbacks.current.sending) saveAndReset()
+      else cancel()
     }
   }, [cancelRef, cancel])
 
   function finish(a: Attempt, next: State) {
     if (attempt.current !== a) return
-    cancel()
+    cancel(next === 'idle' || next === 'empty')
     setState(next)
   }
 
@@ -116,7 +122,6 @@ export function Dictation({
     if (attempt.current !== a) return
     clearTimeout(a.deadline)
     if (!current) return finish(a, 'engine')
-    callbacks.current.start()
     audio.current = startLiveAudio(
       { 'x-board': '1', 'x-board-dictation': current.token },
       {
@@ -125,7 +130,10 @@ export function Dictation({
           const elapsed = recordingTime(time)
           if (clock.current && clock.current.textContent !== elapsed) clock.current.textContent = elapsed
         },
-        state: setState,
+        state: state => {
+          if (state === 'recording') callbacks.current.start(() => audio.current?.stop())
+          setState(state)
+        },
         fail: (error, recovered) => {
           if (attempt.current !== a) return
           if (recovered) callbacks.current.update(recovered, true)
@@ -161,7 +169,7 @@ export function Dictation({
         ) : state === 'idle' ? (
           ''
         ) : (
-          t(`dictation.${state}`)
+          t(live.sending ? 'dictation.sending' : `dictation.${state}`)
         )}
       </span>
       {busy ? (

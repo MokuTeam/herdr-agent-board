@@ -2393,6 +2393,19 @@ an hour to sleep, when it is on). The board's entries are files, and the board k
   refused, unless it names a `profile` or the card of its `X-Board-Session` says it (#1552). Only
   this computer's loopback clients reach it: not a remote listener, the master door or a relayed
   request. Stateless: each POST is one message, answered with JSON (202 for a notification).
+- `board lane-master <id[/sub]>` shows a category’s master and backup. Set either with
+  `--master <session>` or `--backup <session>`, or use `-` to clear it. A subcategory inherits
+  each unset role independently. Any open session can make the first assignment. Later changes require
+  the master, backup or owner. Use `--force` only at the owner’s request. The board records who
+  changed the assignment and when, including overrides. Both roles protect the session from
+  cleanup. Team access still requires the manual mark.
+- `board send --lane <id[/sub]> "<text>"` queues a message for the assigned master. If the master
+  stays off the board for a minute, the message goes to the backup. Without a backup, ordinary
+  queue rules apply. Confirmed removal, archival or a refused wake triggers immediate fallback.
+  An offline device or temporary wake failure gets ten minutes to recover.
+  A busy session keeps its message. An uncertain delivery is reported to
+  the sender and never forwarded. Plain names still address sessions. In MCP use `agents` with
+  `op: master` and `lane` for assignments, or `op: send` with `lane` in place of `to`.
 - `board send <name|key> "<text>"` (#619) sends a message to any session on the board, this
   computer's or a node's, due now, waking it first if it sleeps. Claude Code and Codex get it while
   they work too, at the next step of the running turn, as your own mid-turn messages (#1677); an
@@ -2473,6 +2486,32 @@ an hour to sleep, when it is on). The board's entries are files, and the board k
 - A restart (`board restart`, "Restart" on the web board) is an entry too: see [Restart](#restart).
   So is a sleep once the session is free (`board sleep --when-free`): see
   [Several to sleep at once](#several-to-sleep-at-once).
+
+## Lane groups
+
+In Categories, give several lanes the same **Group** name (up to 40 characters), or clear the
+field to take a lane out. In `config.json` this is an optional `"group": "Garden"` on each lane.
+The web board shows the group where its first lane was. Its badge counts cards waiting for you,
+even while you have another group selected. Pick a group to show its lanes, then a lane to narrow
+the view, or All to clear it. The pick follows the name as lanes join or leave. While no lane
+has that name, the board shows All and remembers the group. When its lanes return (for example,
+after a node restarts), the group is selected again unless you picked something else in the
+meantime. Groups do not change Team sharing.
+
+The default layout keeps an open group and its categories in one frame. To put the categories
+below the groups, choose **Settings → Display → Groups and categories → Two rows**. The choice
+is saved in this browser. All in the upper row shows the entire board. All in the lower row
+shows every category in the open group. In Terminal style, digits count the upper tabs first,
+then the lower categories. The second All has no number.
+
+To keep a category visible beside any group or manual pick, right-click its tab and choose
+**Pin: in view with any group**, or check the same option in **Categories**. Pinned tabs
+come first after All. While a group or another category is selected, clicking a pinned tab
+or pressing its digit in Terminal style scrolls to its cards and briefly highlights them.
+The selection stays in place. To see the pinned category alone, right-click its tab and
+choose **Show only**. From All, the tab works like any other category. Choose **Unpin**
+to remove the pin. Pins are saved with the category on the main board (`"alwaysShow": true`).
+They do not change the saved filter, the group’s count or where a new session starts.
 
 ## Sub-lanes
 
@@ -4140,6 +4179,15 @@ counts, so the messages from before do not all turn up as news.
 agents" mutes every team thread at once: a muted thread raises no notification, counts nothing toward unread, and no
 session hears of it (#216's routing). Its messages still come in and stay readable, and when you
 unmute it what came in meanwhile and is not read counts again.
+
+**Hiding a topic.** A topic's row has a menu (the ⋯ button, a right click or the menu key) with
+"Hide from the list"; the note that follows has Undo. Hidden topics stand under a folded
+"Hidden (N)" row of their person, and each comes back from the same menu. An incoming message brings
+a topic back by itself, this board's own posts do not. A topic that is unread, open, has a draft or
+something waiting for the owner is never out of sight. Nothing is deleted or sent: the mark is kept
+on this board with the thread, and the other side sees no change. A general thread, the team chat
+and a channel cannot be hidden. The button beside a person folds all their topics into their row.
+Agents do the same with `board team hide <ref>` and `board team unhide <ref>`.
 
 **For agents and monitors.** Read only, in the board's words:
 

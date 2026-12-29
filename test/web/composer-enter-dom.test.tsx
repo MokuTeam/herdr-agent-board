@@ -163,15 +163,25 @@ const IDLE_ITEM = {
   sleeping: false,
 } as Item
 
-function CardChatHarness({ sent, withFile = false }: { sent: string[]; withFile?: boolean }) {
+function CardChatHarness({
+  sent,
+  withFile = false,
+  uploading = false,
+}: {
+  sent: string[]
+  withFile?: boolean
+  uploading?: boolean
+}) {
   const [text, setText] = useState(withFile ? 'Keep this draft' : '')
   const [hasFile, setHasFile] = useState(withFile)
   const messageRef = useRef<HTMLTextAreaElement>(null)
   const composer: ComposerControls = {
     text,
-    attachments: hasFile
-      ? [{ id: 1, name: 'notes.txt', size: 12, image: false, url: '', status: 'done', path: 'notes.txt' }]
-      : [],
+    attachments: uploading
+      ? [{ id: 2, name: 'new.txt', path: '', size: 5, image: false, url: '', status: 'uploading' }]
+      : hasFile
+        ? [{ id: 1, name: 'notes.txt', size: 12, image: false, url: '', status: 'done', path: 'notes.txt' }]
+        : [],
     sending: false,
     messageRef,
     input: setText,
@@ -357,6 +367,13 @@ test('dictation cancel replaces draft discard and keeps the selected text and fi
     expect(box.value).toBe('')
     expect(q('.attachments')?.textContent).not.toContain('notes.txt')
     expect(sent).toEqual([])
+    nextProbe = 'delay'
+    await typeInto(box, 'while waiting')
+    await click(q('.dictation-mic'))
+    await pressKey(box)
+    await act(async () => delayed?.(Response.json({ token: 'late' })))
+    expect(sent).toEqual(['while waiting'])
+    expect(q('[data-state="idle"]')).toBeTruthy()
   } finally {
     await unmount()
     Reflect.deleteProperty(dom.window.navigator, 'mediaDevices')
@@ -585,3 +602,257 @@ test('only a clean primary press and release on the chat background dismisses it
     await unmount()
   }
 })
+
+async function withVoice(
+  run: (voice: { start(): Promise<void>; finish(result?: Response): Promise<void>; posts: string[] }) => Promise<void>,
+) {
+  setPointer(false)
+  const marker = document.createElement('meta')
+  marker.name = 'board-local-dictation'
+  document.head.append(marker)
+  const posts: string[] = []
+  let capture: { onaudioprocess?: (event: unknown) => void } = {}
+  let respond: (r: Response) => void = () => {
+    throw new Error('No final request')
+  }
+  class Audio {
+    async resume() {}
+    async close() {}
+    createMediaStreamSource() {
+      return { connect() {} }
+    }
+    createAnalyser() {
+      return { getFloatTimeDomainData() {} }
+    }
+    createScriptProcessor() {
+      capture = {}
+      return Object.assign(capture, { connect() {}, disconnect() {} })
+    }
+  }
+  const fixtures = {
+    location: dom.window.location,
+    AudioContext: Audio,
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+    fetch: async (url: string, init?: RequestInit) => {
+      if (url !== '/api/local-dictation') {
+        if (init?.method === 'POST') posts.push(JSON.parse(String(init.body)).text)
+        return Response.json({ ok: true })
+      }
+      if (!init?.method) return Response.json({ token: 'fake', stream: true })
+      if (new Headers(init.headers).get('x-board-dictation-final') === '0') return Response.json({ text: 'first' })
+      return new Promise<Response>(resolve => {
+        respond = resolve
+      })
+    },
+  }
+  const previous = Object.getOwnPropertyDescriptors(g)
+  for (const [key, value] of Object.entries(fixtures))
+    Object.defineProperty(g, key, { value, writable: true, configurable: true })
+  Object.defineProperty(navigator, 'mediaDevices', {
+    configurable: true,
+    value: { getUserMedia: async () => ({ getTracks: () => [] }) },
+  })
+  try {
+    await run({
+      posts,
+      async start() {
+        await click(q('.dictation-mic'))
+        await act(async () =>
+          capture.onaudioprocess?.({ inputBuffer: { getChannelData: () => new Float32Array(2048) } }),
+        )
+      },
+      async finish(result = Response.json({ text: 'last words' })) {
+        await act(async () => respond(result))
+      },
+    })
+  } finally {
+    marker.remove()
+    Reflect.deleteProperty(navigator, 'mediaDevices')
+    for (const key of Object.keys(fixtures)) {
+      const old = previous[key]
+      if (old) Object.defineProperty(g, key, old)
+      else Reflect.deleteProperty(g, key)
+    }
+  }
+}
+
+test('Send waits for the last words once, Stop leaves them for Enter, silence keeps typed text', () =>
+  withVoice(async v => {
+    const sent: string[] = []
+    const close = await renderDom(<CardChatHarness sent={sent} />)
+    try {
+      const box = q('#message') as HTMLTextAreaElement
+      await typeInto(box, 'typed ')
+      await v.start()
+      await click(q('#composer .send'))
+      await pressKey(box)
+      expect(sent).toEqual([])
+      expect(q('.dictation-status')?.textContent).toContain('Sending')
+      await v.finish()
+      expect(sent).toEqual(['typed last words'])
+      await v.start()
+      await click(q('.dictation-mic'))
+      await v.finish()
+      expect(sent).toHaveLength(1)
+      await pressKey(box)
+      expect(sent).toEqual(['typed last words', 'last words'])
+      for (const typed of ['', 'typed']) {
+        await typeInto(box, typed)
+        await v.start()
+        await pressKey(box)
+        await v.finish(Response.json({ error: 'empty' }, { status: 422 }))
+        if (!typed) expect(q('[data-state="empty"]')).toBeTruthy()
+      }
+      expect(sent).toEqual(['typed last words', 'last words', 'typed'])
+    } finally {
+      await close()
+    }
+  }))
+
+test('recovery, pagehide, Escape and a changed side question never send', () =>
+  withVoice(async v => {
+    const sent: string[] = []
+    const { payload } = await import('./support/board.tsx')
+    const context = board({ ui: { open: SESSION_KEY }, data: payload({ aside: true, items: [IDLE_ITEM] }) })
+    const close = await renderDom(
+      <BoardContext.Provider value={context}>
+        <CardChatHarness sent={sent} />
+      </BoardContext.Provider>,
+    )
+    try {
+      const box = q('#message') as HTMLTextAreaElement
+      for (const reason of ['error', 'hide', 'cancel', 'aside']) {
+        await typeInto(box, 'typed ')
+        await v.start()
+        await pressKey(box)
+        if (reason === 'hide')
+          await act(async () => {
+            window.dispatchEvent(new Event('pagehide'))
+          })
+        if (reason === 'cancel') await pressKey(box, { key: 'Escape' })
+        if (reason === 'aside') await click(q('#aside-toggle'))
+        await v.finish(reason === 'error' ? Response.json({ error: 'timeout' }, { status: 500 }) : undefined)
+        expect(sent).toEqual([])
+        expect(v.posts).toEqual([])
+        if (reason === 'error' || reason === 'hide') expect(box.value).toBe('typed first')
+      }
+    } finally {
+      await close()
+    }
+  }))
+
+test('thread Enter sends the final text, changing the question or losing access cancels it', () =>
+  withVoice(async v => {
+    let update: (view: ThreadView, canEdit?: boolean) => void = () => {}
+    function Pane() {
+      const [state, set] = useState({ view: THREAD_VIEW, canEdit: true })
+      update = (view, canEdit = true) => set({ view, canEdit })
+      return (
+        <BoardContext.Provider value={board({ canEdit: state.canEdit })}>
+          <ThreadPane view={state.view} onOpen={() => {}} onBack={() => {}} />
+        </BoardContext.Provider>
+      )
+    }
+    const close = await renderDom(<Pane />)
+    try {
+      const box = q('.wt-foot textarea') as HTMLTextAreaElement
+      await v.start()
+      await pressKey(box)
+      await v.finish()
+      expect(v.posts).toEqual(['last words'])
+      const asked = { ...THREAD_VIEW, head: { ...THREAD_VIEW.head, status: 'owner' as const }, ask: 'one' }
+      for (const next of [asked, { ...asked, ask: 'two' }, null]) {
+        await v.start()
+        await click(q('.wt-foot [data-send]'))
+        await act(async () => update(next ?? THREAD_VIEW, !!next))
+        await v.finish()
+        expect(v.posts).toEqual(['last words'])
+        expect(box.value).toContain('last words')
+      }
+    } finally {
+      await close()
+    }
+  }))
+
+test('Team has no microphone even on a local voice page', () =>
+  withVoice(async () => {
+    const sent: string[] = []
+    const close = await renderDom(<TeamHarness sent={sent} initial="plain" />)
+    try {
+      expect(q('.dictation-mic')).toBeNull()
+      await pressKey(q('textarea'))
+      expect(sent).toEqual(['plain'])
+    } finally {
+      await close()
+    }
+  }))
+
+test('leaving a thread saves the partial only there and never retries the send', () =>
+  withVoice(async v => {
+    const pane = (view: ThreadView) => <ThreadPane view={view} onOpen={() => {}} onBack={() => {}} />
+    const view = { ...THREAD_VIEW, head: { ...THREAD_VIEW.head, id: 'draft', key: 'draft-2' } }
+    const close = await renderDom(pane(view))
+    await typeInto(q('.wt-foot textarea') as HTMLTextAreaElement, 'typed ')
+    await v.start()
+    await pressKey(q('.wt-foot textarea'))
+    await close()
+    const other = await renderDom(pane({ ...view, head: { ...view.head, id: 'other', key: 'other-3' } }))
+    await v.finish()
+    expect((q('.wt-foot textarea') as HTMLTextAreaElement).value).toBe('')
+    await other()
+    const restored = await renderDom(pane(view))
+    try {
+      expect((q('.wt-foot textarea') as HTMLTextAreaElement).value).toBe('typed first')
+      expect(v.posts).toEqual([])
+    } finally {
+      await restored()
+    }
+  }))
+
+test('a remote page has plain Enter and no local dictation', () =>
+  withVoice(async () => {
+    document.documentElement.setAttribute('data-remote', '')
+    const sent: string[] = []
+    const close = await renderDom(<CardChatHarness sent={sent} />)
+    try {
+      expect(q('.dictation-mic')).toBeNull()
+      await typeInto(q('#message') as HTMLTextAreaElement, 'plain')
+      await pressKey(q('#message'))
+      expect(sent).toEqual(['plain'])
+    } finally {
+      document.documentElement.removeAttribute('data-remote')
+      await close()
+    }
+  }))
+
+test('a new upload or a session change while waiting prevents the deferred send', () =>
+  withVoice(async v => {
+    const sent: string[] = []
+    let update: (value: string) => void = () => {}
+    function Panel() {
+      const [mode, set] = useState('')
+      update = set
+      return (
+        <BoardContext.Provider value={board({ ui: { open: mode === 'left' ? 'other' : SESSION_KEY } })}>
+          <CardChatHarness sent={sent} uploading={mode === 'upload'} />
+        </BoardContext.Provider>
+      )
+    }
+    const close = await renderDom(<Panel />)
+    try {
+      for (const mode of ['upload', 'left']) {
+        await act(async () => update(''))
+        const box = q('#message') as HTMLTextAreaElement
+        await typeInto(box, 'typed ')
+        await v.start()
+        await pressKey(box)
+        await act(async () => update(mode))
+        await v.finish()
+        expect(sent).toEqual([])
+        expect(box.value).toBe(mode === 'left' ? 'typed first' : 'typed last words')
+      }
+    } finally {
+      await close()
+    }
+  }))

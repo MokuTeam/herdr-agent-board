@@ -3,13 +3,16 @@
 // sessions writing at the same time never clobber each other. Keyed by the Claude session id,
 // which survives sleep and resume; agents without one are keyed by their pane. How a key's file is
 // called: key-files.ts.
+import { existsSync, mkdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { assignedKeys } from '../core/lane-roles.ts'
 import type { AskGrant } from '../core/owner-grants.ts'
 import { applyTodo, type Todo, type TodoOp, todosOf } from '../core/todos.ts'
 import type { Card } from '../core/types.ts'
 import { readClearMove } from './claude-clear-moves.ts'
-import { isRecord } from './json-store.ts'
+import { isRecord, readJson, replaceFile } from './json-store.ts'
 import { keyFiles } from './key-files.ts'
-import { cardsDir } from './paths.ts'
+import { cardsDir, configDir, stateDir } from './paths.ts'
 
 const files = keyFiles(
   cardsDir,
@@ -22,12 +25,42 @@ export function readCard(key: string): Card | null {
 }
 
 /** The project role is owned by the native card on the device running the session. */
-export function isProjectMaster(key: string): boolean {
+export function manuallyMarked(key: string): boolean {
   const seen = new Set<string>()
   while (!seen.has(key)) {
     if (readCard(key)?.teamMaster === true) return true
     const move = readClearMove(key)
     if (!move) return false
+    seen.add(key)
+    key = move.from
+  }
+  return false
+}
+
+// A node keeps the last protection set through an outage, including in the
+// separate wake process. Assignment never changes the manual Team mark.
+const assignedFile = () => join(stateDir(), 'assigned-lanes.json')
+export function saveAssignedKeys(keys: string[]) {
+  if (!keys.length && !existsSync(assignedFile())) return
+  mkdirSync(stateDir(), { recursive: true })
+  replaceFile(assignedFile(), JSON.stringify(keys))
+}
+export function localAssignments() {
+  const raw = readJson(join(configDir(), 'config.json'), isRecord)
+  if (raw?.node)
+    return new Set(
+      readJson(assignedFile(), (v): v is string[] => Array.isArray(v) && v.every(k => typeof k === 'string')) ?? [],
+    )
+  return assignedKeys(Array.isArray(raw?.categories) ? raw.categories : [])
+}
+export function isProjectMaster(key: string) {
+  if (manuallyMarked(key)) return true
+  const keys = localAssignments()
+  const seen = new Set<string>()
+  while (!seen.has(key)) {
+    if (keys.has(key)) return true
+    const move = readClearMove(key)
+    if (!move) break
     seen.add(key)
     key = move.from
   }

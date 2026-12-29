@@ -2,6 +2,7 @@
 // builds it; the web board reads it). One type for both sides, so they cannot drift apart.
 import type { AgyLimitWindow, BoardAgyLimits } from './agy-limits.ts'
 import type { BoardArchive } from './archive.ts'
+import type { BoardCodexLimit } from './codex-limits.ts'
 import type { DecisionsPayload } from './decisions.ts'
 import type { DeviceMarker } from './device-marker.ts'
 import type { FoldMode } from './fold-mode.ts'
@@ -24,6 +25,7 @@ import type { DialogStatus } from './workdesk-dialog.ts'
 
 /** A lane as the page shows it: the configured category or one a session picked. */
 export interface BoardCategory {
+  laneMaster?: import('./types.ts').LaneMaster
   id: string
   title: string
   /** The color as hex. */
@@ -33,6 +35,10 @@ export interface BoardCategory {
   paths: string[]
   configured: boolean
   fallback: boolean
+  /** A named pick in the web board's lane tabs (#1692). */
+  group?: string
+  /** Show alongside a pick on the web board (#1708). */
+  alwaysShow?: boolean
   /** The lane's usual profile, when the config gives it one. */
   profile?: string
   /** Words of its names marked everyday ones (#1676). */
@@ -48,6 +54,7 @@ export interface BoardCategory {
 
 /** A sub-lane as the page shows it (#1251). */
 export interface BoardSubLane {
+  laneMaster?: import('./types.ts').LaneMaster
   id: string
   title: string
   /** The color as hex: its own, else its lane's. */
@@ -71,7 +78,7 @@ export interface HousekeepingPayload {
   profiles?: boolean
 }
 
-export type { AgyLimitWindow, BoardAgyLimits }
+export type { AgyLimitWindow, BoardAgyLimits, BoardCodexLimit }
 
 /** Claude's usage windows from the board's status line or the usagebar cache. */
 export interface BoardLimits {
@@ -79,14 +86,6 @@ export interface BoardLimits {
   observedAt: number | null
   stale: boolean
   windows: LimitWindow[]
-}
-
-/** Observed Codex subscription quota for one local Codex home. */
-export interface BoardCodexLimit {
-  profile: 'default' | 'dedicated'
-  observedAt: number
-  stale: boolean
-  windows: { minutes: 300 | 10080; usedPercentage: number; resetsAt: number | null }[]
 }
 
 /** A Claude profile (a config folder sessions run in, core/profiles.ts) as the page shows it. */
@@ -141,6 +140,7 @@ export interface BoardPayload {
    * node. Omitted when agy is not installed anywhere; null when installed with no reading yet.
    */
   agyLimits?: BoardAgyLimits | null
+  /** Codex usage windows (#1278), the freshest reading of each Codex home here or on a node (#1710). Omitted without one. */
   codexLimits?: BoardCodexLimit[]
   items: Item[]
   launches: LaunchView[]

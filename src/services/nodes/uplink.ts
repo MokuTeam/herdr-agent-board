@@ -25,16 +25,18 @@
 // Made by server/app.ts only once config.json has `nodes`.
 
 import { createHash } from 'node:crypto'
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { readCard } from '../../adapters/cards.ts'
 import { claimReply, isReply, peekReply, releaseReply, spendReply } from '../../adapters/closed-store.ts'
 import { readProfilesConfig } from '../../adapters/config-file.ts'
+import { readAttachment } from '../../adapters/incoming.ts'
 import { isRecord } from '../../adapters/json-store.ts'
 import { createDeviceStore, type DeviceStore } from '../../adapters/node-store.ts'
 import { markedNote } from '../../adapters/owner-services.ts'
 import { pace, pause } from '../../adapters/pacing.ts'
+import { stateDir } from '../../adapters/paths.ts'
 import { currentPresence, setPresence } from '../../adapters/presence-store.ts'
 import { addEntry, getEntry, listEntries, removeEntry } from '../../adapters/schedule-store.ts'
 import { postUpload } from '../../adapters/send-files.ts'
@@ -472,10 +474,31 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
     return masterPath
   }
 
-  const threadFileResolver = (device: string) => {
+  const threadFileResolver = (device: string, session?: string) => {
     const deadline = Date.now() + 6_000
     return (file: ThreadFile, masterPath: string) => {
       const left = deadline - Date.now()
+      if (session) {
+        const link = o.links.link(device)
+        if (!link || left < 500) throw new Error('attachment unavailable')
+        const bytes = readAttachment(masterPath, stateDir())
+        if (bytes.length !== file.size) throw new Error('attachment unavailable')
+        const sha = createHash('sha256').update(bytes).digest('hex')
+        return postUpload(
+          (p, init) => link.fetch(p, init),
+          '/api/upload',
+          file.name,
+          bytes,
+          {
+            'x-sha256': sha,
+            'x-incoming-session': session,
+          },
+          Math.min(FILE_MS, left),
+        ).then(result => {
+          if (!result.ok || !result.incoming) throw new Error('attachment unavailable')
+          return result.path
+        })
+      }
       return left < 500
         ? Promise.resolve(masterPath)
         : pushThreadFile(device, file, masterPath, Math.min(FILE_MS, left))
@@ -592,7 +615,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
 
   /** What of a node's commands a closed session keeps: its own card, reminders, threads and messages. */
   const closedMay = (call: UplinkCall): boolean =>
-    ['send', 'thread', 'ask', 'workdesk'].includes(call.cmd) ||
+    ['send', 'lane-send', 'thread', 'ask', 'workdesk'].includes(call.cmd) ||
     (['remind', 'every', 'unschedule'].includes(call.cmd) && !call.argv.includes('--session'))
 
   /** The call run, or null when a file it names could not be had for now. */
@@ -610,6 +633,12 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
         const stands = !!who && confirmPermits(who.key, call.argv)
         return { code: stands ? 0 : 1, out: [], err: [] }
       }
+      case 'lane-master': {
+        const { runLaneMaster } = await import('../lane-master.ts')
+        return runLaneMaster(call.argv, nodeKey(id, call.session), visibleItems())
+      }
+      case 'lane-send':
+        return sendFrom(id, call, shut)
       case 'send': {
         // An answer to an address (#1642): one send at a time goes by it, and only one that was taken
         // uses it up.
@@ -826,7 +855,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
         err: l => err.push(l),
         sendOut: (thread, entry) => sendOut(thread, entry),
         ...((sub === 'show' || sub === 'brief') && {
-          resolveFile: threadFileResolver(id),
+          resolveFile: threadFileResolver(id, shut ? call.session : undefined),
         }),
         ...(verdictSelf && { self: verdictSelf }),
         ...(cases && { cases }),
@@ -976,6 +1005,29 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
     const parsed = parseSendArgs(call.argv)
     if ('error' in parsed) return failed(parsed.error)
     const own = nodesConfig(o.cfg.nodes, hostname())?.id ?? ''
+    if (parsed.lane || call.cmd === 'lane-send') {
+      if (!parsed.lane || call.cmd !== 'lane-send' || !item) return failed('Unavailable lane address')
+      const { queueLane } = await import('../lane-master.ts')
+      let attachments: string[] = []
+      if (call.files.length) {
+        const [f] = call.files
+        if (!f || call.files.length !== 1 || f.size > MAX_UPLOAD) return failed('Invalid files')
+        const bytes = await pullBytes(id, call.id, f, MAX_UPLOAD)
+        if (bytes === null) return null
+        if (!(bytes instanceof Uint8Array)) return failed(bytes.error)
+        const result = storeUploadBytes(bytes, 'send.tar', { unpack: true })
+        if (!result.ok || !result.paths?.length || result.paths.some(p => !lstatSync(p).isFile()))
+          return failed('Attachment unavailable')
+        attachments = result.paths
+      }
+      const offline = new Set(
+        o.links
+          .view?.()
+          .devices.filter(d => !online(d.id))
+          .map(d => d.id) ?? [],
+      )
+      return queueLane(parsed.to, parsed.message, key, visibleItems(), own, offline, !!shut, attachments)
+    }
     // A closed session's answer to the address it was given (#1642).
     const answers = peekReply(parsed.to, key)
     const all = targetsOf(visibleItems(), own)
@@ -991,8 +1043,10 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
     const make = (msg: string) => planSend({ targets, to, message: msg, from, own, now })
     let plan = make(parsed.message)
     if ('error' in plan) return failed(plan.error)
+    const incoming = parsed.files.length && o.find(plan.target.key)?.closed
+    let attachments: string[] | undefined
     if (parsed.files.length) {
-      if (plan.target.device === id) {
+      if (!incoming && plan.target.device === id) {
         plan = make(appendSendFiles(parsed.message, parsed.files))
       } else {
         const msgErr = checkSendFilesMessage(parsed.message)
@@ -1000,8 +1054,8 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
         const [f] = call.files
         if (call.files.length !== 1 || !f) return failed('files do not match the call')
         if (f.size > MAX_UPLOAD) return failed(sendTooBig(f.size))
-        const targetLink = plan.target.device !== null ? o.links.link(plan.target.device) : null
-        if (plan.target.device !== null && targetLink?.state().state !== 'online')
+        const targetLink = !incoming && plan.target.device !== null ? o.links.link(plan.target.device) : null
+        if (!incoming && plan.target.device !== null && targetLink?.state().state !== 'online')
           return failed(`node ${plan.target.device} is offline: files could not be delivered`)
         const bytes = await pullBytes(id, call.id, f, MAX_UPLOAD)
         if (bytes === null) return null
@@ -1017,7 +1071,11 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
             )
           : storeUploadBytes(bytes, 'send.tar', { unpack: true })
         if (!res.ok) return failed(res.error)
-        plan = make(appendSendFiles(parsed.message, res.paths ?? [res.path], res.path))
+        if (incoming) {
+          if (!res.paths?.length || res.paths.some(p => !lstatSync(p).isFile())) return failed('attachment unavailable')
+          attachments = res.paths
+          Object.assign(plan.entry, { attachments })
+        } else plan = make(appendSendFiles(parsed.message, res.paths ?? [res.path], res.path))
         if ('error' in plan && !targetLink) rmSync(res.path, { recursive: true, force: true })
       }
       if ('error' in plan) return failed(plan.error)
@@ -1032,6 +1090,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
       const r = await (o.sendUrgent ?? deliverUrgent)({
         target: plan.target,
         prompt,
+        ...(attachments && { attachments }),
         port,
         offline: offlineOf(targets),
       })
@@ -1062,12 +1121,16 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
   async function agentsRun(argv: readonly string[], selfKey?: string): Promise<UplinkResult> {
     const { agentViewsOf, formatAgentLines, targetsOf } = await import('../../core/agent-send.ts')
     const own = nodesConfig(o.cfg.nodes, hostname())?.id ?? ''
-    const targets = targetsOf(visibleItems(), own)
+    const items = visibleItems()
+    const targets = targetsOf(items, own)
     const offline = offlineOf(targets)
     // One view a line (#639): a result's line is cut at RESULT_LINE_MAX, which one array of a
     // few hundred cards would pass; the lines joined are the same JSON array.
     if (argv.includes('--json')) {
-      const views = agentViewsOf(targets, { ...(selfKey && { selfKey }), offline }).map(v => JSON.stringify(v))
+      const closed = new Set(items.filter(item => item.closed).map(item => item.key))
+      const views = agentViewsOf(targets, { ...(selfKey && { selfKey }), offline }).map(v =>
+        JSON.stringify(closed.has(v.key) ? { ...v, closed: true } : v),
+      )
       return { code: 0, out: ['[', ...views.map((v, i) => (i < views.length - 1 ? `${v},` : v)), ']'], err: [] }
     }
     const lines = formatAgentLines(targets, { ...(selfKey && { selfKey }), own, offline, now: Date.now() })
@@ -1173,7 +1236,19 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
     const why = teamRefusal(call.argv)
     if (why) return refused(why)
     const [op = '', ...more] = call.argv
-    const agentOp = ['post', 'reply', 'react', 'thread', 'drafts', 'assign', 'release', 'listen', 'loop'].includes(op)
+    const agentOp = [
+      'post',
+      'reply',
+      'react',
+      'thread',
+      'drafts',
+      'assign',
+      'release',
+      'hide',
+      'unhide',
+      'listen',
+      'loop',
+    ].includes(op)
     const inboxOp = op === 'inbox' || op === 'wait'
     const folder = join(store.dir(id), 'uplink', call.id)
     try {

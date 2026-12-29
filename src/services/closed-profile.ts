@@ -6,8 +6,10 @@ import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import tty from 'node:tty'
 import { readCard } from '../adapters/cards.ts'
-import { inspectConfigFile, readProfilesConfig } from '../adapters/config-file.ts'
+import { type ConfigFileState, inspectConfigFile, readProfilesConfig } from '../adapters/config-file.ts'
+import { paneProcesses } from '../adapters/herdr.ts'
 import { launchDir } from '../adapters/paths.ts'
 import { realProcSys } from '../adapters/pi-processes.ts'
 import { run } from '../adapters/process.ts'
@@ -19,6 +21,7 @@ import { isOwnerServiceKey } from '../core/owner-services.ts'
 import type { Profile } from '../core/profiles.ts'
 import type { Config } from '../core/types.ts'
 import { paneInfo } from './launch/spawn-agent.ts'
+import { pendingWake, retryWake, takeWake, WAKE_UNVERIFIED } from './wake/permit.ts'
 
 /**
  * Set by the board's MCP server on the commands it runs (entrypoints/mcp-http.ts): the agent the
@@ -40,18 +43,20 @@ async function parentsOf(): Promise<Map<number, number>> {
  * The profile folders a process this one descends from is registered in (sessions/<pid>.json): a
  * command that dropped its session id and CLAUDE_CONFIG_DIR still came from that profile.
  */
-async function ancestors(profiles: readonly Profile[]): Promise<{ dir: string; session: string }[]> {
+async function ancestors(profiles: readonly Profile[]) {
+  const pids: number[] = []
   const parents = await parentsOf()
   const found: { dir: string; session: string }[] = []
   let pid = process.ppid
   for (let i = 0; i < DEPTH && pid > 1; i++) {
+    if (parents.has(pid)) pids.push(pid)
     for (const p of profiles) {
       const file = join(p.dir, 'sessions', `${pid}.json`)
       if (existsSync(file)) found.push({ dir: p.dir, session: registeredSession(file) })
     }
     pid = parents.get(pid) ?? 0
   }
-  return found
+  return { found, pids }
 }
 
 /** The session id a registry file names; '' when it does not say. */
@@ -100,6 +105,9 @@ export interface ClosedProbe {
   env?: Readonly<Record<string, string | undefined>>
   /** The session, where the caller has it from its hook input. */
   session?: string
+  /** Only the CLI supplies the original words of a resume. */
+  resume?: readonly string[]
+  onWake?: (state: ConfigFileState) => void
   /** What herdr says of a pane, asked only when the env names no session. */
   paneOf?: (pane: string) => Promise<PaneFacts | undefined>
 }
@@ -110,7 +118,18 @@ export interface ClosedProbe {
  * command run by the board's MCP server is named by that server.
  */
 export async function closedView(o: ClosedProbe): Promise<ClosedView | null> {
-  if (!hasClosedProfile(readProfilesConfig())) return null
+  const attempt = () => probe(o)
+  const result = await attempt()
+  if (result !== undefined) return result
+  const pane = (o.env ?? process.env).HERDR_PANE_ID
+  if (!pane || !o.resume) throw new Error(WAKE_UNVERIFIED)
+  return retryWake(pane, o.resume, attempt)
+}
+
+/** Undefined means a wake could not be verified, never permission to start. */
+async function probe(o: ClosedProbe): Promise<ClosedView | null | undefined> {
+  const state = inspectConfigFile()
+  if (!hasClosedProfile(readProfilesConfig(state))) return null
   const env = o.env ?? process.env
   const profiles = loadProfiles()
   const pane = env.HERDR_PANE_ID
@@ -132,7 +151,7 @@ export async function closedView(o: ClosedProbe): Promise<ClosedView | null> {
       : env.PI_CODING_AGENT
         ? 'pi'
         : [via === '1' ? '' : via, paneAgent].find(a => a && a !== 'claude') || null
-  const from = await ancestors(profiles).catch(() => [])
+  const { found: from, pids } = await ancestors(profiles).catch(() => ({ found: [], pids: [] as number[] }))
   const shutDirs = new Set(profiles.filter(p => p.closed === true).map(p => p.dir))
   const shutFrom = from.filter(a => shutDirs.has(a.dir))
   const registered = shutFrom[0]?.session ?? ''
@@ -150,8 +169,24 @@ export async function closedView(o: ClosedProbe): Promise<ClosedView | null> {
     ancestorDirs: from.map(a => a.dir),
   })
   if (!closed) return null
-  // config.json does not read: a session of a closed profile gets nothing until it does.
+  if (o.resume && state.kind === 'invalid') return undefined
+  // The pane id alone is the caller's word. Its shell must actually be above this process.
+  // A registered closed ancestor (even one with no readable id) never gets to take the mark.
   const unreadable = inspectConfigFile().kind === 'invalid'
+  if (o.resume && pane && !viaMcp && !shutFrom.length && tty.isatty(0) && tty.isatty(1)) {
+    const mark = pendingWake(pane, o.resume)
+    if (mark) {
+      if (unreadable || !pids.length) return undefined
+      const there = await paneProcesses(pane, 2000).catch(() => null)
+      if (pendingWake(pane, o.resume) !== mark) throw new Error(WAKE_UNVERIFIED)
+      if (!there) return undefined
+      if (pids.includes(there.shell) && takeWake(pane, o.resume)) {
+        o.onWake?.(state)
+        return null
+      }
+    }
+  }
+  // config.json does not read: a session of a closed profile gets nothing until it does.
   const lane = (typeof card?.category === 'string' && card.category) || categoryFor(o.cfg as Config, o.cwd) || null
   const view: ClosedView = { self: key, profile: closed.profile, lane }
   if (unreadable) return { ...view, stranger: true }
