@@ -782,20 +782,28 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
       const last = Array.isArray(log) ? log.find(e => e?.key === key) : undefined
       return last?.result === 'removed' || last?.result === 'closed'
     },
-    async agyReceipt(key, digest) {
+    async agyReceipt(key, digest, window) {
       const at = parseNodeKey(key)
-      if (!at || deviceState(at.device) !== 'online') return
+      const state = at && deviceState(at.device)
+      if (!at || state !== 'online') return window && state !== 'offline' ? false : undefined
       const link = app.links.link(at.device)
       if (!link) return
+      const now = Date.now()
       const res = await forward(
         at.device,
         link,
         AGY_CONTINUATION_RECEIPT,
-        jsonInit({ session: at.key, digest }),
+        jsonInit({
+          session: at.key,
+          digest,
+          ...(window && { age: now - window.at, ...(window.until !== undefined && { until: now - window.until }) }),
+        }),
         undefined,
         AbortSignal.timeout(sendMs()),
       )
       const answer = await answerOf(res)
+      // Earlier nodes search the entire conversation. An older equal input proves nothing here.
+      if (window && !isOffline(res) && (!res.ok || !isRecord(answer) || answer.windowed !== true)) return false
       return res.ok && isRecord(answer) ? answer.found === true : undefined
     },
     async codexReceipt(key, { session, digest, at: typedAt, until }) {
@@ -876,7 +884,11 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
         }
       }
       const verifyDelivery = o.verifyDelivery === true && isCodexItem(item) && !item.day
-      const uncertain = { ok: false, deliveryUnknown: true, error: t('err.codexDeliveryUnknown') } as const
+      const uncertain = {
+        ok: false,
+        deliveryUnknown: true,
+        error: t(isAgyItem(item) ? 'err.agyDeliveryUnknown' : 'err.codexDeliveryUnknown'),
+      } as const
       const limit = AbortSignal.timeout(Math.min(sendMs(), o.continuationBudgetMs ?? Infinity))
       const res = await forward(
         at.device,
@@ -904,10 +916,13 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
       )
       const answer = await answerOf(res)
       if (o.lane && isRecord(answer) && answer.deliveryUnknown === true) return uncertain
-      if (res.ok && isRecord(answer) && answer.ok === true)
+      if (res.ok && isRecord(answer) && answer.ok === true) {
+        // An older agy node acknowledges only with ok. Keep its answer during rolling updates.
+        if (isAgyItem(item) && answer.agyDeliveryConfirmed === false) return uncertain
         return !verifyDelivery || answer.codexDeliveryConfirmed === true ? { ok: true } : uncertain
+      }
       if (
-        (verifyDelivery || agy) &&
+        (verifyDelivery || agy || isAgyItem(item)) &&
         (limit.aborted || res.status >= 500 || (isRecord(answer) && answer.deliveryUnknown === true))
       )
         return uncertain

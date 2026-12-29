@@ -50,9 +50,10 @@ import { doorMaster } from '../node-listener.ts'
 
 /** How much earlier than the master's `age` says a message counts as typed: the time its question may have taken. */
 const RECEIPT_MARGIN_MS = 2000
+const ago = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
 
 export interface NodeDoorSources {
-  agyInputAt?: (session: string, digest: string) => number | undefined
+  agyInputAt?: (session: string, digest: string, since?: number, until?: number) => number | undefined
   /** Whether a Codex session of this node took in what was typed then (#1151, services/codex-delivery.ts). */
   codexTook?: (typed: CodexTyped) => boolean
   /** The Codex in a pane of this node now (#1407, adapters/herdr.ts codexIn). */
@@ -215,16 +216,22 @@ export function nodeDoorRoutes(o: NodeDoorSources): Route[] {
       method: 'POST',
       path: AGY_CONTINUATION_RECEIPT,
       async handle(_req, ctx) {
-        const { session, digest } = await ctx.body()
+        const { session, digest, age, until } = await ctx.body()
         if (
           !o.agyInputAt ||
+          (age !== undefined && !ago(age)) ||
+          (until !== undefined && (!ago(until) || age === undefined)) ||
           typeof session !== 'string' ||
           !isAgySession(session) ||
           typeof digest !== 'string' ||
           !/^[a-f0-9]{64}$/.test(digest)
         )
           return json(400, { error: 'invalid Antigravity receipt query' })
-        return json(200, { found: o.agyInputAt(session, digest) !== undefined })
+        // A continuation carries a unique id. A reminder may repeat the same text, so fence it by time.
+        if (age === undefined) return json(200, { found: o.agyInputAt(session, digest) !== undefined })
+        const now = Date.now()
+        const input = o.agyInputAt(session, digest, now - age, ago(until) ? now - until : undefined)
+        return json(200, { found: input !== undefined, windowed: true })
       },
     },
     {
@@ -234,7 +241,6 @@ export function nodeDoorRoutes(o: NodeDoorSources): Route[] {
         // `age`, `until`: how many ms ago the master sent it, and the same text once more. This node's own
         // clock says when that was, as it wrote the rollout.
         const { session, digest, age, until } = await ctx.body()
-        const ago = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
         if (
           !o.codexTook ||
           typeof session !== 'string' ||

@@ -111,6 +111,8 @@ describe('AgyHome adapter (adapters/agy-home.ts)', () => {
     copyFileSync(path, join(dir, `${OTHER}.db`))
     const before = readFileSync(path)
     expect(home.userInputAt(ID, digest(text), at - 1)).toBe(at)
+    expect(home.userInputAt(ID, digest(text), at - 1, at)).toBeUndefined()
+    expect(home.userInputAt(ID, digest(text), at, at + 1)).toBe(at)
     expect(home.userInputAt(ID, digest(text.replaceAll('\r\n', '\n')), at - 1)).toBeUndefined()
     expect(home.userInputAt(ID, digest(text.trim()), at - 1)).toBeUndefined()
     expect(home.userInputAt(ID, digest(text), at + 1)).toBeUndefined()
