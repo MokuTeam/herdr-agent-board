@@ -10,6 +10,7 @@ import type { CategoryEdit } from './CategoryRow.tsx'
 
 export interface CategoryDraftProps {
   color: Swatch
+  part?: boolean | undefined
   disabled: boolean
   edit: CategoryEdit
   /** Made: the form goes, the toast says so, the new lane lights up in the list. */
@@ -17,7 +18,7 @@ export interface CategoryDraftProps {
   onCancel(): void
 }
 
-export function CategoryDraft({ color, disabled, edit, onCreated, onCancel }: CategoryDraftProps) {
+export function CategoryDraft({ color, part, disabled, edit, onCreated, onCancel }: CategoryDraftProps) {
   const [title, setTitle] = useState('')
   const [id, setId] = useState('')
   // An id typed by hand stays; until then it follows the title.
@@ -38,6 +39,7 @@ export function CategoryDraft({ color, disabled, edit, onCreated, onCancel }: Ca
   return (
     <CategoryDraftView
       color={color}
+      part={part}
       title={title}
       id={id}
       disabled={disabled}
@@ -76,6 +78,7 @@ export interface DraftHandlers {
 
 export interface CategoryDraftViewProps {
   color: Swatch
+  part?: boolean | undefined
   title: string
   id: string
   disabled: boolean
@@ -84,7 +87,7 @@ export interface CategoryDraftViewProps {
 }
 
 /** The form as drawn for what is typed in it. */
-export function CategoryDraftView({ color, title, id, disabled, titleRef, on }: CategoryDraftViewProps) {
+export function CategoryDraftView({ color, part, title, id, disabled, titleRef, on }: CategoryDraftViewProps) {
   const t = useT()
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: Enter and Escape anywhere in the form, its buttons too, as before
@@ -93,7 +96,8 @@ export function CategoryDraftView({ color, title, id, disabled, titleRef, on }: 
         <span className="swatch" />
         <input
           className="cat-title draft-title"
-          placeholder={t('cat.newTitle')}
+          placeholder={t(part ? 'sub.addLabel' : 'cat.newTitle')}
+          aria-label={part ? t('sub.addLabel') : undefined}
           spellCheck={false}
           value={title}
           disabled={disabled}

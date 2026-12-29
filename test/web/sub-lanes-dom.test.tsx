@@ -1,7 +1,7 @@
 // Sub-lanes on a real DOM (jsdom, #1251): a sub-lane's head folds its whole band and
 // this browser keeps it, a click again unfolds it; the list of a lane's sub-lanes in the categories
 // panel (what delete, add, rename and a swatch send; opened at them, their new field has the focus;
-// each one's folders, added with the lane's "+ folder" and taken off by ×, #1315); Settings' switch.
+// each one's folders, added with the lane's "+ folder" and taken off by ×, #1315); no switch in Settings.
 // With the switch off, neither the board nor the panel has any.
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test'
 import { JSDOM } from 'jsdom'
@@ -454,6 +454,29 @@ describe('the categories panel', () => {
     <CategoriesPanel open={false} focus={focus} onClose={() => {}} onOpen={() => {}} />
   )
 
+  test('a project offers the first part unless explicitly disabled, parts move only within the project', async () => {
+    for (const disabled of [false, true]) {
+      const page = await mount(list(null), { ...off(), ...(disabled && { subLanes: false }) })
+      await page.click('.cat-project .cat-more')
+      expect(page.all('.cat-add-part')).toHaveLength(disabled ? 0 : 1)
+      if (!disabled) {
+        const calls = answers()
+        await page.click('.cat-add-part')
+        await type(page.one('.draft-title'), 'New part')
+        await key(page.one('.draft-title'), 'Enter')
+        expect(sent(calls)[0]?.[3]).toEqual({ op: 'sub-create', id: 'acme', sub: 'new-part', title: 'New part' })
+      }
+      await act(async () => page.root.unmount())
+    }
+    const page = await mount(list(null), on())
+    const calls = answers()
+    await page.click('[data-sub="api"] .cat-more')
+    expect(page.all('.cat-add-part,.cat-move-hint,.cat-earlier,.cat-actions [aria-pressed]')).toHaveLength(0)
+    await page.click('.cat-up')
+    expect(sent(calls)[0]?.[3]).toEqual({ op: 'sub-move', id: 'acme', sub: 'api', before: 'web' })
+    await act(async () => page.root.unmount())
+  })
+
   test('category delivery hint needs a role, including a backup alone on a sub-lane', async () => {
     const data = on()
     const cleared = { by: 'owner', at: 50 }
@@ -520,8 +543,8 @@ describe('the categories panel', () => {
     ]
     const page = await mount(list(), data)
     const calls = answers([200, { ok: true, at: 50 }])
-    expect(page.all('.cat-sub-role .cat-recipient').map(e => e.textContent)).toEqual(['Sun', 'Snow'])
-    await page.click('.cat-sub-role .cat-more')
+    expect(page.all('.cat-part .cat-recipient').map(e => e.textContent)).toEqual(['Sun', 'Snow'])
+    await page.click('.cat-part .cat-more')
     await page.click('.cat-pick-master')
     const groups = () =>
       page
@@ -628,39 +651,47 @@ describe('the categories panel', () => {
   test('each sub-lane with its count; delete asks first, then sends, its sessions back to the lane', async () => {
     const toasts: string[] = []
     const page = await mount(list(), on(), toasts)
-    const row = '.cat-row[data-id="acme"] .sub-row[data-sub="web"]'
-    expect(page.all('.cat-row[data-id="acme"] .sub-row').map(el => el.dataset.sub)).toEqual(['web', 'api', 'ops'])
-    expect(page.one(`${row} .sub-n`).textContent).toBe('2 sessions')
-    expect(page.one('.sub-row[data-sub="ops"] .sub-n').textContent).toBe('empty')
+    const row = '.cat-project[data-id="acme"] .cat-part[data-sub="web"]'
+    await page.click(`${row} .cat-summary`)
+    expect(page.all('.cat-project[data-id="acme"] .cat-part').map(el => el.dataset.sub)).toEqual(['web', 'api', 'ops'])
+    expect(page.one(`${row} .cat-count`).textContent).toBe('2 sessions')
+    expect(page.one('.cat-part[data-sub="ops"] .cat-count').textContent).toBe('empty')
     const calls = answers()
-    await page.click(`${row} .sub-del`)
-    expect(page.one(row).dataset.confirm).toBe('1')
-    expect(page.one(`${row} .sub-del`).textContent).toBe('Delete? 2 sessions go back to the lane')
+    await page.click(`${row} .cat-del`)
+    expect(page.one(`${row} .cat-row`).dataset.confirm).toBe('1')
+    expect(page.one(`${row} .cat-del`).textContent).toBe('Delete? 2 sessions go back to the lane')
     expect(calls).toEqual([])
-    await page.click(`${row} .sub-del`)
+    await page.click(`${row} .cat-del`)
     expect(sent(calls)).toEqual([['/api/categories', 'POST', '1', { op: 'sub-delete', id: 'acme', sub: 'web' }]])
-    expect(toasts).toEqual(['Sub-lane “Web” deleted'])
+    expect(toasts).toEqual(['Part “Web” deleted'])
     await act(async () => page.root.unmount())
   })
 
   test('add, rename and recolor send the sub-lane ops', async () => {
     const page = await mount(list(), on())
     const calls = answers()
-    const add = page.one('.cat-row[data-id="acme"] .sub-add')
+    await page.click('.cat-project .cat-more')
+    await page.click('.cat-add-part')
+    const add = page.one('.draft-title')
     await type(add, 'Mobile App')
     await key(add, 'Enter')
-    const name = page.one('.sub-row[data-sub="api"] .sub-name')
+    await page.click('.cat-part[data-sub="api"] .cat-more')
+    await page.click('.cat-rename')
+    await act(() => Bun.sleep(35))
+    const name = page.one('.cat-part[data-sub="api"] .cat-title')
+    expect(document.activeElement).toBe(name)
     await type(name, 'Backend ')
     await act(async () => name.blur())
-    await page.click('.sub-row[data-sub="ops"] .sub-swatch')
-    await page.click('.sub-row[data-sub="ops"] .palette .sw[data-color="green"]')
+    await page.click('.cat-part[data-sub="ops"] .cat-summary')
+    await page.click('.cat-part[data-sub="ops"] .swatch')
+    await page.click('.cat-part[data-sub="ops"] .palette .sw[data-color="green"]')
     expect(sent(calls)).toEqual([
       ['/api/categories', 'POST', '1', { op: 'sub-create', id: 'acme', sub: 'mobile-app', title: 'Mobile App' }],
       ['/api/categories', 'POST', '1', { op: 'sub-update', id: 'acme', sub: 'api', title: 'Backend' }],
       ['/api/categories', 'POST', '1', { op: 'sub-update', id: 'acme', sub: 'ops', color: 'green' }],
     ])
-    expect((add as HTMLInputElement).value).toBe('')
-    expect(page.one('.sub-row[data-sub="ops"]').style.getPropertyValue('--sub')).toBe('#34C759')
+    expect(page.all('.draft-title')).toHaveLength(0)
+    expect(page.one('.cat-part[data-sub="ops"] .cat-row').style.getPropertyValue('--lane')).toBe('#34C759')
     await act(async () => page.root.unmount())
   })
 
@@ -672,8 +703,8 @@ describe('the categories panel', () => {
     await key(field, 'Enter')
     await settle()
   }
-  const WEB = '.cat-row[data-id="acme"] .sub-row[data-sub="web"]'
-  const API = '.cat-row[data-id="acme"] .sub-row[data-sub="api"]'
+  const WEB = '.cat-project[data-id="acme"] .cat-part[data-sub="web"]'
+  const API = '.cat-project[data-id="acme"] .cat-part[data-sub="api"]'
   /** Acme with its folder (`at`), Web with one inside it, API with none, and one only cards name. */
   const withFolders = (at = '/work/acme', web = '/work/acme/web'): BoardPayload => {
     const data = on()
@@ -707,7 +738,7 @@ describe('the categories panel', () => {
     const calls = answersWithFolders({ '/work/acme/zevra': '/work/acme/Zevra' })
     const page = await mount(list(), withFolders())
     // As the lane's field: the path, its mark and Browse, the list under it; named for its sub-lane.
-    const field = page.one(`${WEB} .sub-paths .cat-folder input[name="cwd"]`) as HTMLInputElement
+    const field = page.one(`${WEB} .cat-sub .cat-folder input[name="cwd"]`) as HTMLInputElement
     expect([field.className, field.placeholder, field.getAttribute('aria-label')]).toEqual([
       'path-add',
       '+ folder, Enter',
@@ -719,7 +750,7 @@ describe('the categories panel', () => {
     ).toHaveLength(4)
     expect(page.one(`${API} input[name="cwd"]`).getAttribute('aria-label')).toBe('Add a folder to “API”')
     // One only cards name has no folders, so no field either.
-    expect(page.all('.sub-row[data-sub="mob"] input[name="cwd"], .sub-row[data-sub="mob"] .sub-paths')).toEqual([])
+    expect(page.all('.cat-part[data-sub="mob"] input[name="cwd"], .cat-part[data-sub="mob"] .cat-folder')).toEqual([])
     expect(page.all(`${WEB} .path > span`).map(el => el.textContent)).toEqual(['/work/acme/web'])
 
     await enter(field, '/work/acme/zevra')
@@ -755,9 +786,13 @@ describe('the categories panel', () => {
       const pop = page.one(`${row} .folder-pop`)
       return pop.hidden ? null : [...pop.querySelectorAll('.pop-name')].map(el => el.textContent)
     }
-    await act(async () => page.one(`${WEB} input[name="cwd"]`).focus())
+    await page.click(`${WEB} .cat-more`)
+    await page.click('.cat-folders')
+    await act(() => Bun.sleep(35))
+    expect(document.activeElement).toBe(page.one(`${WEB} input[name="cwd"]`))
     expect(offered(WEB)).toEqual(['zevra'])
     // The lane's own field leaves out its own folder alone, as before.
+    await page.click('.cat-project .cat-summary')
     await act(async () => page.one('.cat-row[data-id="acme"] > .cat-sub input[name="cwd"]').focus())
     expect(offered('.cat-row[data-id="acme"] > .cat-sub')?.sort()).toEqual(['api', 'web', 'zevra'])
     expect(calls).toEqual([])
@@ -817,7 +852,7 @@ describe('the categories panel', () => {
     await enter(api, 'c:/work/ACME/')
     expect([note(), api.value]).toEqual(["Already the lane's folder", 'c:/work/ACME/'])
     await enter(api, 'C:\\WORK\\zevra')
-    expect([note(), api.value]).toEqual(['Already the folder of sub-lane “Web”', 'C:\\WORK\\zevra'])
+    expect([note(), api.value]).toEqual(['Already the folder of part “Web”', 'C:\\WORK\\zevra'])
     expect(calls).toEqual([])
     // A folder inside the lane's: the sub-lane's, as the server resolved it.
     await enter(api, 'c:\\work\\acme\\portal')
@@ -828,12 +863,15 @@ describe('the categories panel', () => {
     await leave(page)
   })
 
-  test("opened at a lane's sub-lanes (its menu's Sub-lanes…): their new field has the focus; off, none at all", async () => {
+  test('Add a part opens the draft with focus. No draft on a plain opening', async () => {
     const page = await mount(list({ id: 'acme', part: 'subs' }), on())
-    expect(dom.window.document.activeElement).toBe(page.one('.cat-row[data-id="acme"] .sub-add'))
+    await act(async () => {
+      await Bun.sleep(45)
+    })
+    expect(dom.window.document.activeElement).toBe(page.one('.draft-title'))
     await act(async () => page.root.unmount())
     const plain = await mount(list({ id: 'acme' }), off())
-    expect(plain.all('.sub-list, .sub-row, .sub-add')).toEqual([])
+    expect(plain.all('.cat-parts, .cat-part, .draft-title')).toEqual([])
     // The lane's own "+ folder" alone, as before sub-lanes.
     expect(plain.all('.cat-row[data-id="acme"] input[name="cwd"]')).toHaveLength(1)
     expect(plain.all('.cat-row').map(el => el.dataset.id)).toEqual(['acme', 'other'])
@@ -868,26 +906,15 @@ describe('Settings', () => {
     await act(async () => {
       tab.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
     })
-    return () => page.one('.set-switch[aria-label="Sub-lanes"]')
+    expect(page.all('.set-switch[aria-label="Sub-lanes"]')).toHaveLength(0)
+    expect(page.all('.set-switch').length).toBeGreaterThan(0)
   }
 
-  test('Features: Sub-lanes, Off or On as the payload says; a click asks the board for the other', async () => {
-    const calls = answers()
-    const page = await mount(settings(), off())
-    const sw = await features(page)
-    expect(sw().getAttribute('aria-checked')).toBe('false')
-    expect(sw().closest('.set-row')?.querySelector('small')?.textContent).toBeTruthy()
-    const before = calls.length
-    await page.click('.set-switch[aria-label="Sub-lanes"]')
-    expect(sent(calls.slice(before))).toEqual([['/api/feature-settings', 'POST', '1', { subLanes: true }]])
-    await act(async () => page.root.unmount())
-
-    const onPage = await mount(settings(), on())
-    const onSw = await features(onPage)
-    expect(onSw().getAttribute('aria-checked')).toBe('true')
-    const later = calls.length
-    await onPage.click('.set-switch[aria-label="Sub-lanes"]')
-    expect(sent(calls.slice(later))).toEqual([['/api/feature-settings', 'POST', '1', { subLanes: false }]])
-    await act(async () => onPage.root.unmount())
+  test('Features has no parts switch with or without parts', async () => {
+    for (const data of [off(), on()]) {
+      const page = await mount(settings(), data)
+      await features(page)
+      await act(async () => page.root.unmount())
+    }
   })
 })

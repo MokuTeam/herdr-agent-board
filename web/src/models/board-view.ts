@@ -208,7 +208,7 @@ export interface BoardShape {
   categories: BoardCategory[]
   columns: { id: ColumnId }[]
   /** Sub-lanes are on (#1251, the payload's `subLanes`). */
-  subLanes?: true | undefined
+  subLanes?: boolean | undefined
 }
 
 interface IdleView {

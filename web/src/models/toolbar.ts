@@ -66,6 +66,8 @@ export type LaneOption = {
   color?: string
   sub?: true
   alwaysShow?: boolean
+  parts?: true
+  parentGroup?: string
   group?: true
   memberOf?: string
   waiting?: number
@@ -73,7 +75,7 @@ export type LaneOption = {
 
 /**
  * The lanes control: "All", then the categories with sessions on show and those picked. With
- * `subOf` (sub-lanes on, #1251), each lane's sub-lanes with sessions on show or picked follow it.
+ * `subOf`, parts with sessions follow their lane. A picked project includes empty parts too.
  */
 export function laneOptions(
   categories: BoardCategory[],
@@ -94,17 +96,25 @@ export function laneOptions(
       lane.waiting = waiting(own)
     }
     if (!subOf || !c.subLanes?.length) return [lane]
+    // A named group still shows its projects. A manual pick opens the project's
+    // own frame, including empty parts so the first addition is visible.
+    if (!filter.group && filter.at(-1)?.split('/')[0] === c.id) {
+      lane.parts = true
+      if (c.group) lane.parentGroup = groupId(c.group)
+      delete lane.memberOf
+    }
+    const parent = lane.parts ? c.id : lane.memberOf
     const subs = c.subLanes.flatMap((s): LaneOption[] => {
       const id = `${c.id}/${s.id}`
       const n = own.filter(i => subOf(i) === s.id).length
-      return n || filter.includes(id)
-        ? [{ id, title: s.title, n, color: s.color, sub: true, ...(lane.memberOf && { memberOf: lane.memberOf }) }]
+      return lane.parts || n || filter.includes(id)
+        ? [{ id, title: s.title, n, color: s.color, sub: true, ...(parent && { memberOf: parent }) }]
         : []
     })
     return [lane, ...subs]
   }
   const options: LaneOption[] = [{ id: 'all', title: t('all'), n: visible.length }]
-  // Pins keep their membership and count, but their tab appears just once, outside the frame.
+  // Pins keep their membership and count, but their tab appears just once, outside the group.
   const pins = categories.filter(c => c.alwaysShow).flatMap(tabs)
   options.push(...pins.filter(o => !o.sub), ...pins.filter(o => o.sub))
   // One tab at the first member, with the others beside it when any member is picked.

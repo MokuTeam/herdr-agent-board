@@ -39,7 +39,7 @@ import type { Admin } from '../core/server-admin.ts'
 import type { SetupCase } from '../core/server-plan.ts'
 import { editedSpawnLimits } from '../core/spawn-limits.ts'
 import { alertToOf } from '../core/stuck.ts'
-import { SUB_ID, subLanesOn } from '../core/sub-lanes.ts'
+import { partsDisabled, SUB_ID, subLanesOn } from '../core/sub-lanes.ts'
 import { plainWords } from '../core/team-agents.ts'
 import { type ServiceAgent, serviceAgents } from '../core/team-services.ts'
 import { projectKey } from '../core/time.ts'
@@ -1203,7 +1203,10 @@ export function categoriesEdited(raw: Raw, body: unknown): EditResult {
     // Sub-lanes of a lane (#1251): { op, id: the lane, sub, title?, color?, paths? }.
     case 'sub-create':
     case 'sub-update':
+    case 'sub-move':
     case 'sub-delete': {
+      if (partsDisabled(raw) || (raw.subLanes === undefined && b.op !== 'sub-create'))
+        return { ok: false, error: t('err.cat.changed') }
       const cat = find(b.id)
       if (!cat) return { ok: false, error: t('err.cat.missing', { id: String(b.id) }) }
       const sub = String(b.sub ?? '')
@@ -1214,6 +1217,9 @@ export function categoriesEdited(raw: Raw, body: unknown): EditResult {
       const at = subs.findIndex(s => editable(s) && s.id === sub)
       if (b.op === 'sub-create') {
         if (at >= 0) return { ok: false, error: t('err.cat.exists', { id: sub }) }
+        // The node relays this same edit. Enable only after validation, under the category lock.
+        // A node CLI can already have the feature via the master. Never set the node's own key.
+        if (!raw.node && raw.subLanes === undefined) raw.subLanes = true
         subs.push({
           id: sub,
           title: cleanTitle(b.title) || sub,
@@ -1221,7 +1227,17 @@ export function categoriesEdited(raw: Raw, body: unknown): EditResult {
           ...(cleanPaths(b.paths)?.length && { paths: cleanPaths(b.paths) }),
         })
       } else if (at < 0) return { ok: false, error: t('err.cat.missing', { id: `${String(b.id)}/${sub}` }) }
-      else if (b.op === 'sub-update') {
+      else if (b.op === 'sub-move') {
+        // Both ids resolve inside this project. Move the whole entry, including folders and roles.
+        const before = b.before === null ? subs.length : subs.findIndex(s => editable(s) && s.id === b.before)
+        if (
+          before < 0 ||
+          before === at ||
+          (b.before !== null && (typeof b.before !== 'string' || !SUB_ID.test(b.before)))
+        )
+          return { ok: false, error: t('err.cat.changed') }
+        subs.splice(before > at ? before - 1 : before, 0, ...subs.splice(at, 1))
+      } else if (b.op === 'sub-update') {
         const s = subs[at] as Raw
         if (b.title !== undefined) {
           if (!cleanTitle(b.title)) return { ok: false, error: t('err.cat.emptyTitle') }

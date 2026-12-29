@@ -174,22 +174,22 @@ describe('the categories panel', () => {
       board({ data }),
     )
   const rowOf = (nodes: Node[], id: string) =>
-    find(nodes, el => hasClass(el, 'cat-row') && el.attrs.get('data-id') === id)
+    find(nodes, el => hasClass(el, 'cat-project') && el.attrs.get('data-id') === id)
 
-  test('on: under each lane its sub-lanes with their counts, and the field that adds one; off, the rows as before', () => {
+  test('on: under each lane its sub-lanes with counts and menus; off, the rows as before', () => {
     const acme = rowOf(panel(ON), 'acme')
-    const subs = findAll([acme], el => hasClass(el, 'sub-row'))
+    const subs = findAll([acme], el => hasClass(el, 'cat-part'))
     expect(subs.map(el => el.attrs.get('data-sub'))).toEqual(['web', 'api', 'ops'])
-    expect(subs.map(el => textOf(find([el], e => hasClass(e, 'sub-n'))))).toEqual([
+    expect(subs.map(el => textOf(find([el], e => hasClass(e, 'cat-count'))))).toEqual([
       '2 sessions',
       '1 session',
       '1 session',
     ])
-    expect(findAll([acme], el => hasClass(el, 'sub-add'))).toHaveLength(1)
-    // A lane with none yet: only the field, where its first one is made.
+    expect(findAll([acme], el => hasClass(el, 'cat-more'))).toHaveLength(4)
+    // A lane with none yet has just its own menu.
     const other = rowOf(panel(ON), 'other')
-    expect(findAll([other], el => hasClass(el, 'sub-row'))).toEqual([])
-    expect(findAll([other], el => hasClass(el, 'sub-add'))).toHaveLength(1)
+    expect(findAll([other], el => hasClass(el, 'cat-part'))).toEqual([])
+    expect(findAll([other], el => hasClass(el, 'cat-more'))).toHaveLength(1)
     const offWithSubs = payload({ categories: [ACME, OTHER], items: ITEMS })
     expect(canonical(panel(offWithSubs))).toBe(canonical(panel(PLAIN)))
     expect(canonical(panel(PLAIN))).not.toContain('sub-')
@@ -372,7 +372,7 @@ describe('menus', () => {
     }
   })
 
-  test("the lane's menu, from its head or a sub-lane's: Sub-lanes… opens the panel at them, only while on", () => {
+  test("the lane's menu, from its head or a sub-lane's: Add a part opens the panel", () => {
     const w = world(
       '<section class="lane" data-cat="acme"><div class="lane-bar"><header class="lane-head" id="head">Acme</header></div>' +
         '<div class="sub-group" data-sub="web"><button class="sub-head" id="sub">Web</button></div></section>',
@@ -388,7 +388,7 @@ describe('menus', () => {
         ['cats', 'acme', 'subs'],
         ['cats', 'acme', 'subs'],
       ])
-      expect(ids(menuFor(w.document.getElementById('head'), { x: 0, y: 0 }, deps(false, calls))?.items)).not.toContain(
+      expect(ids(menuFor(w.document.getElementById('head'), { x: 0, y: 0 }, deps(false, calls))?.items)).toContain(
         'subLanes',
       )
     } finally {

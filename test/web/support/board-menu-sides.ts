@@ -181,6 +181,8 @@ function boardOf(s: BoardScene, log: string[], menu: unknown): BoardMenuDeps & {
       sleepers: s.sleepers,
       data: {
         categories,
+        // Compare with the pre-parts page under an explicit opt-out (#1722).
+        subLanes: false,
         ...(s.terminal !== undefined && { terminal: s.terminal }),
         ...(s.mokupilot !== undefined && { mokupilot: s.mokupilot }),
         ...(s.schedules !== undefined && { schedules: s.schedules }),

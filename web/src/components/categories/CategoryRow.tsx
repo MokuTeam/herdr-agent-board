@@ -4,10 +4,9 @@
 // field that adds one (the new-session window's folder field: lane-folder.ts) and, with two
 // profiles or more shown, its usual profile on a line of its own under them (a lane's + preselects
 // it in the new-session window). A lane an agent made up, not in the settings, can only be added
-// to them. While sub-lanes are on (#1251), a lane in the settings lists its sub-lanes under all of
-// that (SubLanes.tsx).
+// to them. Parts use the same editor, addressed under their parent project.
 import { type FocusEvent, type KeyboardEvent, type Ref, useLayoutEffect, useRef, useState } from 'react'
-import type { BoardCategory, Swatch } from '../../../../src/core/payload.ts'
+import type { BoardCategory, BoardSubLane, Swatch } from '../../../../src/core/payload.ts'
 import { launchApi } from '../../api/launch.ts'
 import { useLatest } from '../../hooks/useLatest.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
@@ -28,7 +27,6 @@ import { GripGlyph, TrashGlyph } from '../icons.tsx'
 import { FolderColumns, type FolderHandlers, FolderInput, FolderPop, Note } from '../launch/FolderPicker.tsx'
 import type { FieldNote, FolderView } from '../launch/folder-field.ts'
 import { laneFolder } from './lane-folder.ts'
-import { SubLaneList } from './SubLanes.tsx'
 
 /** POST /api/categories; true when it went through (a failure says why in a toast). */
 export type CategoryEdit = (body: Record<string, unknown>) => Promise<boolean>
@@ -51,34 +49,34 @@ export interface CategoryRowProps {
   folders: FolderSources
   /** While Team is on: the row offers to mark its name an everyday word (#1676). */
   team?: boolean | undefined
-  /** While sub-lanes are on (#1251): sessions in a sub-lane of it now; none given: no sub-lanes shown. */
-  subCount?: ((sub: string) => number) | undefined
+  part?: { lane: BoardCategory; sub: BoardSubLane }
 }
 
 /** The title being typed: kept while the field has the focus, then until the board says anything new of the lane. */
 interface TitleEdit {
   text: string
   focused: boolean
-  base: BoardCategory
+  base: BoardSubLane
 }
 
-export function CategoryRow({ category: c, count, edit, onPicked, folders, subCount, ...rest }: CategoryRowProps) {
+export function CategoryRow({ category: c, count, edit, onPicked, folders, part, ...rest }: CategoryRowProps) {
   const t = useT()
   const { toast } = useBoardContext()
   const [asking, setAsking] = useState<string | null>(null)
   const [title, setTitle] = useState<TitleEdit | null>(null)
   const row = useRef<HTMLDivElement>(null)
-  const latest = useLatest({ c, t, folders, edit })
+  const latest = useLatest({ c, t, folders, edit, part })
+  const write = (op: 'create' | 'update' | 'delete', fields: Record<string, unknown> = {}) =>
+    edit(part ? { op: `sub-${op}`, id: part.lane.id, sub: part.sub.id, ...fields } : { op, id: c.id, ...fields })
   const [lane] = useState(() =>
     laneFolder({
       t: () => latest.current.t,
       dirs: launchApi.dirs,
-      category: () => latest.current.c,
+      category: () => latest.current.part?.lane ?? latest.current.c,
+      ...(part && { sub: () => latest.current.part?.sub ?? part.sub }),
       folders: () => latest.current.folders,
       edit: body => latest.current.edit(body),
-      // The lane's own, not its sub-lanes' fields and columns (SubLanes.tsx) in the same row.
-      find: selector =>
-        [...(row.current?.querySelectorAll<HTMLElement>(selector) ?? [])].find(el => !el.closest('.sub-list')) ?? null,
+      find: selector => row.current?.querySelector<HTMLElement>(selector) ?? null,
     }),
   )
   const folder = useStore(lane.folder.view)
@@ -86,9 +84,10 @@ export function CategoryRow({ category: c, count, edit, onPicked, folders, subCo
   // Drawn: focus and scrolling that waited for the draw are done.
   useLayoutEffect(() => lane.afterDraw())
   // A swatch picked shows at once, until the board says anything new of the lane.
-  const [picked, setPicked] = useState<{ hex: string; base: BoardCategory } | null>(null)
+  const [picked, setPicked] = useState<{ hex: string; base: BoardSubLane } | null>(null)
   const escaping = useRef(false)
-  const typed = title && (title.focused || title.base === c) ? title : null
+  const base = part?.sub ?? c
+  const typed = title && (title.focused || title.base === base) ? title : null
   const q = (s: string) => t('q', { s })
 
   return (
@@ -96,35 +95,35 @@ export function CategoryRow({ category: c, count, edit, onPicked, folders, subCo
       {...rest}
       category={c}
       count={count}
-      lane={picked?.base === c ? picked.hex : c.color}
+      lane={picked?.base === base ? picked.hex : c.color}
       title={typed?.text ?? c.title}
       folder={folder}
       note={note}
       asking={asking}
       rowRef={row}
-      {...(subCount && { subs: { count: subCount, edit, folders } })}
+      part={!!part}
       on={{
         pick(s) {
-          setPicked({ hex: s.hex, base: c })
+          setPicked({ hex: s.hex, base })
           onPicked()
-          void edit({ op: 'update', id: c.id, color: s.name }).then(ok => {
-            if (!ok) setPicked(old => (old?.base === c && old.hex === s.hex ? null : old))
+          void write('update', { color: s.name }).then(ok => {
+            if (!ok) setPicked(old => (old?.base === base && old.hex === s.hex ? null : old))
           })
         },
-        removePath: p => void edit({ op: 'update', id: c.id, paths: withoutPath(c, p) }),
-        add: () => void edit({ op: 'create', id: c.id, title: c.title }),
+        removePath: p => void write('update', { paths: withoutPath(c, p) }),
+        add: () => void write('create', { title: c.title }),
         async remove() {
           if (asking) {
             setAsking(null)
-            if (await edit({ op: 'delete', id: c.id })) toast(t('cat.deleted', { title: q(c.title) }))
+            if (await write('delete')) toast(t(part ? 'sub.deleted' : 'cat.deleted', { title: q(c.title) }))
             return
           }
           // Destructive: the first click only asks.
-          setAsking(confirmText(count, t))
+          setAsking(part && count ? t('sub.confirmN', { n: count }) : confirmText(count, t))
           setTimeout(() => setAsking(null), CONFIRM_MS)
         },
-        titleFocus: () => setTitle({ text: typed?.text ?? c.title, focused: true, base: c }),
-        titleChange: text => setTitle({ text, focused: true, base: c }),
+        titleFocus: () => setTitle({ text: typed?.text ?? c.title, focused: true, base }),
+        titleChange: text => setTitle({ text, focused: true, base }),
         titleKey(e) {
           if (e.key === 'Enter') e.currentTarget.blur()
           if (e.key === 'Escape') {
@@ -142,9 +141,9 @@ export function CategoryRow({ category: c, count, edit, onPicked, folders, subCo
             setTitle(null)
             return
           }
-          setTitle({ text: value, focused: false, base: c })
-          void edit({ op: 'update', id: c.id, title: next }).then(ok => {
-            if (!ok) setTitle(old => (!old?.focused && old?.base === c ? null : old))
+          setTitle({ text: value, focused: false, base })
+          void write('update', { title: next }).then(ok => {
+            if (!ok) setTitle(old => (!old?.focused && old?.base === base ? null : old))
           })
         },
         alwaysShow: alwaysShow => void edit({ op: 'update', id: c.id, alwaysShow }),
@@ -197,11 +196,7 @@ export interface CategoryRowViewProps {
   onSwatch?: () => void
   on?: RowHandlers
   rowRef?: Ref<HTMLDivElement>
-  /**
-   * While sub-lanes are on (#1251): its sub-lanes' counts, edits and what their "+ folder" offers
-   * (#1315); none: no sub-lanes shown.
-   */
-  subs?: { count(sub: string): number; edit: CategoryEdit; folders: FolderSources } | undefined
+  part?: boolean
 }
 
 /** The row as drawn for one state. */
@@ -221,7 +216,7 @@ export function CategoryRowView(props: CategoryRowViewProps) {
     onSwatch,
     on,
     rowRef,
-    subs,
+    part,
   } = props
   const t = useT()
   const text = rowText(c, count, t)
@@ -271,12 +266,13 @@ export function CategoryRowView(props: CategoryRowViewProps) {
           disabled={disabled}
           onClick={() => on?.add()}
         >
-          {t('cat.add')}
+          {t(part ? 'sub.keep' : 'cat.add')}
         </button>
         <button
           type="button"
           className="cat-del"
-          title={t('cat.delete')}
+          title={t(part ? 'sub.delete' : 'cat.delete')}
+          aria-label={part ? (asking ?? t('sub.delete')) : undefined}
           hidden={!c.configured || c.fallback}
           disabled={disabled}
           onClick={() => on?.remove()}
@@ -312,7 +308,7 @@ export function CategoryRowView(props: CategoryRowViewProps) {
               on={on?.folder}
               placeholder={t('cat.pathAdd')}
               inputClass="path-add"
-              label={t('cat.pathAddLabel')}
+              label={part ? t('sub.pathAddLabel', { title: t('q', { s: c.title }) }) : t('cat.pathAddLabel')}
               disabled={disabled}
             />
             <FolderPop view={folder} on={on?.folder} />
@@ -325,7 +321,7 @@ export function CategoryRowView(props: CategoryRowViewProps) {
           <FolderColumns view={folder} on={on?.folder} />
         </>
       )}
-      {c.configured && !c.nodeOnly && (
+      {!part && c.configured && !c.nodeOnly && (
         <label className="cat-group">
           <span>{t('cat.group')}</span>
           <input
@@ -352,7 +348,7 @@ export function CategoryRowView(props: CategoryRowViewProps) {
           />
         </label>
       )}
-      {c.configured && !c.nodeOnly && (
+      {!part && c.configured && !c.nodeOnly && (
         <label className="cat-always">
           <input
             type="checkbox"
@@ -401,16 +397,6 @@ export function CategoryRowView(props: CategoryRowViewProps) {
               </label>
             ))}
         </>
-      )}
-      {subs && c.configured && (
-        <SubLaneList
-          lane={c}
-          swatches={swatches}
-          disabled={disabled}
-          count={subs.count}
-          edit={subs.edit}
-          folders={subs.folders}
-        />
       )}
       <div className="palette" hidden={!paletteOpen}>
         {swatches.map(s => (

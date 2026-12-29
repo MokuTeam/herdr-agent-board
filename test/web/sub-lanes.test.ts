@@ -8,7 +8,6 @@ import { translator } from '../../src/core/i18n/translator.ts'
 import type { BoardCategory, BoardSubLane } from '../../src/core/payload.ts'
 import type { ColumnId, Item, LaunchView } from '../../src/core/types.ts'
 import { laneContext } from '../../web/src/hooks/useNewSession.ts'
-import { type FeatureSetting, settingsMenuFrom } from '../../web/src/hooks/useSettingsMenu.ts'
 import {
   drawnItems,
   dropLit,
@@ -362,7 +361,7 @@ describe('the lanes control', () => {
     expect(off.map(o => o.id)).toEqual(['all', 'acme', 'other'])
     expect(off.every(o => !('sub' in o))).toBe(true)
     const picked = laneOptions([ACME, OTHER], [ITEMS[5] as Item], ['acme/ops'], categoryOf, en, subLane)
-    expect(picked.map(o => o.id)).toEqual(['all', 'acme', 'acme/ops', 'other'])
+    expect(picked.map(o => o.id)).toEqual(['all', 'acme', 'acme/web', 'acme/api', 'acme/ops', 'other'])
   })
 
   test('counts by the sub-lanes picked while on; their lane whole while off', () => {
@@ -411,15 +410,17 @@ describe('menus', () => {
     ])
   })
 
-  test("the lane's menu offers Sub-lanes… while on, for a lane in the settings", () => {
+  test("the lane's menu offers Add a part unless disabled, for a lane in the settings", () => {
     const ctx = { t: en, canMutate: true, canEdit: true, filter: [] }
     const menuIds = (c: Parameters<typeof laneMenu>[1], cat = ACME) =>
       laneMenu(cat, c).flatMap(i => ('id' in i ? [i.id] : []))
     expect(menuIds({ ...ctx, subLanes: true })).toContain('subLanes')
-    expect(menuIds(ctx)).not.toContain('subLanes')
+    expect(menuIds(ctx)).toContain('subLanes')
+    expect(menuIds({ ...ctx, subLanes: false })).not.toContain('subLanes')
+    expect(menuIds(ctx, { ...OTHER, nodeOnly: true })).not.toContain('subLanes')
     expect(menuIds({ ...ctx, subLanes: true }, { ...OTHER, configured: false })).not.toContain('subLanes')
     const item = laneMenu(ACME, { ...ctx, subLanes: true }).find(i => 'id' in i && i.id === 'subLanes')
-    expect(item && 'label' in item && item.label).toBe('Sub-lanes…')
+    expect(item && 'label' in item && item.label).toBe('Add a part')
     const gray = laneMenu(ACME, { ...ctx, canEdit: false, subLanes: true }).find(i => 'id' in i && i.id === 'subLanes')
     expect(gray && 'disabled' in gray && gray.disabled).toBe(true)
   })
@@ -435,73 +436,26 @@ describe("Settings' switch", () => {
     sleepers: false,
     profiles: false,
   }
-  type Sub = { id: string; label: string; note?: string; submenu: MenuEntry[] }
-  const entry = (items: readonly MenuEntry[], id: string) =>
-    items.find(i => 'id' in i && i.id === id) as unknown as Sub | undefined
-  const lines = (s: Sub | undefined) =>
-    (s?.submenu ?? []).map(i => ('separator' in i ? '---' : `${i.id}${i.checked ? ' ✓' : ''}`))
-
-  test('Sub-lanes after the away journal, Off or On as the payload says; none given: no item', () => {
-    const items = settingsMenu({ ...now, watches: false, decisions: false, journal: false, subLanes: false })
-    const order = items.flatMap(i => ('id' in i ? [i.id] : []))
-    expect(order.indexOf('subLanes')).toBe(order.indexOf('journal') + 1)
-    expect(lines(entry(items, 'subLanes'))).toEqual(['subLanes:off ✓', 'subLanes:on'])
-    expect(entry(items, 'subLanes')?.label).toBe('Sub-lanes')
-    expect(lines(entry(settingsMenu({ ...now, subLanes: true }), 'subLanes'))).toEqual([
-      'subLanes:off',
-      'subLanes:on ✓',
-    ])
-    expect(entry(settingsMenu(now), 'subLanes')).toBeUndefined()
-    expect(entry(settingsMenu({ ...now, t: ru, subLanes: false }), 'subLanes')?.label).toBe('Поддорожки')
-    expect(settingPicked('subLanes:on')).toEqual({ kind: 'feature', feature: 'subLanes', value: true })
-  })
-
-  test('a pick out of the gear asks for the switch', () => {
-    const features: FeatureSetting[] = []
-    let picked: (id: string) => void = () => {}
-    const open = settingsMenuFrom({
-      menu: {
-        open(_items, opts) {
-          picked = id => opts.onPick?.(id, { id, label: id })
-        },
-      },
-      t: () => en,
-      canEdit: () => true,
-      languages: () => ({ en: 'English' }),
-      dock: () => 'right',
-      sleepers: () => false,
-      root: () => ({ dataset: {} }),
-      coarse: () => false,
-      setTheme() {},
-      chooseLanguage() {},
-      placePanels() {},
-      resetPanelSize() {},
-      toggleSleepers() {},
-      profiles: () => false,
-      openProfiles() {},
-      fold: () => null,
-      chooseFold() {},
-      subLanes: () => false,
-      chooseFeature: body => void features.push(body),
-    })
-    open({ getBoundingClientRect: () => ({ right: 0, bottom: 0 }) } as HTMLElement, false)
-    picked('subLanes:on')
-    picked('subLanes:off')
-    expect(features).toEqual([{ subLanes: true }, { subLanes: false }])
+  test('the gear no longer offers or handles the parts switch', () => {
+    const items = settingsMenu({ ...now, watches: false, decisions: false, journal: false })
+    expect(items.some(i => 'id' in i && i.id === 'subLanes')).toBe(false)
+    expect(settingPicked('subLanes:on')?.kind).not.toBe('feature')
   })
 
   test('every new string: English and Russian, no long dashes', () => {
     const keys = [
-      'set.subLanes',
-      'set.subLanes.note',
+      'sub.actions',
+      'sub.more',
+      'sub.all',
+      'sub.pick',
+      'cats.renameItem',
+      'cats.folders',
+      'cats.addProject',
       'sub.fold',
       'sub.unfold',
       'sub.search',
       'sub.onlyIdle',
       'sub.open',
-      'menu.subLanes',
-      'sub.list',
-      'sub.add',
       'sub.addLabel',
       'sub.delete',
       'sub.confirmN',

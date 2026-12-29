@@ -1078,3 +1078,43 @@ test('CLI and web routes surface the parse failure and leave broken config.json 
     wake.stop()
   }
 })
+
+test('the first part enables parts once, only on success and only when allowed', () => {
+  isolatedHome()
+  const categories = [{ id: 'a' }, { id: 'b' }]
+  const create = { op: 'sub-create', id: 'a', sub: 'first' }
+  for (const subLanes of [false, { on: false }]) {
+    seed({ categories, subLanes })
+    assert.equal(editCategories(create).ok, false)
+    assert.deepEqual(saved(), { categories, subLanes })
+  }
+  seed({ categories })
+  assert.equal(editCategories({ ...create, sub: 'a/b' }).ok, false)
+  assert.equal(saved().subLanes, undefined)
+  assert.equal(editCategories(create).ok, true)
+  assert.equal(saved().subLanes, true)
+  assert.equal(editCategories({ ...create, op: 'sub-delete' }).ok, true)
+  assert.equal(saved().subLanes, true)
+  // The CLI on a node can already have parts enabled through its main board.
+  seed({ categories, node: { id: 'node' } })
+  assert.equal(editCategories(create).ok, true)
+  assert.equal(saved().subLanes, undefined)
+})
+
+test('part moves preserve the whole entry and reject stale or foreign targets', () => {
+  isolatedHome()
+  const part = { id: 'one', paths: ['/a/one'], laneMaster: { master: 'key' }, color: 'blue' }
+  const categories = [
+    { id: 'a', subLanes: [part, { id: 'two' }] },
+    { id: 'b', subLanes: [{ id: 'three' }] },
+  ]
+  seed({ categories, subLanes: { on: true } })
+  const move = { op: 'sub-move', id: 'a', sub: 'one', before: null }
+  for (const before of ['one', 'three', 'b/three', 'gone', undefined])
+    assert.equal(editCategories({ ...move, before }).ok, false)
+  assert.deepEqual(saved().categories, categories)
+  assert.equal(editCategories(move).ok, true)
+  assert.deepEqual(saved().categories, [{ id: 'a', subLanes: [{ id: 'two' }, part] }, categories[1]])
+  assert.equal(editCategories({ ...move, before: 'two' }).ok, true)
+  assert.deepEqual(saved(), { categories, subLanes: { on: true } })
+})

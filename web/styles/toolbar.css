@@ -482,6 +482,9 @@
 
 /* An open group occupies one place in the strip. Only the pressed tab gets the underline. */
 .lane-closed { display: contents; }
+.lane-ancestor { max-width: 32%; }
+.lane-ancestor :is(svg, .lane-wait) { flex: none; }
+.lane-ancestor .lane-tab-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .lane-tab[data-pinned] { flex: 0 1 auto; min-width: 32px; color: var(--label); }
 .lane-tab[data-pinned] svg {
   width: 16px;
@@ -516,13 +519,13 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.lane-frame [data-group],
+.lane-frame :is([data-group],[data-parts]),
 .lane-frame .lane-switch {
   background: color-mix(in srgb, var(--label) 7%, transparent);
   color: var(--label);
   border-right: 1px solid color-mix(in srgb, var(--label) 20%, transparent);
 }
-.lane-frame [data-group] { font-weight: 600; }
+.lane-frame :is([data-group],[data-parts]) { font-weight: 600; }
 .lane-frame .lane-tab:hover { background: var(--fill-2); }
 .lane-open .lane-more.on {
   color: var(--accent);
@@ -737,10 +740,12 @@
   .lane-open .lane-others, .lane-back .lane-tab-title { display: none; }
   .lane-back svg { display: block; width: 16px; height: 16px; }
   .lane-frame .lane-switch { display: inline-flex; padding: 0 6px; }
-  .lane-frame [data-group]:has(+ .lane-switch:not([hidden])) { border-right: 0; padding-right: 2px; }
+  .lane-frame :is([data-group],[data-parts]):has(+ .lane-switch:not([hidden])) { border-right: 0; padding-right: 2px; }
   .lane-frame { height: 32px; }
+  .lane-open.lane-path .lane-tab { padding-inline: 3px; gap: 2px; }
   .lane-open:has([data-pinned]) .lane-tab { padding-inline: 4px; gap: 3px; }
   .lane-open:has([data-pinned]) .lane-switch { padding-inline: 6px; }
+  .lane-open.lane-path .lane-wait { padding-inline: 3px; }
   .lane-open:has([data-pinned]) .lane-wait { padding-inline: 4px; }
 
 }

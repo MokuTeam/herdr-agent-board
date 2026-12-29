@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { assignedKeys, inheritedRoles } from '../../../../src/core/lane-roles.ts'
-import type { BoardCategory, Swatch } from '../../../../src/core/payload.ts'
+import type { BoardCategory, BoardSubLane, Swatch } from '../../../../src/core/payload.ts'
 import { ApiError, api, errorText } from '../../api/client.ts'
 import { launchApi } from '../../api/launch.ts'
 import { useHeld } from '../../hooks/useHeld.ts'
@@ -45,12 +45,12 @@ export function CategoriesPanel({ open, focus, onClose, onOpen }: CategoriesPane
   const { data, ui, canEdit, toast } = useBoardContext()
   const list = useRef<HTMLDivElement>(null)
   // The "new category" form, with the color it picked when it opened.
-  const [draft, setDraft] = useState<{ color: Swatch } | null>(null)
+  const [draft, setDraft] = useState<{ color: Swatch; parent?: string; group?: string } | null>(null)
   // The row whose swatches are open; one at a time.
   const [palette, setPalette] = useState<string | null>(null)
   // Folders of recent sessions (GET /api/launch/options), asked for at each opening.
   const [recent, setRecent] = useState<string[]>([])
-  const latest = useLatest({ canEdit, t, toast })
+  const latest = useLatest({ canEdit, t, toast, data })
 
   useEffect(() => {
     if (!open) return
@@ -156,6 +156,15 @@ export function CategoriesPanel({ open, focus, onClose, onOpen }: CategoriesPane
   }
   async function move(c: BoardCategory, to: Destination) {
     setMenu(null)
+    if (to.sub) {
+      const peers = c.subLanes?.filter(s => s.configured) ?? []
+      const index = peers.findIndex(s => s.id === to.sub)
+      if (index < 0 || (peers[index + 1]?.id ?? null) === to.before) return
+      const id = `${c.id}/${to.sub}`
+      landing.current = { id, to }
+      if (!(await save({ op: 'sub-move', id: c.id, sub: to.sub, before: to.before }))) landing.current = { id }
+      return
+    }
     const peers = groups.get(to.group)?.filter(movable) ?? []
     if ((c.group ?? '') === to.group && (peers[peers.indexOf(c) + 1]?.id ?? null) === to.before) return
     landing.current = { id: c.id, to }
@@ -176,14 +185,18 @@ export function CategoriesPanel({ open, focus, onClose, onOpen }: CategoriesPane
     let button: HTMLElement | null | undefined
     if ('id' in pending) {
       if (pending.to) {
-        const peers = groups.get(pending.to.group)?.filter(movable) ?? []
-        const i = peers.findIndex(c => c.id === pending.id)
+        const to = pending.to
+        const peers = to.sub
+          ? (projects.find(c => c.id === pending.id.split('/')[0])?.subLanes?.filter(s => s.configured) ?? [])
+          : (groups.get(to.group)?.filter(movable) ?? [])
+        const i = peers.findIndex(c => c.id === (to.sub ?? pending.id))
         if (i < 0 || (peers[i + 1]?.id ?? null) !== pending.to.before) return
       }
-      const row = [...(list.current?.querySelectorAll<HTMLElement>('.cat-project') ?? [])].find(
+      const row = [...(list.current?.querySelectorAll<HTMLElement>('.cat-project,.cat-part') ?? [])].find(
         el => el.dataset.id === pending.id,
       )
-      button = row?.querySelector<HTMLElement>('.cat-more')
+      if (!row) return
+      button = row.querySelector<HTMLElement>('.cat-more')
     } else {
       if (!groups.has(pending.group)) return
       const section = [...(list.current?.querySelectorAll<HTMLElement>('.cat-section') ?? [])].find(
@@ -230,21 +243,176 @@ export function CategoriesPanel({ open, focus, onClose, onOpen }: CategoriesPane
           (shown.items ?? []).filter(it => catOf(moves, it) === lane && subOf(moves, it) === sub).length
       : null
 
+  function add(parent?: string, group?: string) {
+    closeMenu()
+    if (parent) setExpanded(null)
+    setDraft({ color: draftColor(projects, shown?.swatches ?? []), ...(parent && { parent }), ...(group && { group }) })
+  }
+  function field(id: string, selector: string) {
+    closeMenu()
+    setExpanded(id)
+    requestAnimationFrame(() => {
+      const row = [...(list.current?.querySelectorAll<HTMLElement>('.cat-project,.cat-part') ?? [])].find(
+        el => el.dataset.id === id,
+      )
+      const input = row?.querySelector<HTMLInputElement>(selector)
+      input?.focus()
+      input?.select()
+    })
+  }
   useLayoutEffect(() => {
     if (!focus) return
-    setExpanded(focus.id)
-    const rows = list.current?.querySelectorAll<HTMLElement>('.cat-project') ?? []
+    setExpanded(focus.part === 'subs' ? null : focus.id)
+    const rows = list.current?.querySelectorAll<HTMLElement>('.cat-project,.cat-part') ?? []
     const row = [...rows].find(r => r.dataset.id === focus.id)
     if (!row) return
-    row.scrollIntoView({ block: 'center' })
-    if (focus.part === 'subs')
-      queueMicrotask(() => row.querySelector<HTMLElement>('.sub-add')?.focus({ preventScroll: true }))
+    row.querySelector('.cat-line')?.scrollIntoView({ block: 'center' })
+    const current = latest.current.data
+    if (
+      focus.part === 'subs' &&
+      current?.subLanes !== false &&
+      row.querySelector(':scope > .cat-line .cat-more:enabled')
+    )
+      setDraft({ parent: focus.id, color: draftColor(current?.categories ?? [], current?.swatches ?? []) })
     if (!reducedMotion.matches)
       row.animate([{ boxShadow: '0 0 0 3px var(--lane)' }, { boxShadow: 'var(--shadow-card)' }], {
         duration: 1200,
         easing: 'ease-out',
       })
-  }, [focus])
+  }, [focus, latest])
+
+  const form = draft && (
+    <CategoryDraft
+      key={draft.parent ?? draft.group ?? ''}
+      color={draft.color}
+      {...(draft.parent && { part: true })}
+      disabled={!canEdit}
+      edit={body =>
+        draft.parent
+          ? edit({ op: 'sub-create', id: draft.parent, sub: body.id, title: body.title })
+          : edit({ ...body, ...(draft.group && { group: draft.group }) })
+      }
+      onCreated={made => {
+        if (draft.parent) {
+          landing.current = { id: `${draft.parent}/${made.id}` }
+          setDraft(null)
+          return
+        }
+        setDraft(null)
+        toast(t('cat.created', { title: t('q', { s: made.title }) }))
+        setTimeout(() => onOpen(made.id), NEW_LANE_MS)
+      }}
+      onCancel={() => setDraft(null)}
+    />
+  )
+
+  function renderRow(project: BoardCategory, target: Destination | null, sub?: BoardSubLane): ReactNode {
+    const c: BoardCategory = sub
+      ? { ...sub, id: `${project.id}/${sub.id}`, fallback: false, ...(project.nodeOnly && { nodeOnly: true }) }
+      : project
+    const canMove = movable(project) && c.configured
+    const count = sub ? (subCount?.(project.id, sub.id) ?? 0) : (counts.get(c.id) ?? 0)
+    const parts = !sub && subCount && project.configured ? project.subLanes : undefined
+    const partTarget = drag?.project.id === project.id && drag.to?.sub ? drag.to : null
+    const show = expanded === c.id
+    const label = t(sub ? 'sub.actions' : 'cats.actions', { title: c.title })
+    return (
+      <div
+        key={c.id}
+        className={classNames(
+          sub ? 'cat-part' : 'cat-project',
+          menu && 'id' in menu && menu.id === project.id && menu.sub === sub?.id && 'cat-highlight',
+          canMove && 'movable',
+          drag?.project.id === project.id && drag.part?.id === sub?.id && 'cat-source',
+          target?.before === (sub?.id ?? c.id) && 'cat-before',
+        )}
+        data-id={c.id}
+        data-sub={sub?.id}
+        style={{ '--lane': c.color }}
+      >
+        <div className="cat-line">
+          <button
+            type="button"
+            disabled={!canMove || !canEdit || saving}
+            className="handle"
+            tabIndex={-1}
+            title={t('cat.handle')}
+            aria-label={label}
+            onPointerDown={e => start(e, project, sub)}
+            onClick={e => {
+              if (!e.detail) setMenu({ origin: e.currentTarget, id: project.id, ...(sub && { sub: sub.id }) })
+            }}
+          >
+            <GripGlyph />
+          </button>
+          <div className="cat-identity">
+            <button
+              type="button"
+              className="cat-summary"
+              aria-expanded={show}
+              title={c.title}
+              onClick={event => {
+                const button = event.currentTarget
+                if (!show)
+                  requestAnimationFrame(() =>
+                    button.closest('[data-id]')?.querySelector('.cat-settings')?.scrollIntoView({ block: 'nearest' }),
+                  )
+                setPalette(null)
+                setExpanded(show ? null : c.id)
+              }}
+            >
+              <i />
+              <strong>{c.title}</strong>
+              <span title={t('cat.sessions', { n: count })}>{count}</span>
+              <ChevronGlyph />
+            </button>
+            <Address id={c.id} />
+          </div>
+          <Recipients
+            directory={directory}
+            roles={sub ? inheritedRoles(project.laneMaster, sub.laneMaster) : c.laneMaster}
+          />
+          {canMove && (
+            <button
+              type="button"
+              disabled={!canEdit || saving}
+              aria-label={label}
+              title={label}
+              aria-haspopup="dialog"
+              className="cat-more"
+              onClick={e => setMenu({ origin: e.currentTarget, id: project.id, ...(sub && { sub: sub.id }) })}
+            >
+              <MoreIcon />
+            </button>
+          )}
+        </div>
+        <div hidden={!show} className="cat-settings">
+          <CategoryRow
+            category={c}
+            count={count}
+            swatches={shown?.swatches ?? []}
+            disabled={!canEdit || !!c.nodeOnly}
+            paletteOpen={palette === c.id}
+            onSwatch={() => setPalette(was => paletteAfter(was, c))}
+            onPicked={() => setPalette(null)}
+            edit={edit}
+            profiles={sub ? null : profiles}
+            folders={folders}
+            team={!sub && shown?.teamRev !== undefined}
+            {...(sub && { part: { lane: project, sub } })}
+          />
+        </div>
+
+        {!sub && draft?.parent === project.id && shown?.subLanes !== false && canMove && form}
+        {!!parts?.length && (
+          <div className="cat-parts" data-parent={project.id}>
+            {parts.map(part => renderRow(project, partTarget, part))}
+            {partTarget?.before === null && <div className="cat-end" />}
+          </div>
+        )}
+      </div>
+    )
+  }
 
   return (
     <Panel
@@ -264,7 +432,7 @@ export function CategoriesPanel({ open, focus, onClose, onOpen }: CategoriesPane
             className="button primary"
             id="cat-new"
             disabled={!canEdit || !!draft || saving}
-            onClick={() => setDraft({ color: draftColor(projects, shown?.swatches ?? []) })}
+            onClick={() => add()}
           >
             <NewIcon />
             {t('cats.new')}
@@ -286,25 +454,11 @@ export function CategoriesPanel({ open, focus, onClose, onOpen }: CategoriesPane
             {error}
           </p>
         )}
-        <div id="cat-draft">
-          {draft && (
-            <CategoryDraft
-              color={draft.color}
-              disabled={!canEdit}
-              edit={edit}
-              onCreated={made => {
-                setDraft(null)
-                toast(t('cat.created', { title: t('q', { s: made.title }) }))
-                setTimeout(() => onOpen(made.id), NEW_LANE_MS)
-              }}
-              onCancel={() => setDraft(null)}
-            />
-          )}
-        </div>
+        <div id="cat-draft">{!draft?.parent && !draft?.group && form}</div>
 
         <div className="cats-list" id="cats-list" ref={list} aria-busy={saving}>
           {[...groups].map(([group, rows]) => {
-            const target = drag?.to?.group === group ? drag.to : null
+            const target = !drag?.part && drag?.to?.group === group ? drag.to : null
             if (!rows.length && groups.size === 1) return null
             return (
               <section key={group} className={`cat-section${target ? ' cat-target' : ''}`} data-group={group}>
@@ -326,117 +480,9 @@ export function CategoriesPanel({ open, focus, onClose, onOpen }: CategoriesPane
                     )}
                   </div>
                 )}
+                {draft?.group === group && form}
                 {!rows.length && <div className="cat-empty">{t('cats.emptyGroup')}</div>}
-                {rows.map(c => {
-                  const count = counts.get(c.id) ?? 0
-                  const show = expanded === c.id
-                  const label = t('cats.actions', { title: c.title })
-                  return (
-                    <div
-                      key={c.id}
-                      className={classNames(
-                        'cat-project',
-                        menu && 'id' in menu && menu.id === c.id && 'cat-highlight',
-                        movable(c) && 'movable',
-                        drag?.project.id === c.id && 'cat-source',
-                        target?.before === c.id && 'cat-before',
-                      )}
-                      data-id={c.id}
-                      style={{ '--lane': c.color }}
-                    >
-                      <div className="cat-line">
-                        <button
-                          type="button"
-                          disabled={!movable(c) || !canEdit || saving}
-                          className="handle"
-                          tabIndex={-1}
-                          title={t('cat.handle')}
-                          aria-label={label}
-                          onPointerDown={e => start(e, c)}
-                          onClick={e => {
-                            if (!e.detail) setMenu({ origin: e.currentTarget, id: c.id })
-                          }}
-                        >
-                          <GripGlyph />
-                        </button>
-                        <div className="cat-identity">
-                          <button
-                            type="button"
-                            className="cat-summary"
-                            aria-expanded={show}
-                            title={c.title}
-                            onClick={event => {
-                              const button = event.currentTarget
-                              requestAnimationFrame(() =>
-                                button.closest('.cat-project')?.scrollIntoView({ block: 'nearest' }),
-                              )
-                              setPalette(null)
-                              setExpanded(show ? null : c.id)
-                            }}
-                          >
-                            <i />
-                            <strong>{c.title}</strong>
-                            <span title={t('cat.sessions', { n: count })}>{count}</span>
-                            <ChevronGlyph />
-                          </button>
-                          <Address id={c.id} />
-                        </div>
-                        <Recipients directory={directory} roles={c.laneMaster} />
-                        {movable(c) && (
-                          <button
-                            type="button"
-                            disabled={!canEdit || saving}
-                            aria-label={label}
-                            title={label}
-                            aria-haspopup="dialog"
-                            className="cat-more"
-                            onClick={e => setMenu({ origin: e.currentTarget, id: c.id })}
-                          >
-                            <MoreIcon />
-                          </button>
-                        )}
-                      </div>
-                      <div hidden={!show} className="cat-settings">
-                        {subCount &&
-                          c.subLanes
-                            ?.filter(sub => sub.configured)
-                            .map(sub => {
-                              const id = `${c.id}/${sub.id}`
-                              const role = sub.laneMaster
-                              return (
-                                <div className="cat-sub-role" key={id}>
-                                  <Address id={id} />
-                                  <Recipients directory={directory} roles={inheritedRoles(c.laneMaster, role)} />
-                                  <button
-                                    className="cat-more"
-                                    type="button"
-                                    disabled={!canEdit || saving || !movable(c)}
-                                    aria-label={t('cats.actions', { title: sub.title })}
-                                    onClick={e => setMenu({ id: c.id, sub: sub.id, origin: e.currentTarget })}
-                                  >
-                                    <MoreIcon />
-                                  </button>
-                                </div>
-                              )
-                            })}
-                        <CategoryRow
-                          category={c}
-                          count={count}
-                          swatches={shown?.swatches ?? []}
-                          disabled={!canEdit || !!c.nodeOnly}
-                          paletteOpen={palette === c.id}
-                          onSwatch={() => setPalette(was => paletteAfter(was, c))}
-                          onPicked={() => setPalette(null)}
-                          edit={edit}
-                          profiles={profiles}
-                          folders={folders}
-                          team={shown?.teamRev !== undefined}
-                          {...(subCount && { subCount: (sub: string) => subCount(c.id, sub) })}
-                        />
-                      </div>
-                    </div>
-                  )
-                })}
+                {rows.map(c => renderRow(c, target))}
                 {target?.before === null && <div className="cat-end" />}
               </section>
             )
@@ -474,6 +520,9 @@ export function CategoriesPanel({ open, focus, onClose, onOpen }: CategoriesPane
               groups={groups}
               move={move}
               change={change}
+              parts={shown?.subLanes}
+              add={add}
+              field={field}
               close={closeMenu}
             />
           )}
@@ -482,11 +531,11 @@ export function CategoriesPanel({ open, focus, onClose, onOpen }: CategoriesPane
             <div
               ref={ghost}
               className="cat-ghost"
-              style={{ left: drag.x + 10, top: drag.y - 17, '--lane': drag.project.color }}
+              style={{ left: drag.x + 10, top: drag.y - 17, '--lane': drag.part?.color ?? drag.project.color }}
             >
               <GripGlyph />
               <i />
-              {drag.project.title}
+              {drag.part?.title ?? drag.project.title}
             </div>,
             document.body,
           )}

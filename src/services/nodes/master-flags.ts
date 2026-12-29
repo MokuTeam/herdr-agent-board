@@ -9,7 +9,7 @@ import { journalConfig } from '../../core/journal.ts'
 import type { MasterFlagKey, MasterFlagsWire } from '../../core/master-flags.ts'
 import { type Presence, presenceConfig } from '../../core/presence.ts'
 import { remoteConfig } from '../../core/remote.ts'
-import { subLanesOn } from '../../core/sub-lanes.ts'
+import { partsDisabled, subLanesOn } from '../../core/sub-lanes.ts'
 import { teamConfig } from '../../core/team.ts'
 import { timeConfig } from '../../core/time.ts'
 import { todosConfig } from '../../core/todos.ts'
@@ -73,6 +73,7 @@ export function masterFlagsFor(
       }),
     ...(pageOpen && { pageOpen: true as const }),
     ...(hasLaneMaster(cfg) && { hasLaneMaster: true as const }),
+    ...(partsDisabled(cfg) && { subLanesDisabled: true as const }),
     closedRule: true as const,
     ...(closedOpen.length > 0 && { closedOpen: [...closedOpen] }),
     ...(zone && { zone }),
