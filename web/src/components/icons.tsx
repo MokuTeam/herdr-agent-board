@@ -602,3 +602,24 @@ export const PencilIcon = () => (
     <path d="M13.8 3.6a1.8 1.8 0 0 1 2.6 2.6l-8.5 8.5-3.6.9.9-3.6Z" />
   </Icon>
 )
+
+/** ↩: an answer to a message (Team's, and in a session's thread). */
+export function ReplyGlyph() {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M6.5 4L2.5 8l4 4M3 8h6.5a4 4 0 014 4v.5" />
+    </svg>
+  )
+}
+
+/** 🙂: a reaction to a message, an emoji into one. */
+export function ReactGlyph() {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <circle cx="8" cy="8" r="6" />
+      <circle cx="6" cy="6.8" r="0.6" fill="currentColor" stroke="none" />
+      <circle cx="10" cy="6.8" r="0.6" fill="currentColor" stroke="none" />
+      <path d="M5.6 9.6a2.8 2.8 0 004.8 0" />
+    </svg>
+  )
+}

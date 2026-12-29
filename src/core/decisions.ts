@@ -3,6 +3,7 @@
 // `decisions` key: absent, nothing here runs. Pure: the config, the flags and their refusals, the
 // lines, the queue's order, whose prompt answers a question.
 import { switchedOff } from './feature-switch.ts'
+import { withoutFront } from './message-front.ts'
 import { codeModeEvent, isNotice } from './notices.ts'
 import { oneLine } from './work-threads.ts'
 
@@ -215,10 +216,10 @@ const SLASH = /^\s*\//
 export const ownerPrompt = (text: unknown): boolean =>
   !isNotice(text) && !codeModeEvent(text) && !PEER_TAG.test(String(text ?? '')) && !SLASH.test(String(text ?? ''))
 
-/** An answer as the record keeps it: the prompt's first line, clipped. */
+/** An answer as the record keeps it: the first line of the prompt's own words, clipped. */
 export const answerText = (text: unknown): string =>
   oneLine(
-    String(text ?? '')
+    withoutFront(String(text ?? ''))
       .split(/\r?\n/)
       .find(l => l.trim()) ?? '',
     200,

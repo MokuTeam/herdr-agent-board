@@ -1,0 +1,71 @@
+/* Replies, reactions and emoji in a session's thread: the buttons in a bubble's corner and the
+   reactions (components/sheet/MessageActions.tsx), the quote before a message's words
+   (FrontLines.tsx), the strip over the message box and its emoji button (Composer.tsx). A phone's
+   page has the quote alone. Every rule here selects by class; the bubbles' own are app.css's. */
+
+/* ↩ and 🙂: beside the 📌 (todos.css), as quiet as it is. */
+.msg:has(> .msg-acts) { position: relative; }
+.msg:has(> .msg-acts) .when { padding-right: 58px; }
+.msg:has(> .msg-acts):has(> .msg-pin) .when { padding-right: 86px; }
+.msg-acts { position: absolute; right: 6px; bottom: 4px; display: inline-flex; gap: 1px; opacity: 0; transition: opacity 120ms ease; }
+.msg:has(> .msg-pin) > .msg-acts { right: 31px; }
+.msg:has(> .msg-pin.on) > .msg-acts { right: 41px; }
+.msg:hover > .msg-acts, .msg-acts:focus-within, .msg-acts.open { opacity: 1; }
+@media (pointer: coarse) { .msg-acts { opacity: 0.7; } }
+.msg-act { display: inline-grid; place-items: center; width: 24px; height: 20px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--label-3); cursor: pointer; transition: background 120ms ease, color 120ms ease; }
+.msg-act svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.msg-act:hover, .msg-act[aria-expanded="true"] { background: var(--fill-2); color: var(--accent); }
+.msg-act:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+.msg.user .msg-act { color: rgba(255, 255, 255, 0.8); }
+.msg.user .msg-act:hover, .msg.user .msg-act[aria-expanded="true"] { background: rgba(255, 255, 255, 0.22); color: #fff; }
+.msg.user .msg-act:focus-visible { outline-color: #fff; }
+
+/* The reactions on a message; dashed until the session was told. */
+.msg-reactions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.msg-reaction { height: 24px; min-width: 30px; padding: 0 7px; border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent); border-radius: 999px; background: color-mix(in srgb, var(--accent) 10%, transparent); color: inherit; font-size: 13px; line-height: 1; cursor: pointer; transition: background 120ms ease, transform 100ms ease-out; }
+.msg-reaction.untold { border-style: dashed; }
+.msg-reaction:hover { background: color-mix(in srgb, var(--accent) 20%, transparent); }
+.msg-reaction:active { transform: scale(0.95); }
+.msg-reaction:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.msg.user .msg-reaction { border-color: rgba(255, 255, 255, 0.55); background: rgba(255, 255, 255, 0.18); }
+.msg.user .msg-reaction:hover { background: rgba(255, 255, 255, 0.3); }
+.msg.user .msg-reaction:focus-visible { outline-color: #fff; }
+
+/* The message quoted: in the owner's bubble, and over the box before it is sent. */
+.msg-quote, .reply-strip { display: flex; align-items: flex-start; gap: 7px; box-sizing: border-box; border: 0; border-left: 2px solid var(--accent); border-radius: 6px; background: var(--fill); color: inherit; font: inherit; font-size: 12px; line-height: 1.4; text-align: left; }
+.msg-quote { width: 100%; margin: 0 0 6px; padding: 4px 8px; }
+.msg-quote > svg, .reply-strip > svg { flex: none; width: 13px; height: 13px; margin-top: 2px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; opacity: 0.8; }
+button.msg-quote { cursor: pointer; transition: background 120ms ease; }
+button.msg-quote:hover { background: var(--fill-2); }
+button.msg-quote:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.quote-body { flex: 1; min-width: 0; }
+.quote-who { display: block; font-weight: 600; }
+.quote-when { font-weight: 400; opacity: 0.75; }
+.quote-text { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; opacity: 0.85; }
+.quote-emoji { flex: none; font-size: 14px; line-height: 1.25; }
+.msg-quote.reacted .quote-text { -webkit-line-clamp: 1; }
+.msg.user:not(.waiting) .msg-quote { border-left-color: rgba(255, 255, 255, 0.8); background: rgba(255, 255, 255, 0.16); }
+.msg.user:not(.waiting) button.msg-quote:hover { background: rgba(255, 255, 255, 0.26); }
+.msg.user:not(.waiting) button.msg-quote:focus-visible { outline-color: #fff; }
+
+/* The message a quote led to. */
+.msg.quoted { animation: msg-quoted 1600ms ease-out; }
+@keyframes msg-quoted { 0%, 55% { outline: 2px solid var(--accent); outline-offset: 2px; } 100% { outline: 2px solid transparent; outline-offset: 2px; } }
+
+/* Over the message box: what the next message answers. */
+.reply-strip { margin-bottom: 8px; padding: 6px 6px 6px 10px; }
+.reply-strip button { display: grid; place-items: center; flex: none; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--label-2); cursor: pointer; }
+.reply-strip button:hover { background: var(--fill-2); color: var(--label); }
+.reply-strip button:focus-visible { outline: 2px solid var(--accent); }
+.reply-strip button svg { width: 14px; height: 14px; }
+
+.attach.emoji svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+
+/* Team's picker, over the page. */
+.emoji-pop { position: fixed; z-index: 90; }
+.emoji-pop > .team-emoji-picker { position: static; }
+
+@media (prefers-reduced-motion: reduce) {
+  .msg.quoted { animation: none; outline: 2px solid var(--accent); outline-offset: 2px; }
+  .msg-acts, .msg-act, .msg-reaction, button.msg-quote { transition: none; }
+}

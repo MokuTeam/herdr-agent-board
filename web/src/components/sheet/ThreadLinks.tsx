@@ -8,6 +8,8 @@
 import type { MouseEvent, ReactNode } from 'react'
 import type { PublicHelper, WorkflowRun } from '../../../../src/core/helpers.ts'
 import { inPane } from '../../../../src/core/links.ts'
+import type { FrontQuote } from '../../../../src/core/message-front.ts'
+import type { MessageReaction } from '../../../../src/core/message-reactions.ts'
 import type { TaskNotice } from '../../../../src/core/notices.ts'
 import type { Todo } from '../../../../src/core/todos.ts'
 import type { AssistantTurn, PeerTurn, ToolTurn, UserTurn } from '../../../../src/core/transcript.ts'
@@ -40,6 +42,14 @@ export interface ThreadLinks {
   onPin?: ((turn: AssistantTurn, el: HTMLElement) => void) | undefined
   /** The session's tasks, for how many of a message's points are pinned. */
   todos?: readonly Todo[] | undefined
+  /** ↩ on a message: the next one answers it. */
+  onReply?: ((turn: UserTurn | AssistantTurn) => void) | undefined
+  /** 🙂 on a message: a reaction set or taken off (`remove`). */
+  onReact?: ((turn: UserTurn | AssistantTurn, emoji: string, remove: boolean) => void) | undefined
+  /** The owner's reactions in this thread. */
+  reactions?: readonly MessageReaction[] | undefined
+  /** The quote before a message's words pressed: the message it is of. */
+  onQuote?: ((quote: FrontQuote, from: HTMLElement) => void) | undefined
 }
 
 export const NO_LINKS: ThreadLinks = { helpers: [], workflows: [], items: [] }

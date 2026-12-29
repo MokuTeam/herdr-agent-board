@@ -14,6 +14,7 @@ import type {
 import { type BrowserTakeoverEntry, isTakeoverEntry } from '../../../src/core/browser-view.ts'
 import type { PublicDialog } from '../../../src/core/dialogs/questions.ts'
 import type { PublicHelper, WorkflowRun } from '../../../src/core/helpers.ts'
+import { isReaction, type MessageReaction } from '../../../src/core/message-reactions.ts'
 import { parseNodeKey } from '../../../src/core/node-key.ts'
 import type { QueuedPrompt } from '../../../src/core/queue.ts'
 import type { SlashCommand } from '../../../src/core/slash-commands.ts'
@@ -60,6 +61,8 @@ export interface SessionDetail {
   spend?: CardSpend | null
   /** Brief history of browser takeover and hand-back actions recorded on the card (#1185). */
   browserLog?: BrowserTakeoverEntry[]
+  /** The owner's reactions to its messages; omitted when there are none. */
+  reactions?: MessageReaction[]
 }
 
 // A notice: a background task reporting back, a board reminder, or a MokuPilot call's results
@@ -120,7 +123,8 @@ export const isSessionDetail: Guard<SessionDetail> = (value): value is SessionDe
   isListOf(value.helpers, isHelper) &&
   isListOf(value.workflows, isWorkflowRun) &&
   (value.spend === undefined || value.spend === null || isSessionSpend(value.spend)) &&
-  isListOf(value.browserLog, isTakeoverEntry)
+  isListOf(value.browserLog, isTakeoverEntry) &&
+  isListOf(value.reactions, isReaction)
 
 /** The server said no (status, or `ok: false`); `message` is its `error` when it gave one. */
 export class ApiError extends Error {

@@ -148,6 +148,7 @@ describe('routes', () => {
       'styles/motion.css',
       'styles/errors.css',
       'styles/messages.css',
+      'styles/replies.css',
       'styles/viewers.css',
       'styles/panels.css',
       'styles/sheet-phone.css',

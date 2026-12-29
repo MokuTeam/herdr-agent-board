@@ -13,8 +13,9 @@
 import { type ReactNode, type Ref, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { manualArchiveBlock } from '../../../../src/core/archive.ts'
+import { excerpt, type FrontQuote, REPLY_CHARS, saidWords } from '../../../../src/core/message-front.ts'
 import { TEACH_HEADER } from '../../../../src/core/teach-header.ts'
-import type { AssistantTurn } from '../../../../src/core/transcript.ts'
+import type { AssistantTurn, UserTurn } from '../../../../src/core/transcript.ts'
 import { canSendNow } from '../../../../src/core/turn-keys.ts'
 import type { Item } from '../../../../src/core/types.ts'
 import type { SessionDetail } from '../../api/client.ts'
@@ -25,6 +26,8 @@ import { useFileDrop } from '../../hooks/useFileDrop.ts'
 import { useGoToSession } from '../../hooks/useGoToSession.ts'
 import type { HelpersUi } from '../../hooks/useHelpers.ts'
 import { useKeepFocus } from '../../hooks/useKeepFocus.ts'
+import { useMediaQuery } from '../../hooks/useMediaQuery.ts'
+import { type MessageReactions, useMessageReactions } from '../../hooks/useMessageReactions.ts'
 import { type OpenLaunch, useNewSession } from '../../hooks/useNewSession.ts'
 import { usePhoneKeyboard } from '../../hooks/usePhoneKeyboard.ts'
 import { useSessionActions } from '../../hooks/useSessionActions.ts'
@@ -52,6 +55,7 @@ import {
 import { reducedMotion } from '../../models/spring.ts'
 import { heldFor, switchHeld } from '../../models/switch.ts'
 import { termButton } from '../../models/terminal.ts'
+import { anyQuote, DESK_PAGE_QUERY, quotedTurn } from '../../models/thread-quote.ts'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
 import type { BoardUi } from '../../state/board-ui.ts'
 import { useStore } from '../../state/store.ts'
@@ -181,7 +185,8 @@ export function Sheet(slots: SheetSlots) {
   const itemOf = (key: string | null) => (key ? data?.items.find(i => i.key === key) : undefined)
   const shown = useShown(open, itemOf(open))
   const detail = useSessionDetail(shown.key)
-  const composer = useComposer(detail.load, detail.value)
+  const reactions = useMessageReactions(open, detail.value)
+  const composer = useComposer(detail.load, detail.value, reactions.list)
   const drop = useFileDrop(composer.addFiles)
   const body = useRef<HTMLDivElement>(null)
 
@@ -347,6 +352,7 @@ export function Sheet(slots: SheetSlots) {
         buttons={buttons}
         moreOpen={slots.moreOpen ?? false}
         links={links}
+        reactions={reactions}
         browser={{ open: browserOpen, onOpen: setBrowserOpen, chatHost, onChatHost: setChatHost }}
         compact={density.compact}
         actionsOpen={actionsOpen}
@@ -386,6 +392,8 @@ export interface SheetViewProps {
   /** The "More actions" menu is open. */
   moreOpen?: boolean
   links?: SheetLinks | undefined
+  /** The owner's reactions to the thread's messages (hooks/useMessageReactions.ts). */
+  reactions?: MessageReactions | undefined
   /**
    * The session's own browser's fold (components/sheet/BrowserFold.tsx), while it runs; with
    * `onChatHost`, its full size offers "Chat": the conversation and the message box go to
@@ -513,6 +521,7 @@ export function SheetView(props: SheetViewProps) {
                 thread={props.thread}
                 item={item}
                 links={props.links}
+                reactions={props.reactions}
                 composer={composer}
                 onResize={props.onBodyScroll}
               />
@@ -612,15 +621,36 @@ interface ConversationProps {
   thread?: ShownThread | undefined
   item: Item
   links?: SheetLinks | undefined
+  reactions?: MessageReactions | undefined
   /** The board's own messages at the thread's foot. */
   composer: ComposerControls
   /** A long message opened or folded again: where the reader is counts again (the body's scroll). */
   onResize?: (() => void) | undefined
 }
 
-function Conversation({ detail, thread: read, item, links, composer, onResize }: ConversationProps) {
+/** How long the message a quote led to stays marked. */
+const QUOTED_MS = 1600
+
+/** The thread's `nth` message of its side and time, in the middle of the conversation's box and marked for a moment. */
+function showMessage(from: HTMLElement, role: string, { at, nth }: { at: number; nth: number }): void {
+  const box = from.closest('.sheet-body')
+  const el = box?.querySelectorAll(`.msg.${role}[data-at="${at}"]`)[nth]
+  if (!box || !el) return
+  const [outer, inner] = [box.getBoundingClientRect(), el.getBoundingClientRect()]
+  const room = Math.max(24, (outer.height - inner.height) / 2)
+  box.scrollTo({
+    top: box.scrollTop + inner.top - outer.top - room,
+    behavior: reducedMotion.matches ? 'auto' : 'smooth',
+  })
+  el.classList.add('quoted')
+  setTimeout(() => el.classList.remove('quoted'), QUOTED_MS)
+}
+
+function Conversation({ detail, thread: read, item, links, reactions, composer, onResize }: ConversationProps) {
   const t = useT()
-  const { data } = useBoardContext()
+  const { data, toast } = useBoardContext()
+  // ↩ and 🙂 are the computer's; a phone's page only draws what a message says before its words.
+  const desk = useMediaQuery(DESK_PAGE_QUERY)
   const actions = useSessionActions()
   const conversation = read?.conversation ?? detail.data?.conversation
   // The foot: the session's queue, then the board's own messages on their way or not sent.
@@ -632,6 +662,19 @@ function Conversation({ detail, thread: read, item, links, composer, onResize }:
       queued.map(m => m.text),
     )
   const own = composer.outbox.waiting(item.key)
+  const turns = (conversation ?? []) as readonly { role: string; text?: unknown }[]
+  const quoting = anyQuote([
+    ...turns.flatMap(m => (m.role === 'user' ? [m.text] : [])),
+    ...queued.map(m => m.text),
+    ...own.map(e => e.full),
+  ])
+  const goToQuoted = (quote: FrontQuote, from: HTMLElement) => {
+    const at = Number(from.closest('[data-at]')?.getAttribute('data-at')) || undefined
+    const found = quotedTurn(turns, quote, at)
+    if (found) showMessage(from, quote.role, found)
+    else toast(t('reply.far'))
+  }
+  const onQuote = quoting ? goToQuoted : undefined
   // Send now on a queued message, while the session works and its key is known (#330).
   const sendNow = canSendNow(item) ? (text: string) => actions.sendNow(item.key, text) : undefined
   const foot = (queued.length > 0 || own.length > 0) && (
@@ -642,6 +685,7 @@ function Conversation({ detail, thread: read, item, links, composer, onResize }:
       onRetry={composer.outbox.retry}
       onEdit={composer.outbox.edit}
       onSendNow={sendNow}
+      onQuote={onQuote}
     />
   )
   const placeholder = threadPlaceholder(conversation, detail.status, t)
@@ -656,6 +700,19 @@ function Conversation({ detail, thread: read, item, links, composer, onResize }:
     onSession: key => links?.onSession(key),
     onResize,
     ...(links?.onPin && { onPin: links.onPin, todos: item.todos ?? [] }),
+    onQuote,
+    ...(desk && {
+      onReply:
+        composer.replyTo &&
+        ((turn: UserTurn | AssistantTurn) =>
+          composer.replyTo?.({
+            role: turn.role,
+            at: turn.at,
+            text: excerpt(saidWords(turn.role, turn.text), REPLY_CHARS),
+          })),
+      onReact: reactions?.react,
+      reactions: reactions?.list,
+    }),
   }
   return (
     <>

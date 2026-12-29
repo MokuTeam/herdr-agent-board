@@ -314,6 +314,8 @@ const CLASSIFIED: Record<string, [method: string, raw: string, door: 'door' | 'r
     ['POST', '/api/session/x1/callstart', 'door'],
     ['POST', '/api/session/x1/callend', 'door'],
     ['POST', '/api/session/x1/callreport', 'door'],
+    // A reaction to a message of the thread stays with the board it was set on.
+    ['POST', '/api/session/x1/react', 'refused'],
     ['POST', '/api/session/x1/other', 'refused'],
   ],
   // For the board on this computer only (core/remote.ts localOnly), and the rest of the board's

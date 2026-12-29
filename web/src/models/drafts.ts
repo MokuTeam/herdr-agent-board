@@ -1,4 +1,5 @@
 // Text drafts belong to a stable Claude session, not to the pane occupying the screen.
+import type { Said } from '../../../src/core/message-front.ts'
 
 /**
  * A new draft id. `crypto.randomUUID` is there only in a secure context: the board opened over
@@ -20,13 +21,15 @@ export interface Draft {
   text: string
   /** A new one for every save: a send that finishes clears only the draft it sent. */
   id: string
+  /** The message it answers. */
+  reply?: Said
 }
 
 export type DraftStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
 
 export interface DraftBook {
   read(session: string | null | undefined): Draft | null
-  save(session: string | null | undefined, text: string): Draft | null
+  save(session: string | null | undefined, text: string, reply?: Said | null): Draft | null
   clear(session: string | null | undefined, expectedId?: string | null): void
 }
 
@@ -38,6 +41,16 @@ const isDraft = (value: unknown): value is Draft =>
   'id' in value &&
   typeof value.id === 'string'
 
+const isSaid = (value: unknown): value is Said =>
+  typeof value === 'object' &&
+  value !== null &&
+  'role' in value &&
+  (value.role === 'user' || value.role === 'assistant') &&
+  'at' in value &&
+  typeof value.at === 'number' &&
+  'text' in value &&
+  typeof value.text === 'string'
+
 export function draftBook(storage: DraftStorage): DraftBook {
   const prefix = 'board.draft.'
   return {
@@ -45,14 +58,16 @@ export function draftBook(storage: DraftStorage): DraftBook {
       if (!session) return null
       try {
         const value: unknown = JSON.parse(storage.getItem(prefix + session) ?? 'null')
-        return isDraft(value) ? value : null
+        if (!isDraft(value)) return null
+        const { reply, ...draft } = value
+        return isSaid(reply) ? { ...draft, reply } : draft
       } catch {
         return null
       }
     },
-    save(session, text) {
+    save(session, text, reply) {
       if (!session) return null
-      const draft = { text, id: newDraftId() }
+      const draft: Draft = { text, id: newDraftId(), ...(reply && { reply }) }
       try {
         storage.setItem(prefix + session, JSON.stringify(draft))
       } catch {}

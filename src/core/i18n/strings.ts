@@ -35,6 +35,7 @@ import { PROFILE_STRINGS } from './profile-strings.ts'
 import { QUIET_WINDOW_STRINGS } from './quiet-window-strings.ts'
 import { RELAY_STRINGS } from './relay-strings.ts'
 import { REMOTE_STRINGS } from './remote-strings.ts'
+import { REPLY_STRINGS } from './reply-strings.ts'
 import { SEASON_STRINGS } from './season-strings.ts'
 import { SECRET_STRINGS } from './secret-strings.ts'
 import { SERVER_STRINGS } from './server-strings.ts'
@@ -2060,6 +2061,7 @@ for (const code of Object.keys(JOURNAL_STRINGS) as Lang[]) Object.assign(STRINGS
 for (const code of Object.keys(CALL_STRINGS) as Lang[]) Object.assign(STRINGS[code], CALL_STRINGS[code])
 // And tasks (#202).
 for (const code of Object.keys(TODO_STRINGS) as Lang[]) Object.assign(STRINGS[code], TODO_STRINGS[code])
+for (const code of Object.keys(REPLY_STRINGS) as Lang[]) Object.assign(STRINGS[code], REPLY_STRINGS[code])
 // And watches (#486).
 for (const code of Object.keys(WATCH_STRINGS) as Lang[]) Object.assign(STRINGS[code], WATCH_STRINGS[code])
 for (const code of Object.keys(UPDATE_STRINGS) as Lang[]) Object.assign(STRINGS[code], UPDATE_STRINGS[code])

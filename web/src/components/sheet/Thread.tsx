@@ -9,6 +9,7 @@
 // user's messages Claude has not taken in yet, and the board's own on their way or not sent.
 import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { attachedText, channelLabel } from '../../../../src/core/channel-message.ts'
+import { frontOf } from '../../../../src/core/message-front.ts'
 import { isCall, isReminder, isTask } from '../../../../src/core/notices.ts'
 import type { QueuedPrompt } from '../../../../src/core/queue.ts'
 import type { ConversationTurn, NoticeTurn, UserTurn } from '../../../../src/core/transcript.ts'
@@ -37,6 +38,8 @@ import {
   SpinGlyph,
   StopGlyph,
 } from '../icons.tsx'
+import { FrontLines, type OpenQuote } from './FrontLines.tsx'
+import { MessageActions, MessageReactions } from './MessageActions.tsx'
 import { MessageText } from './MessageText.tsx'
 import {
   LinkLine,
@@ -201,14 +204,23 @@ function ThreadTurn({ part, item, links, helper }: TurnProps) {
     const { role, text, at, cut } = part.turn
     const turn = part.turn
     const pinned = turn.role === 'assistant' && links.onPin ? pinnedCount(links.todos, turn) : 0
+    // What the owner's message says before its words: the message it answers, reactions.
+    const front = role === 'user' ? frontOf(text) : null
+    const words = front ? front.words : text
     return (
-      <div ref={settle} className={classNames('msg', role, turn.role === 'user' && turn.via && 'via')}>
-        {text ? (
-          <MessageText text={text} cut={cut} onResize={links.onResize} />
+      <div
+        ref={settle}
+        className={classNames('msg', role, turn.role === 'user' && turn.via && 'via')}
+        data-at={links.onQuote && at ? at : undefined}
+      >
+        {front && <FrontLines front={front} onOpen={links.onQuote} />}
+        {words ? (
+          <MessageText text={words} cut={cut} onResize={links.onResize} />
         ) : (
           turn.role === 'user' && turn.via && <div className="md attached">{attachedText(turn, t)}</div>
         )}
-        <Thumbs text={text} sessionKey={item.key} />
+        <Thumbs text={words} sessionKey={item.key} />
+        <MessageReactions turn={turn} links={links} />
         <span className="when">
           {turn.role === 'user' && turn.via && <ViaMark turn={turn} via={turn.via} />}
           {clockText(at, t)}
@@ -226,6 +238,7 @@ function ThreadTurn({ part, item, links, helper }: TurnProps) {
             {pinned > 0 && <span className="n">{pinned}</span>}
           </button>
         )}
+        <MessageActions turn={turn} links={links} />
       </div>
     )
   }
@@ -298,6 +311,8 @@ export interface WaitingProps {
    * program's send-now key (core/turn-keys.ts canSendNow). `text` is the message pressed.
    */
   onSendNow?: ((text: string) => Promise<{ ok: boolean; already?: unknown }>) | undefined
+  /** The quote before a message's words pressed (ThreadLinks.tsx). */
+  onQuote?: OpenQuote
 }
 
 /** How long a message stays "Sending now…" without leaving the queue before it offers Send now again. */
@@ -308,7 +323,7 @@ const SEND_NOW_MS = 15_000
  * not taken in yet (typed in its terminal or sent from here), then the board's own on their way
  * or not sent. Quiet bubbles; once Claude has one, it is an ordinary bubble in the same place.
  */
-export function Waiting({ queued, own, sessionKey, onRetry, onEdit, onSendNow }: WaitingProps) {
+export function Waiting({ queued, own, sessionKey, onRetry, onEdit, onSendNow, onQuote }: WaitingProps) {
   return (
     <>
       {queued.map((m, n) => (
@@ -318,10 +333,11 @@ export function Waiting({ queued, own, sessionKey, onRetry, onEdit, onSendNow }:
           m={m}
           sessionKey={sessionKey}
           onSendNow={onSendNow}
+          onQuote={onQuote}
         />
       ))}
       {own.map(e => (
-        <OwnBubble key={e.id} entry={e} sessionKey={sessionKey} onRetry={onRetry} onEdit={onEdit} />
+        <OwnBubble key={e.id} entry={e} sessionKey={sessionKey} onRetry={onRetry} onEdit={onEdit} onQuote={onQuote} />
       ))}
     </>
   )
@@ -336,10 +352,12 @@ function QueuedBubble({
   m,
   sessionKey,
   onSendNow,
+  onQuote,
 }: {
   m: QueuedPrompt
   sessionKey?: string | undefined
   onSendNow: WaitingProps['onSendNow']
+  onQuote: OpenQuote
 }) {
   const t = useT()
   const [sending, setSending] = useState(false)
@@ -356,9 +374,7 @@ function QueuedBubble({
   }
   return (
     <div className={classNames('msg user waiting', sending && 'sending-now')} title={t('queue.hint')}>
-      {/* biome-ignore lint/security/noDangerouslySetInnerHtml: markdown() escapes every piece of text itself and makes only known tags */}
-      <div className="md" dangerouslySetInnerHTML={{ __html: markdown(m.text) }} />
-      <Thumbs text={m.text} sessionKey={sessionKey} />
+      <WaitingText text={m.text} sessionKey={sessionKey} onQuote={onQuote} />
       <span className="when">
         <ClockGlyph />
         {t(sending ? 'turn.sendingNow' : 'queue.queued')}
@@ -372,6 +388,27 @@ function QueuedBubble({
   )
 }
 
+/** A waiting message as it will show in the thread: the quote before its words, the words, its pictures. */
+function WaitingText({
+  text,
+  sessionKey,
+  onQuote,
+}: {
+  text: string
+  sessionKey?: string | undefined
+  onQuote: OpenQuote
+}) {
+  const front = frontOf(text)
+  return (
+    <>
+      <FrontLines front={front} onOpen={onQuote} />
+      {/* biome-ignore lint/security/noDangerouslySetInnerHtml: markdown() escapes every piece of text itself and makes only known tags */}
+      <div className="md" dangerouslySetInnerHTML={{ __html: markdown(front.words) }} />
+      <Thumbs text={front.words} sessionKey={sessionKey} />
+    </>
+  )
+}
+
 // A message just sent rises into the thread out of the box it was written in, once (for the page).
 const arrived = new Set<string>()
 
@@ -381,6 +418,7 @@ function OwnBubble({
   sessionKey,
   onRetry,
   onEdit,
+  onQuote,
 }: { entry: OutboxEntry } & Omit<WaitingProps, 'queued' | 'own'>) {
   const t = useT()
   const bubble = useRef<HTMLDivElement>(null)
@@ -401,9 +439,7 @@ function OwnBubble({
   const failed = e.state === 'failed'
   return (
     <div ref={bubble} className={classNames('msg user waiting', failed && 'failed')} data-out={e.id}>
-      {/* biome-ignore lint/security/noDangerouslySetInnerHtml: markdown() escapes every piece of text itself and makes only known tags */}
-      <div className="md" dangerouslySetInnerHTML={{ __html: markdown(e.full) }} />
-      <Thumbs text={e.full} sessionKey={sessionKey} />
+      <WaitingText text={e.full} sessionKey={sessionKey} onQuote={onQuote} />
       {failed ? (
         <>
           <span className="when">

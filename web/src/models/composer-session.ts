@@ -5,6 +5,13 @@
 // thread (the session's outbox, models/outbox.ts), goes out once and carries the draft's id; the
 // draft stays stored until the session has the message, and one not sent stays at the foot with
 // Retry and Edit. The page's state and effects come in as `deps`.
+//
+// Before a message's words go the message it answers (the strip over the box, kept with the draft) and
+// the reactions the session was not told of (core/message-front.ts). The page writes these lines, so what
+// it sent and what the transcript shows are the same text; the ids of the reactions go along, and the
+// board marks them told once the session has the message.
+import { frontLines, isCommand, type Said, withFront } from '../../../src/core/message-front.ts'
+import { type MessageReaction, toTell } from '../../../src/core/message-reactions.ts'
 import type { Item, Translator } from '../../../src/core/types.ts'
 import { type Asked, askedKey, askedOf, typed } from './asked.ts'
 import { type Attachment, canSubmit, isUploading, sentText, uploadedPaths } from './composer.ts'
@@ -28,11 +35,17 @@ export interface OutboxEntry {
   /** The id of the draft it was sent from: the request's id, and the bubble's. */
   id: string
   text: string
+  /** The lines before its words: the reactions told with it, the message it answers. */
+  front?: string | undefined
+  /** The message it answers: "Edit" puts it back over the box. */
+  reply?: Said | undefined
+  /** The reactions told with it, by id. */
+  told?: readonly string[] | undefined
   /** The paths of its uploaded files. */
   files: string[]
   /** Those files as the box had them: "Edit" puts them back. */
   attached: readonly Attachment[]
-  /** The message as the server types it: the text, then "Files:" and their paths. */
+  /** The message as the server types it: what stands before the text, the text, then "Files:" and their paths. */
   full: string
   /** The words it goes by in the transcript (outbox.ts sentKey). */
   key: string
@@ -59,10 +72,14 @@ export interface ComposerPage {
   open: string | null
   /** The box's text. */
   text: string
+  /** The message the box answers (the strip over it). */
+  reply?: Said | null | undefined
   files: readonly Attachment[]
   canMutate: boolean
   /** The open session's detail as read so far (null until it came): its turns and its queue. */
   detail: ShownThread | null
+  /** The owner's reactions in the open session's thread. */
+  reactions?: readonly MessageReaction[] | undefined
   item(key: string): Item | undefined
   t: Translator
 }
@@ -72,6 +89,7 @@ export interface ComposerDeps {
   /** The page as of now. */
   page(): ComposerPage
   setText(text: string): void
+  setReply?(reply: Said | null): void
   /** Drops the box's files, previews and all. */
   clearFiles(): void
   /** Empties the box's files but keeps their previews: the message's bubble and "Edit" keep them. */
@@ -101,6 +119,8 @@ export interface ComposerSession {
   /** The sheet opened `key` (again), or closed (null); `compose`: the box takes the focus. */
   opened(key: string | null, compose: boolean): void
   input(text: string): void
+  /** The box answers this message from now on; null: none. */
+  reply(to: Said | null): void
   send(): Promise<void>
   /**
    * The open session's question answered from its block (#1633): a message of its own, the box and
@@ -142,6 +162,9 @@ export const NODE_REDRAW_AFTER_SEND_MS = NODE_KEEP_SENT_MS + 1000
 /** "Write" opens the sheet, then the box takes the focus. */
 export const COMPOSE_FOCUS_MS = 50
 
+const sameSaid = (a: Said | null | undefined, b: Said | null | undefined): boolean =>
+  (a ?? null) === (b ?? null) || (!!a && !!b && a.role === b.role && a.at === b.at && a.text === b.text)
+
 export function composerSession(deps: ComposerDeps): ComposerSession {
   const { drafts } = deps
   let draft: Draft | null = null // as last saved
@@ -152,14 +175,25 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
   const outbox = new Map<string, readonly OutboxEntry[]>() // session -> the board's messages its thread does not show yet
   // The questions a session took an answer to, kept after the bubble is gone.
   const answered = new Map<string, { key: string; asked: Asked }>()
+  const told = new Set<string>() // the reactions told by messages the sessions took, until the detail says so too
   const answerId = (key: string, asked: Asked): string => `${key}\n${askedKey(asked)}`
 
   function save(text: string): void {
     const key = open && identity
     if (!key) return
     // An empty box after a send keeps the message's own draft until the session has it.
-    if (draft ? draft.text === text : !text) return
-    draft = drafts.save(key, text)
+    const reply = deps.page().reply ?? null
+    if (draft ? draft.text === text && sameSaid(draft.reply, reply) : !text && !reply) return
+    draft = drafts.save(key, text, reply)
+  }
+
+  /** What goes before the words of a message to the open session now; a command goes alone. */
+  function frontFor(key: string, text: string, reply: Said | null): Pick<OutboxEntry, 'front' | 'reply' | 'told'> {
+    if (isCommand(text)) return {}
+    const { reactions = [], t } = deps.page()
+    const { reacted, ids } = toTell(reactions, new Set([...told, ...entries(key).flatMap(e => e.told ?? [])]))
+    const front = frontLines(reacted, reply, t.lang)
+    return { ...(front && { front }), ...(reply && { reply }), ...(ids.length && { told: ids }) }
   }
 
   function mark(key: string, on: boolean): void {
@@ -207,6 +241,7 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
     )
     const text = page.text.trim() ? `${entry.text}\n${page.text}` : entry.text
     deps.setText(text)
+    if (entry.reply && !page.reply) deps.setReply?.(entry.reply)
     deps.restoreFiles(entry.attached)
     save(text)
     deps.changed()
@@ -226,12 +261,13 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
     if (it?.sleeping) deps.busy(key, page.t('busy.waking'))
     const r: SendResult = it
       ? await deps.post(key, {
-          text: entry.text,
+          text: withFront(entry.front ?? '', entry.text),
           files: entry.files,
           session: it.session ?? null,
           requestId: id,
           ...(anyway && { anyway: true }),
           ...(entry.asked && { asked: entry.asked }),
+          ...(entry.told && { reactions: entry.told }),
         })
       : { ok: false, error: page.t('detail.missing') }
     mark(key, false)
@@ -241,6 +277,9 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
     const onShow = openNow === key
     if (r.ok && it) {
       drafts.clear(draftKey(it), id)
+      // A command went without the message the box answers: that one stays, its draft with it.
+      if (onShow && deps.page().reply) save(deps.page().text)
+      for (const id of entry.told ?? []) told.add(id)
       if (entry.asked) answered.set(answerId(key, entry.asked), { key, asked: entry.asked })
       patch(key, id, { state: 'sent', sentAt: deps.now() })
       // A pane with no Claude session has no transcript to show it in.
@@ -331,12 +370,19 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
       // A message on its way, or not sent, is in the thread: not in the box as well.
       if (draft && entries(key).some(e => e.id === draft?.id)) draft = null
       deps.setText(draft?.text ?? '')
+      deps.setReply?.(draft?.reply ?? null)
       if (compose) deps.later(deps.focus, COMPOSE_FOCUS_MS)
     },
 
     input(text) {
       deps.setText(text)
       save(text)
+    },
+
+    reply(to) {
+      deps.setReply?.(to)
+      save(deps.page().text)
+      deps.focus()
     },
 
     async send() {
@@ -351,17 +397,20 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
       if (!key || !it) return
       save(page.text)
       // The draft stays stored until the session has the message: a reload before that keeps it.
-      const request = draft ?? drafts.save(draftKey(it), page.text)
+      const request = draft ?? drafts.save(draftKey(it), page.text, page.reply)
       if (!request) return
       const label = `${t('msg.files', { n: files.length })}:`
+      const before = frontFor(key, text, page.reply ?? null)
+      const said = withFront(before.front ?? '', text)
       // It leaves the box for the foot of the thread at once, written as the server types it.
       const entry: OutboxEntry = {
         id: request.id,
         text,
+        ...before,
         files,
         attached: page.files.filter(a => a.status === 'done'),
-        full: [text, files.length ? `${label}\n${files.join('\n')}` : ''].filter(Boolean).join('\n\n'),
-        key: sentKey(text, label),
+        full: [said, files.length ? `${label}\n${files.join('\n')}` : ''].filter(Boolean).join('\n\n'),
+        key: sentKey(said, label),
         after: newestAt(page.detail) || deps.now() - 60_000,
         state: 'sending',
         error: '',
@@ -370,6 +419,7 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
       put(key, [...entries(key), entry])
       draft = null
       deps.setText('')
+      if (before.reply) deps.setReply?.(null)
       deps.releaseFiles() // the bubble and "Edit" keep them
       return deliver(key, entry.id)
     },
@@ -381,13 +431,16 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
       if (!page.canMutate || !key || !text || onTheirWay.has(key) || !page.item(key) || answerOf(key, asked))
         return null
       const id = `answer-${deps.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+      const before = frontFor(key, text, null)
+      const said = withFront(before.front ?? '', text)
       const entry: OutboxEntry = {
         id,
         text,
+        ...before,
         files: [],
         attached: [],
-        full: text,
-        key: sentKey(text, `${page.t('msg.files', { n: 0 })}:`),
+        full: said,
+        key: sentKey(said, `${page.t('msg.files', { n: 0 })}:`),
         after: newestAt(page.detail) || deps.now() - 60_000,
         state: 'sending',
         error: '',
@@ -424,6 +477,7 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
       drafts.clear(identity)
       draft = null
       deps.setText('')
+      deps.setReply?.(null)
       deps.clearFiles()
       deps.focus()
     },

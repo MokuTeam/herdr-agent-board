@@ -6,6 +6,7 @@ import { parseChecklist } from './checklist.ts'
 import { type FormQuestion, questionsOf } from './dialogs/question-form.ts'
 import { t } from './lang.ts'
 import { parseLostAccess } from './lost-access.ts'
+import { cutInFront, withoutFront } from './message-front.ts'
 import {
   boardNotice,
   type CallNotice,
@@ -17,6 +18,7 @@ import {
   type TaskNotice,
   taskNotice,
 } from './notices.ts'
+import { withoutPasteTags } from './paste-tags.ts'
 import { DEFAULT_PROMPT_FILTERS, type PromptFilter } from './prompt-filters.ts'
 import type { TurnPlace } from './thread-pages.ts'
 import {
@@ -48,10 +50,10 @@ function parse(line: string): Rec | null {
   }
 }
 
-/** Clean a prompt for one line on a card: no tags, no envelopes, no line breaks. */
+/** Clean a prompt for one line on a card: its own words, no tags, no envelopes, no line breaks. */
 export function cleanPrompt(text: unknown, filters: readonly PromptFilter[] = DEFAULT_PROMPT_FILTERS): string {
   return filters
-    .reduce((s, filter) => filter(s), String(text ?? ''))
+    .reduce((s, filter) => filter(s), withoutFront(String(text ?? '')))
     .replace(/^[❯>]\s*/, '')
     .replace(/<[^>]+>/g, ' ')
     .replace(/\s+/g, ' ')
@@ -70,10 +72,6 @@ export function withImages(text: string, ids: readonly number[], sources: readon
   const rest = text.replace(/\[Image #(\d+)\] ?/g, (mark, n) => (named.has(Number(n)) ? '' : mark))
   return `${rest}\n${sources.join('\n')}`
 }
-
-/** Pasted text comes between <pasted_content id="…"> and </pasted_content id="…">: the text only. */
-export const withoutPasteTags = (text: string): string =>
-  text.replace(/<pasted_content id="[^"]*">\n?|\n?<\/pasted_content id="[^"]*">/g, '')
 
 /** Text the user typed, without the envelopes Claude Code and the hooks wrap around it. */
 export function userText(content: unknown, filters: readonly PromptFilter[] = DEFAULT_PROMPT_FILTERS): string {
@@ -268,6 +266,16 @@ function readChecklist(o: Rec, content: unknown[], errored: ReadonlySet<string>,
 export const tailComplete = (info: TranscriptInfo): boolean =>
   !!(info.title && info.prompt && info.lastText && info.tool)
 
+/** The words of the prompt `line` holds, typed or queued, when it is the one `cut` is the beginning of; '' for any other. */
+function wholePrompt(line: string, cut: string): string {
+  if (!line.includes('"type":"user"') && !line.includes('"queued_command"')) return ''
+  const o = parse(line)
+  if (!o || o.isSidechain || o.isMeta) return ''
+  const text = userText(o.type === 'attachment' ? rec(o.attachment)?.prompt : rec(o.message)?.content)
+  const flat = (s: string) => s.replace(/\s+/g, ' ').trim()
+  return flat(text).startsWith(flat(withoutPasteTags(cut).replace(/…$/, ''))) ? cleanPrompt(text) : ''
+}
+
 /**
  * What the lines (the end of a transcript) say:
  *   title     Claude's own title of the session (ai-title)
@@ -287,6 +295,7 @@ export function parseTranscriptTail(lines: string[]): TranscriptInfo {
   const errored = new Set<string>() // tool_use ids whose tool_result failed
   let compacted = false // a compaction came after every request still to be read: they say nothing of the context now
   let typed = false // a prompt typed after the lines still to be read: a channel message there is not the last one
+  let cutPrompt = '' // the last prompt as its record cut it before its words (message-front.ts): they are on its own line
   let accessSettled = false // newest assistant outcome decides whether access is currently lost (#632)
   let checklistSettled = false // newest valid TodoWrite decides whether a checklist is active (#637)
   let i = lines.length - 1
@@ -312,9 +321,13 @@ export function parseTranscriptTail(lines: string[]): TranscriptInfo {
       continue
     }
     if (line.includes('"type":"last-prompt"')) {
-      if (!info.prompt) info.prompt = cleanPrompt(parse(line)?.lastPrompt)
+      if (info.prompt || cutPrompt) continue
+      const last = str(parse(line)?.lastPrompt)
+      if (cutInFront(last) === null) info.prompt = cleanPrompt(last)
+      else cutPrompt = last
       continue
     }
+    if (cutPrompt && !info.prompt) info.prompt = wholePrompt(line, cutPrompt)
     if (!line.includes('"type":"user"') && !line.includes('"type":"assistant"')) continue
     const o = parse(line)
     if (!o || o.isSidechain) continue
@@ -426,6 +439,7 @@ export function parseTranscriptTail(lines: string[]): TranscriptInfo {
       }
     }
   }
+  if (!info.prompt && cutPrompt) info.prompt = cleanPrompt(cutInFront(cutPrompt))
   // The window read for the rest can hold an older recap or checklist still: looked for without reading more.
   for (; i >= 0 && (info.recap === undefined || !checklistSettled); i--) {
     const line = lines[i]

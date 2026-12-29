@@ -22,6 +22,7 @@ import { esc } from '../../models/markdown.ts'
 import { delivery, type ThreadLine } from '../../models/team.ts'
 import { agentMark, bubbleTime, deliveryOf, fullWhen, type Quote, senderName, toneOf } from '../../models/team-chat.ts'
 import { classNames } from '../class-names.ts'
+import { ReactGlyph, ReplyGlyph } from '../icons.tsx'
 import { MessageText } from '../sheet/MessageText.tsx'
 import { TeamFile } from './TeamFile.tsx'
 import { EmojiPicker, QuickReactions, ReactionChips } from './TeamReactions.tsx'
@@ -402,25 +403,6 @@ function AgentGlyph() {
     <svg className="team-glyph" viewBox="0 0 16 16" aria-hidden="true">
       <rect x="1.5" y="2.5" width="13" height="11" rx="2.5" />
       <path d="M4.5 6.5l2 1.5-2 1.5M8.5 10h3" />
-    </svg>
-  )
-}
-
-function ReplyGlyph() {
-  return (
-    <svg viewBox="0 0 16 16" aria-hidden="true">
-      <path d="M6.5 4L2.5 8l4 4M3 8h6.5a4 4 0 014 4v.5" />
-    </svg>
-  )
-}
-
-function ReactGlyph() {
-  return (
-    <svg viewBox="0 0 16 16" aria-hidden="true">
-      <circle cx="8" cy="8" r="6" />
-      <circle cx="6" cy="6.8" r="0.6" fill="currentColor" stroke="none" />
-      <circle cx="10" cy="6.8" r="0.6" fill="currentColor" stroke="none" />
-      <path d="M5.6 9.6a2.8 2.8 0 004.8 0" />
     </svg>
   )
 }

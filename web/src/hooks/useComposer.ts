@@ -4,6 +4,8 @@
 // the foot of the thread at once (the outbox: its bubble, Retry and Edit).
 
 import { type RefObject, useLayoutEffect, useRef, useState } from 'react'
+import type { Said } from '../../../src/core/message-front.ts'
+import type { MessageReaction } from '../../../src/core/message-reactions.ts'
 import type { SessionDetail } from '../api/client.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
 import type { Asked } from '../models/asked.ts'
@@ -47,11 +49,15 @@ export const NO_OUTBOX: OutboxControls = {
 
 export interface ComposerControls {
   text: string
+  /** The message the box answers, over it with a cross; null: none. */
+  reply?: Said | null
   attachments: readonly Attachment[]
   /** A message to the open session is on its way. */
   sending: boolean
   messageRef: RefObject<HTMLTextAreaElement | null>
   input(text: string): void
+  /** The box answers this message from now on; null: none. */
+  replyTo?(said: Said | null): void
   send(): void
   discard(): void
   addFiles(files: readonly File[]): void
@@ -71,28 +77,33 @@ const drafts = draftBook({
  * puts in the box as it opens. `session`: the draft's key (models/sheet.ts draftKey).
  */
 export function quoteInDraft(session: string | null, text: string): void {
-  drafts.save(session, quoteDraft(text, drafts.read(session)?.text ?? ''))
+  const before = drafts.read(session)
+  drafts.save(session, quoteDraft(text, before?.text ?? ''), before?.reply)
 }
 
 /**
  * `reload`: reads the session's detail again (the reply shows in the conversation); `detail`: the
- * sheet's, what a message sent now must come after and what settles the outbox.
+ * sheet's, what a message sent now must come after and what settles the outbox; `reactions`: the
+ * owner's in its thread, the next message tells the session of the ones it was not told of.
  */
 export function useComposer(
   reload: (key: string) => void,
   detail: DetailValue<SessionDetail> | null = null,
+  reactions: readonly MessageReaction[] = [],
 ): ComposerControls {
   const t = useT()
   const board = useBoardContext()
   const actions = useSessionActions()
   const attachments = useAttachments(board.ui.open)
   const [text, setText] = useState('')
+  const [reply, setReply] = useState<Said | null>(null)
   const [sending, setSending] = useState<ReadonlySet<string>>(() => new Set())
   const [version, setVersion] = useState(0)
   const [foot, setFoot] = useState(0)
   // The box's text as of now, for a send or an opening between two draws.
   const typed = useRef(text)
-  const latest = useLatest({ board, t, attachments, actions, reload, detail })
+  const answering = useRef(reply)
+  const latest = useLatest({ board, t, attachments, actions, reload, detail, reactions })
   const messageRef = useRef<HTMLTextAreaElement>(null)
 
   const [session] = useState(() => {
@@ -103,19 +114,25 @@ export function useComposer(
     return composerSession({
       drafts,
       page: () => {
-        const { board, t, attachments, detail } = latest.current
+        const { board, t, attachments, detail, reactions } = latest.current
         const open = board.ui.open
         return {
           open,
           text: typed.current,
+          reply: answering.current,
           files: attachments.list,
           canMutate: board.canMutate,
           detail: open !== null && detail?.key === open ? detail.data : null,
+          reactions,
           item: key => board.data?.items.find(i => i.key === key),
           t,
         }
       },
       setText: show,
+      setReply: to => {
+        answering.current = to
+        setReply(to)
+      },
       clearFiles: () => latest.current.attachments.clear(),
       releaseFiles: () => latest.current.attachments.release(),
       restoreFiles: files => latest.current.attachments.restore(files),
@@ -150,10 +167,12 @@ export function useComposer(
 
   return {
     text,
+    reply,
     attachments: attachments.list,
     sending: !!open && sending.has(open),
     messageRef,
     input: session.input,
+    replyTo: session.reply,
     send: () => void session.send(),
     discard: session.discard,
     addFiles: files => {

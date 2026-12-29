@@ -20,6 +20,7 @@ import { helpersOf } from '../../adapters/helpers.ts'
 import { herdrText } from '../../adapters/herdr.ts'
 import { incomingUploads } from '../../adapters/incoming.ts'
 import { isRecord } from '../../adapters/json-store.ts'
+import { reactionsTold, sessionReactions, setReaction } from '../../adapters/message-reactions-store.ts'
 import { readOlderTurns } from '../../adapters/older-turns.ts'
 import { uploadsCheck } from '../../adapters/own-files.ts'
 import { pause } from '../../adapters/pacing.ts'
@@ -43,6 +44,7 @@ import { CLAUDE_AGENT } from '../../core/launch/agents.ts'
 import { checkName } from '../../core/launch/names.ts'
 import type { MessageGate } from '../../core/message-gate.ts'
 import { messageKey } from '../../core/message-key.ts'
+import { saidOf } from '../../core/message-reactions.ts'
 import { modelFamily } from '../../core/model-check.ts'
 import type { Viewer } from '../../core/mokupilot-mode.ts'
 import { nodeConfig } from '../../core/nodes.ts'
@@ -54,6 +56,7 @@ import { picturesBack, type SentPictures } from '../../core/sent-pictures.ts'
 import { subId, subLanesOn } from '../../core/sub-lanes.ts'
 import { MOVING_REFUSED } from '../../core/switch-block.ts'
 import { MAX_TAIL_TURNS } from '../../core/tail.ts'
+import { normalizeEmoji } from '../../core/team-reactions.ts'
 import { askedPage } from '../../core/thread-pages.ts'
 import type { ConversationTurn } from '../../core/transcript.ts'
 import type { Item, Pin } from '../../core/types.ts'
@@ -283,6 +286,8 @@ async function detail(app: SessionApp, item: Item, params?: URLSearchParams) {
   // Token spend from this session's transcript (#636); omitted when absent or unreadable.
   const spend = await sessionSpend(deps, item).catch(() => null)
   const browserLog = readCard(item.key)?.browserLog
+  // The owner's reactions to its messages (adapters/message-reactions-store.ts): only where there are some.
+  const reactions = item.session && !textOnly ? sessionReactions(item.session) : []
   return {
     item: shown,
     conversation,
@@ -294,6 +299,7 @@ async function detail(app: SessionApp, item: Item, params?: URLSearchParams) {
     checkout,
     ...(spend ? { spend } : {}),
     ...(browserLog?.length ? { browserLog } : {}),
+    ...(reactions.length ? { reactions } : {}),
     // Where its turns are, for the page to read back from them (core/thread-pages.ts).
     ...(thread.history && { history: thread.history }),
   }
@@ -469,9 +475,33 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
           : {}),
     })
     deps.log(`message ${fresh.name}: ${howSent(sent)} (${text.length} characters, ${files.length} files)`)
+    // The reactions its first lines tell of (the page writes them): the session knows of them now.
+    if (sent.ok && fresh.session && Array.isArray(body.reactions))
+      reactionsTold(
+        fresh.session,
+        body.reactions.filter((id): id is string => typeof id === 'string'),
+        deps.log,
+      )
     // Woken for it, and a dialog is all there is of it: the wake ended there, which a master is told (#1389).
     return fresh.sleeping && !sent.ok && sent.dialog ? { ...sent, wakeFailed: true } : sent
   })
+}
+
+/**
+ * The owner's reaction to a message of the thread, set or taken off: the board keeps it and the page shows
+ * it. Nothing goes to the session, asleep or not: it hears of it with the owner's next message.
+ */
+function react(app: SessionApp, item: Item, body: Body): Result {
+  if (!item.session || body.session !== item.session) return changed(item)
+  const said = saidOf(body.turn)
+  const emoji = typeof body.emoji === 'string' ? normalizeEmoji(body.emoji) : null
+  if (!said || !emoji) return { ok: false, error: t('react.err') }
+  try {
+    return { ok: true, reactions: setReaction(item.session, { said, emoji, remove: body.remove === true }) }
+  } catch (err) {
+    app.deps.log(`reaction ${item.name}: ${err instanceof Error ? err.message : String(err)}`)
+    return { ok: false, error: t('react.err') }
+  }
 }
 
 function urgent(app: SessionApp, item: Item, body: Body): Promise<Result> {
@@ -752,6 +782,8 @@ async function act(
       return message(app, item, await body())
     case 'urgent':
       return urgent(app, item, await body())
+    case 'react':
+      return react(app, item, await body())
     case 'answer':
     case 'permit':
       return answer(app, item, action, await body())

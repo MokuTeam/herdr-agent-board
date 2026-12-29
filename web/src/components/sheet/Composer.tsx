@@ -7,6 +7,7 @@
 // the session's turn runs and the box is empty, its send button is Stop (SendButton.tsx, #340).
 import { type ClipboardEvent, type KeyboardEvent, useLayoutEffect, useRef, useState } from 'react'
 import { changesMeter } from '../../../../src/core/effort.ts'
+import { type Said, whenText } from '../../../../src/core/message-front.ts'
 import { canStop } from '../../../../src/core/turn-keys.ts'
 import type { Item } from '../../../../src/core/types.ts'
 import { pageLog } from '../../api/client.ts'
@@ -30,6 +31,7 @@ import { focusHere, remotePage } from '../../models/remote-page.ts'
 import type { HeadButtons, SheetAvailability } from '../../models/sheet.ts'
 import { heldFor } from '../../models/switch.ts'
 import type { termButton } from '../../models/terminal.ts'
+import { DESK_PAGE_QUERY } from '../../models/thread-quote.ts'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
 import { BrowserIcon } from '../browser/BrowserView.tsx'
 import { classNames } from '../class-names.ts'
@@ -47,6 +49,8 @@ import {
   PhoneIcon,
   PhotoIcon,
   PlusIcon,
+  ReactGlyph,
+  ReplyGlyph,
   RestartIcon,
   SunIcon,
 } from '../icons.tsx'
@@ -54,6 +58,8 @@ import { TermIcon } from '../terminal/Terminal.tsx'
 import { AsideToggle, useAsideBox } from './Aside.tsx'
 import { Attachments } from './Attachments.tsx'
 import { Dictation } from './Dictation.tsx'
+import { EmojiPopover } from './EmojiPopover.tsx'
+import { QuoteText } from './FrontLines.tsx'
 import { SendButton } from './SendButton.tsx'
 import { type FootFold, SessionMeter } from './SessionMeter.tsx'
 import { SLASH_MENU_ID, SlashMenu, slashOptionId } from './SlashMenu.tsx'
@@ -127,6 +133,7 @@ export function Composer({
 }: ComposerProps) {
   const t = useT()
   const coarse = useMediaQuery(COARSE_POINTER_QUERY)
+  const desk = useMediaQuery(DESK_PAGE_QUERY)
   const fileInput = useRef<HTMLInputElement>(null)
   const actions = useRef<HTMLDivElement>(null)
   const row = useActionRow(actions)
@@ -386,6 +393,10 @@ export function Composer({
         </button>
       </div>
       {aside.deck}
+      {/* A side question goes without it: it waits for the next message. */}
+      {composer.reply && aside.question === null && (
+        <ReplyStrip said={composer.reply} onCancel={() => composer.replyTo?.(null)} />
+      )}
       <Attachments list={attachments} onRemove={composer.removeFile} />
       <form
         className={classNames('composer-box', aside.on && 'aside')}
@@ -438,6 +449,7 @@ export function Composer({
             }}
           />
         )}
+        {desk && <EmojiButton box={messageRef} disabled={av.edit || dictation.live} onText={composer.input} />}
         <textarea
           id="message"
           rows={1}
@@ -491,6 +503,76 @@ export function Composer({
       </form>
       {item && <SessionMeter key={item.key} item={item} asked={asked} fold={fold} />}
     </footer>
+  )
+}
+
+/** Over the box: the message the next one answers, and a cross to answer none. */
+function ReplyStrip({ said, onCancel }: { said: Said; onCancel: () => void }) {
+  const t = useT()
+  return (
+    // biome-ignore lint/a11y/useSemanticElements: a group of what the message goes with, not a form's fieldset
+    <div className="reply-strip" role="group" aria-label={t('reply.strip')}>
+      <ReplyGlyph />
+      <span className="quote-body">
+        <QuoteText quote={{ role: said.role, when: whenText(said.at, t.lang), text: said.text }} />
+      </span>
+      <button type="button" title={t('reply.cancel')} aria-label={t('reply.cancel')} onClick={onCancel}>
+        <CrossIcon />
+      </button>
+    </div>
+  )
+}
+
+/** The picker of the reactions for the message itself: what is picked goes in where the cursor is, or over what is selected. */
+function EmojiButton({
+  box,
+  disabled,
+  onText,
+}: {
+  box: ComposerControls['messageRef']
+  disabled: boolean
+  onText: (text: string) => void
+}) {
+  const t = useT()
+  const [open, setOpen] = useState(false)
+  const button = useRef<HTMLButtonElement>(null)
+  // Where the cursor goes once the box has the new text: React puts it at the end.
+  const cursor = useRef<number | null>(null)
+  useLayoutEffect(() => {
+    const at = cursor.current
+    if (at === null) return
+    cursor.current = null
+    box.current?.focus()
+    box.current?.setSelectionRange(at, at)
+  })
+  function pick(emoji: string) {
+    const el = box.current
+    if (!el) return
+    const { value, selectionStart: from, selectionEnd: to } = el
+    cursor.current = from + emoji.length
+    setOpen(false)
+    onText(`${value.slice(0, from)}${emoji}${value.slice(to)}`)
+  }
+  return (
+    <>
+      <button
+        ref={button}
+        type="button"
+        className="attach emoji"
+        id="compose-emoji"
+        title={t('compose.emoji')}
+        aria-label={t('compose.emoji')}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        disabled={disabled}
+        onClick={() => setOpen(!open)}
+      >
+        <ReactGlyph />
+      </button>
+      {open && !disabled && button.current && (
+        <EmojiPopover anchor={button.current} side="start" onPick={pick} onClose={() => setOpen(false)} />
+      )}
+    </>
   )
 }
 

@@ -428,6 +428,19 @@
 :root[data-look="terminal"] .msg.user .unfold { color: var(--accent); }
 :root[data-look="terminal"] .msg.user .unfold:hover { background: var(--fill-2); }
 
+/* Its ↩ and 🙂, the reactions and the quotes (replies.css): the user's bubble has no fill here, so the
+   page's own colors; outlined, a quote by its edge alone. */
+:root[data-look="terminal"] .msg.user .msg-act { color: var(--label-3); }
+:root[data-look="terminal"] .msg.user .msg-act:hover,
+:root[data-look="terminal"] .msg.user .msg-act[aria-expanded="true"] { background: var(--fill-2); color: var(--accent); }
+:root[data-look="terminal"] .msg.user :is(.msg-act, .msg-reaction, button.msg-quote):focus-visible { outline-color: var(--accent); }
+:root[data-look="terminal"] :is(.msg.user, .msg.assistant) .msg-reaction { border-color: color-mix(in srgb, var(--accent) 45%, transparent); border-radius: 4px; background: none; }
+:root[data-look="terminal"] :is(.msg.user, .msg.assistant) .msg-reaction:hover { background: var(--fill-2); }
+:root[data-look="terminal"] .reply-strip,
+:root[data-look="terminal"] .msg.user .msg-quote,
+:root[data-look="terminal"] .msg.user:not(.waiting) .msg-quote { border-left-color: var(--accent); border-radius: 0; background: none; }
+:root[data-look="terminal"] .msg.user:not(.waiting) button.msg-quote:hover { background: var(--fill-2); }
+
 /* The message box and the buttons around it. */
 :root[data-look="terminal"] .composer-box { border-radius: var(--radius); }
 :root[data-look="terminal"] .composer-box:focus-within { box-shadow: 0 0 0 1px var(--accent); }
