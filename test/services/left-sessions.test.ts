@@ -1,9 +1,11 @@
 // A session that leaves the board by itself goes to the archive (#1743, services/left-sessions.ts).
 import { expect, test } from 'bun:test'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { getArchived, listArchive, readArchiveLog, updateArchived } from '../../src/adapters/archive-store.ts'
-import { writeCard } from '../../src/adapters/cards.ts'
+import { removeCard, writeCard } from '../../src/adapters/cards.ts'
 import { onBoardFile } from '../../src/adapters/paths.ts'
+import { addEntry, listEntries } from '../../src/adapters/schedule-store.ts'
 import type { ArchiveRecord } from '../../src/core/archive.ts'
 import type { Item } from '../../src/core/types.ts'
 import { hides, settleReturned } from '../../src/services/archive.ts'
@@ -30,16 +32,19 @@ const item = (o: Partial<Item> = {}): Item => ({
   attention: '',
   agent: 'claude',
   alive: true,
-  lastAt: 1,
   result: 'tests green',
   profile: 'work',
   ...o,
 })
 
-function world(o: { live?: string[]; conversations?: string[]; reach?: 'up' | 'down'; wake?: object } = {}) {
-  const at = { live: new Set(o.live ?? []), reach: o.reach ?? 'up' }
-  const has = (id: string | null): string | null =>
-    id && (o.conversations ?? [S, OTHER]).includes(id) ? `/x/${id}` : null
+function world(
+  o: { live?: string[]; conversations?: string[]; reach?: 'up' | 'down'; wake?: object; folder?: string } = {},
+) {
+  const at = { live: new Set(o.live ?? []), reach: o.reach ?? 'up', broken: '' }
+  const has = (id: string | null): string | null => {
+    if (id && id === at.broken) throw new Error('EACCES')
+    return id && (o.conversations ?? [S, OTHER]).includes(id) ? join(o.folder ?? '/x', id) : null
+  }
   const home = { liveSessions: () => new Map([...at.live].map(id => [id, {}])), transcriptPath: has }
   const deps = {
     wake: o.wake ?? { mode: 'new', reach: async () => at.reach },
@@ -134,7 +139,6 @@ test('a restart of the board or a sleep of the computer starts the wait again an
 
 test('one accounted for otherwise is not put there', async () => {
   const cases: [string, () => void | Promise<void>, Partial<Item>?, Parameters<typeof world>[0]?, Item[]?][] = [
-    ['no card any more', () => {}],
     ['moved to another device', () => void writeCard(S, { name: 'B', moved: { to: 'laptop', at: 1 } })],
     ['no conversation', () => void writeCard(S, { name: 'B' }), {}, { conversations: [] }],
     ['running outside herdr', () => void writeCard(S, { name: 'B' }), {}, { live: [S] }],
@@ -153,6 +157,91 @@ test('one accounted for otherwise is not put there', async () => {
     await w.refresh(then, 2 * LEFT_MS)
     expect([what, getArchived(S)]).toEqual([what, null])
   }
+})
+
+test('a new start in its terminal later, or another agent there at once, does not take it from the archive', async () => {
+  const next = item({ key: OTHER, session: OTHER })
+  for (const [idle, after] of [
+    [3 * 60_000, next],
+    [0, { ...next, agent: 'codex' }],
+  ] as const) {
+    isolatedHome()
+    writeCard(S, { name: 'Биллинг' })
+    const w = world()
+    await w.refresh([item()], 0)
+    if (idle) await w.refresh([], idle)
+    await w.refresh([after])
+    expect(getArchived(S)).toMatchObject({ left: true })
+  }
+})
+
+test('one that never had a card is kept; one whose card its owner removed is not', async () => {
+  isolatedHome()
+  const w = world()
+  await w.refresh([item()], 0)
+  await w.refresh([])
+  expect(getArchived(S)).toMatchObject({ left: true })
+
+  isolatedHome()
+  writeCard(S, { name: 'Биллинг' })
+  const other = world()
+  await other.refresh([item()], 0)
+  await other.refresh([], 0)
+  removeCard(S)
+  await other.refresh([])
+  expect(getArchived(S)).toBeNull()
+})
+
+test('a Codex or Antigravity session that may still run waits: its conversation is written, or a pane there has no name yet', async () => {
+  for (const agent of ['codex', 'agy']) {
+    const folder = isolatedHome()
+    writeCard(S, { name: 'Биллинг' })
+    const conversation = join(folder, S)
+    writeFileSync(conversation, '')
+    const w = world({ folder })
+    const mine = item({ agent, alive: false })
+    await w.refresh([mine], 0)
+    for (let i = 0; i < 25; i++) {
+      utimesSync(conversation, w.clock.at / 1000, w.clock.at / 1000)
+      await w.refresh([], 0)
+    }
+    expect(getArchived(S)).toBeNull()
+
+    const nameless = item({ key: 'pane-w1:p7', session: null, pane: 'w1:p7', terminal: 'term-7', agent })
+    await w.refresh([nameless], 3 * LEFT_MS)
+    expect(getArchived(S)).toBeNull()
+    await w.refresh([{ ...nameless, cwd: '/elsewhere' }])
+    expect(getArchived(S)).toMatchObject({ left: true, agent })
+  }
+})
+
+test('its reminders wait in the archive and come back with it', async () => {
+  isolatedHome()
+  writeCard(S, { name: 'Биллинг' })
+  const w = world()
+  await w.refresh([item()], 0)
+  const due = w.clock.at + 86_400_000
+  const id = addEntry({ key: S, name: 'Биллинг', text: 'check the invoice', at: due, next: due, by: 'user' }).id
+  await w.refresh([])
+  expect(getArchived(S)?.held).toMatchObject([{ id, text: 'check the invoice' }])
+  expect(listEntries()).toEqual([])
+  settleReturned(item())
+  expect(listEntries()).toMatchObject([{ id, text: 'check the invoice' }])
+})
+
+test('one whose files cannot be read keeps nobody else waiting, and is looked at again', async () => {
+  isolatedHome()
+  for (const key of [S, OTHER]) writeCard(key, { name: key.slice(0, 4) })
+  const w = world()
+  await w.refresh([item(), item({ key: OTHER, session: OTHER, terminal: 'term-2' })], 0)
+  w.at.broken = S
+  await w.refresh([])
+  expect(getArchived(S)).toBeNull()
+  expect(getArchived(OTHER)).toMatchObject({ left: true })
+  expect(w.logs.some(l => l.includes('EACCES'))).toBe(true)
+  w.at.broken = ''
+  await w.refresh([])
+  expect(getArchived(S)).toMatchObject({ left: true })
 })
 
 test('one the owner archived keeps their record', async () => {

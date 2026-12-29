@@ -815,8 +815,9 @@ test('#1743: a session whose tab is closed from outside goes to the archive by i
     (await b.list()).records.map(r => [r.key, r.left]),
     [[S, true]],
   )
-  // Its reminders were never parked: they wait in the schedule.
-  assert.ok(existsSync(entryFile(box, 'abc123')))
+  // Its reminders wait in the record, and come back with it.
+  assert.ok(record(box)?.held.some(e => e.id === 'abc123'))
+  assert.equal(existsSync(entryFile(box, 'abc123')), false)
   assert.equal(
     calls(box).some(c => /^(tab|pane) close/.test(c)),
     false,
@@ -835,6 +836,7 @@ test('#1743: a session whose tab is closed from outside goes to the archive by i
   await b.refresh()
   await until(() => record(box) === null, 10_000)
   assert.ok((await b.items()).includes(S))
+  assert.ok(existsSync(entryFile(box, 'abc123')))
 }, 40_000)
 
 test('#323: an archived sleeper with no pane stays hidden; a call agent with no pane, or the session in a pane, shows', () => {
