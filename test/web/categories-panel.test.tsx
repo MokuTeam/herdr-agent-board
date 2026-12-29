@@ -1100,3 +1100,14 @@ test('compact projects start closed, with optional groups and the ungrouped rows
     'other',
   ])
 })
+
+test('project and part labels can use spare space beside and below the recipients (#1724)', async () => {
+  const css = await Bun.file(new URL('../../web/styles/categories.css', import.meta.url)).text()
+  // jsdom does not lay out grid tracks. Check the shared rules, including the backup's occupied cell.
+  expect(css).toMatch(/\.cat-line \{[^}]*grid-template-columns:[^;]*max-content/)
+  expect(css).toMatch(/\.cat-identity:has\(\+ \.cat-roles > :only-child\) \.cat-address \{[^}]*grid-column-end: 4/)
+  expect(css).toMatch(/\.cat-roles:has\(> :nth-child\(2\)\) \{[^}]*grid-row: 1 \/ 3/)
+  const narrow = css.slice(css.lastIndexOf('@container'))
+  expect(narrow).toMatch(/\.cat-identity \.cat-address \{[^}]*max-width: none/)
+  expect(narrow).toMatch(/\.cat-identity \.cat-summary \{[^}]*min-width: auto/)
+})
