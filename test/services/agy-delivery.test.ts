@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path'
 import { newAgyIds } from '../../src/adapters/agy-conversation.ts'
 import { AGY_SCHEMA } from '../../src/core/agy-conversation.ts'
 import { encodeStep, STEP_COLUMNS, userInputStep } from '../../src/core/agy-steps.ts'
+import { serveBoard } from '../support/board-server.ts'
 import { nodePair } from '../support/node-pair.ts'
 import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
 
@@ -143,12 +144,42 @@ test('send anyway waits for the turn after submitting the visible line', async (
   expect(box.calls().at(-1)?.slice(0, 2)).toEqual(['agent', 'get'])
 })
 
-test('a working session before the prompt is not evidence of a new turn', async () => {
-  const box = await sandbox()
-  fixture(box, [boxAt()], agent('working'))
-  expect(await send(box)).toMatchObject({ ok: false, deliveryUnknown: true })
-  expect(writes(box)).toEqual([text])
-})
+test.each(['page', 'idle', 'refused', 'scheduled'])(
+  'agy message endpoint while a turn may be running (%s)',
+  async mode => {
+    const box = await sandbox()
+    const live = agent(mode === 'idle' ? 'idle' : 'working')
+    fixture(box, [boxAt()], live, mode === 'refused' ? { error: 'response lost' } : { result: {} })
+    const { url } = await serveBoard(box, { language: 'en' }, { ...env, BOARD_AGY_DELIVERY_MS: '350' })
+    await until(async () =>
+      (await (await fetch(`${url}/api/board`)).json()).items?.some((i: typeof item) => i.session === sid),
+    )
+    const post = () =>
+      fetch(`${url}/api/session/${sid}/message`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-board': '1' },
+        body: JSON.stringify({
+          session: sid,
+          text,
+          requestId: 'same-request',
+          ...(mode === 'scheduled' && { holdAtLimit: true }),
+        }),
+      })
+    const res = await post()
+    const body = await res.json()
+    if (mode === 'page') {
+      expect(res.status).toBe(200)
+      expect(body.ok).toBe(true)
+      expect(body.agyDeliveryConfirmed).toBeUndefined()
+      const calls = box.calls()
+      expect(
+        calls.slice(calls.findIndex(c => c[1] === 'prompt') + 1).filter(c => c[0] === 'agent' && c[1] === 'get'),
+      ).toEqual([])
+    } else expect(body).toMatchObject({ ok: false, deliveryUnknown: true })
+    expect(await (await post()).json()).toEqual(body)
+    expect(writes(box)).toEqual([text])
+  },
+)
 
 test('a lost response with text in the box never gets replayed', async () => {
   const box = await sandbox()

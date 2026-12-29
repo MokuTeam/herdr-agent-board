@@ -86,7 +86,7 @@ import { defaultTabOps, openTab } from './wake/tabs.ts'
  * Enter did not go through; it is not typed again (`deliveryUnknown` as well).
  */
 export type ActionResult =
-  | { ok: true; pane?: string; codexDeliveryConfirmed?: true }
+  | { ok: true; pane?: string; codexDeliveryConfirmed?: true; agyQueued?: true }
   | {
       ok: false
       error: string
@@ -1385,6 +1385,16 @@ export async function send(
         if (after) return after
         if (fresh?.kind !== AGY_AGENT || (await readyAgyDraft(pane, false)) !== '') return changed()
         agent = fresh
+      }
+      // The page can queue a message behind the current turn. A node's scheduled send also
+      // uses the page endpoint, with holdAtLimit, and still needs a receipt for the scheduler.
+      if (look && !holdAtLimit && !waking && agent.status === 'working') {
+        try {
+          await cliWakeHerdr.prompt(pane, text)
+          return { ok: true, agyQueued: true }
+        } catch {
+          return { ok: false, deliveryUnknown: true, error: t('err.agyDeliveryUnknown') }
+        }
       }
       if (reserveAgy && !reserveAgy(text)) return changed()
       return await submitAgy(
