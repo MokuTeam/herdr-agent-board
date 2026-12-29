@@ -445,3 +445,23 @@ test('report gallery stays on one step and only uses approved images of this exa
   look.engine.keydown(press('Escape'))
   expect(look.isOpen()).toBe(false)
 })
+
+test('a thread gallery can page past a missing attachment and closes in one step', async () => {
+  const { look, chip } = setup()
+  const items = ['/shot.png', '', '/logo.SVG'].map(path => ({
+    path,
+    label: 'picture',
+    caption: 'picture',
+    resolve: async () => path || null,
+  }))
+  look.look({ path: '/shot.png', gallery: { items, index: 0, origin: 0 } }, chip)
+  look.engine.keydown(press('ArrowRight'))
+  await Promise.resolve()
+  expect(look.engine.nav.view().data).toMatchObject({ error: en('thread.err.file') })
+  look.engine.keydown(press('ArrowRight'))
+  await Promise.resolve()
+  await Promise.resolve()
+  expect(look.engine.nav.view().data).toMatchObject({ path: '/logo.SVG' })
+  look.engine.keydown(press('Escape'))
+  expect(look.isOpen()).toBe(false)
+})

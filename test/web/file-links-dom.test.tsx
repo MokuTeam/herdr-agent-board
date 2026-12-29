@@ -429,3 +429,42 @@ test('concurrent attachment actions share one request, and the next action check
   expect(requests).toEqual([route, route])
   expect(errors).toEqual(['refused'])
 })
+
+test('thread pictures snapshot the displayed entries in order, excluding documents and other panes', async () => {
+  const calls: unknown[] = []
+  globalThis.fetch = (async () => Response.json({ path: '/fixture/file' })) as unknown as typeof fetch
+  const chip = (name: string) => (
+    <button type="button" data-fs="file" data-thread-file="demo" data-attachment={name} data-file-name={name}>
+      {name}
+    </button>
+  )
+  const host = await mountLinks(
+    <>
+      <div className="wt-scroll">
+        <div className="wt-files">
+          {chip('one.PNG')}
+          {chip('notes.txt')}
+          {chip('two.jpg')}
+        </div>
+        <div className="wt-files">{chip('three.webp')}</div>
+      </div>
+      <div className="wt-scroll">
+        <div className="wt-files">{chip('solo.png')}</div>
+      </div>
+    </>,
+    { look: target => calls.push(target) },
+  )
+  const buttons = host.querySelectorAll('button')
+  for (const i of [2, 1, 4]) {
+    buttons[i]?.click()
+    await flush()
+  }
+  buttons[0]?.remove()
+  expect(calls[0]).toMatchObject({
+    gallery: { index: 1, items: [{ label: 'one.PNG' }, { label: 'two.jpg' }, { label: 'three.webp' }] },
+  })
+  expect(calls.slice(1)).toEqual([
+    { path: '/fixture/file', line: null },
+    { path: '/fixture/file', line: null },
+  ])
+})

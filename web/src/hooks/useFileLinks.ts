@@ -2,7 +2,7 @@
 // listeners): a chip (or Enter or Space on it) opens its quick look; any http(s) web link opens in
 // the default browser through the board, else in a new tab (the terminal's links too: it gets openUrl).
 import { useEffect, useState } from 'react'
-import { filesApi, resolveThreadAttachment } from '../api/files.ts'
+import { filesApi, resolveThreadAttachment, threadAttachment } from '../api/files.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
 import { remotePage } from '../models/remote-page.ts'
 import { boardLinkOf } from '../models/work-threads.ts'
@@ -78,6 +78,36 @@ export function useFileLinks(look: QuickLook['look']): (href: string) => Promise
     const openChip = async (chip: HTMLElement) => {
       if (chip.dataset.threadFile === undefined) return latest.current.look(targetOf(chip), chip)
       const { t, board, look } = latest.current
+      const thread = chip.dataset.threadFile
+      if (thread && chip.dataset.fileName) {
+        // Snapshot this pane only. Keep attachment IDs, never trust a path supplied by the page.
+        const links = Array.from(
+          chip.closest('.wt-scroll')?.querySelectorAll<HTMLElement>('.wt-files [data-thread-file][data-file-name]') ??
+            [],
+        ).filter(
+          el =>
+            el.dataset.threadFile === thread &&
+            /\.(png|jpe?g|gif|webp|bmp|ico|svg|avif)$/i.test(el.dataset.fileName ?? ''),
+        )
+        const index = links.indexOf(chip)
+        if (index >= 0 && links.length > 1) {
+          const items = links.map(el => {
+            const label = el.dataset.fileName ?? ''
+            const id = el.dataset.attachment
+            return {
+              label,
+              caption: label,
+              path: '',
+              resolve: async () => {
+                if (!id) return null
+                const { path } = await threadAttachment(thread, id, t)
+                return typeof path === 'string' && path ? path : null
+              },
+            }
+          })
+          return look({ path: '', gallery: { items, index, origin: index } }, chip)
+        }
+      }
       const path = await resolveThreadAttachment(chip, t, text => board.toast(text, true))
       if (path) look({ path, line: null }, chip)
     }

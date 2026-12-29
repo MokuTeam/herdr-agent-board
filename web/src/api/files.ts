@@ -49,17 +49,21 @@ export async function resolveThreadAttachment(
     error(t('thread.err.file'))
     return null
   }
+  const reply = await threadAttachment(threadFile, attachment, t)
+  if (!chip.isConnected) return null
+  if (typeof reply.path === 'string' && reply.path) return reply.path
+  error(typeof reply.error === 'string' ? reply.error : t('thread.err.file'))
+  return null
+}
+
+export function threadAttachment(threadFile: string, attachment: string, t: Translator) {
   const endpoint = `/api/threads/${encodeURIComponent(threadFile)}/files/${encodeURIComponent(attachment)}`
   let pending = pendingAttachments.get(endpoint)
   if (!pending) {
     pending = filesPost(endpoint, undefined, t).finally(() => pendingAttachments.delete(endpoint))
     pendingAttachments.set(endpoint, pending)
   }
-  const reply = await pending
-  if (!chip.isConnected) return null
-  if (typeof reply.path === 'string' && reply.path) return reply.path
-  error(typeof reply.error === 'string' ? reply.error : t('thread.err.file'))
-  return null
+  return pending
 }
 
 export function pathInfoOf(value: unknown): PathInfo | null {
