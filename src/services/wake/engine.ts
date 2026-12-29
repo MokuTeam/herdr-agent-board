@@ -438,6 +438,9 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
   let codexOps = deps.codex
   const codexGoing = new Set<string>()
   const codexIdle = new Map<string, { session: string; terminal?: string; since: number }>()
+  /** Codex sessions still up when the wait for their `/exit` ended: leaving `until` then is that sleep (#1726). */
+  const codexLeaving = new Map<string, { sleeper: AgySleeper; terminal: string | undefined; until: number }>()
+  const CODEX_LEAVING_MS = 10 * 60_000
   const sleepRefusals = new Map<string, Set<string>>()
   const CODEX_LOCK_CACHE_MS = 10_000
   const codexLockCache = new Map<string, { terminal: string; at: number; locked: boolean }>()
@@ -717,6 +720,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     forgetArchived()
     await rememberPi(seen.snap)
     await rememberAgy(seen.snap)
+    if (codexLeaving.size) await settleLeaving(seen.snap)
     // Keep the wake ordering for setups without Codex sleepers.
     if (Object.keys(codexes).length) await rememberCodex(seen.snap)
     return seen
@@ -1539,6 +1543,38 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     return locked
   }
 
+  /**
+   * The Codex sessions that left after the wait for their `/exit` had ended (#1726): asleep from now
+   * on, where their card would go with them. One still up is waited for until its time is over. One at
+   * work, or whose Codex went on to another session, did not take that `/exit`: its next exit is its
+   * user's. A herdr that shows no pane at all is starting over and says nothing.
+   */
+  async function settleLeaving(snap: HerdrSnapshot): Promise<void> {
+    if (!snap.panes.length) return
+    for (const [id, { sleeper, terminal, until }] of codexLeaving) {
+      if (codexGoing.has(id)) continue
+      if (now() >= until || codexes[id] || archived([id]).has(id)) {
+        codexLeaving.delete(id)
+        continue
+      }
+      const up = snap.panes.find(
+        p => p.agent === CODEX_AGENT && p.agent_session?.value?.toLowerCase() === id.toLowerCase(),
+      )
+      // Its own pane, not a new one herdr gave the same id.
+      const pane = snap.panes.find(p => p.pane_id === sleeper.pane && p.terminal_id === terminal)
+      if (up || pane?.agent === CODEX_AGENT) {
+        if (up ? up.agent_status === 'working' : pane?.agent_session?.value) codexLeaving.delete(id)
+        continue
+      }
+      codexLeaving.delete(id)
+      codexes[id] = { ...sleeper, slept_at: now() }
+      saveCodex()
+      sleepRefusals.delete(id)
+      if (pane && !pane.agent) await deps.herdr.rename(pane.pane_id, agySleepLabel(sleeper)).catch(() => {})
+      deps.log(`${sleeper.name || id} (codex) left ${sleeper.pane} after the wait for its exit: asleep`)
+    }
+  }
+
   async function rememberCodex(snap: HerdrSnapshot): Promise<void> {
     const ids = Object.keys(codexes).filter(id => !codexGoing.has(id))
     if (!ids.length) {
@@ -1592,6 +1628,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
         { pane: pane.pane_id, session: id, name, ...(label && { workspaceLabel: label }) },
         {
           going(s) {
+            codexLeaving.delete(id)
             codexes[id] = s
             try {
               saveCodex()
@@ -1601,6 +1638,8 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
             }
           },
           stayed() {
+            const sleeper = codexes[id]
+            if (sleeper) codexLeaving.set(id, { sleeper, terminal: pane.terminal_id, until: now() + CODEX_LEAVING_MS })
             delete codexes[id]
             saveCodex()
           },
