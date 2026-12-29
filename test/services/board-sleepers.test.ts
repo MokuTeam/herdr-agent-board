@@ -233,6 +233,33 @@ test('#204: a file sleeper whose pane wake closed is shown without a pane, its w
   assert.equal(items.find(i => i.key === 's-run')?.sleeping, false)
 })
 
+test('#1745: a sleeper whose wake failed for want of a login needs the owner, its card says so; another one stays as it was', async () => {
+  const box = await sandbox()
+  herdrState(box)
+  const at = new Date(SLEPT).toISOString()
+  const since = SLEPT + 60_000
+  const old = await fakeWake({
+    sleeping: [
+      { name: 'Billing', pane: 'w1:p2', session: 's-bill', slept_at: at, login: new Date(since).toISOString() },
+      { name: 'Reports', pane: 'w1:p4', session: 's-rep', slept_at: at },
+    ],
+  })
+  config(box, { wakeUrl: old.url, wake: false })
+  const items = await boardItems(box, { language: 'en', wakeUrl: old.url, wake: false })
+  expect(items.find(i => i.key === 's-bill')).toMatchObject({
+    sleeping: true,
+    column: 'me',
+    attention: 'access',
+    askSince: since,
+    question: 'did not wake: Claude is logged out here, log in (/login)',
+    lostAccess: { kind: 'logged_out', resetsAt: null, at: since },
+  })
+  const other = items.find(i => i.key === 's-rep')
+  expect(other).toMatchObject({ sleeping: true, column: 'idle', attention: '' })
+  expect(other).not.toHaveProperty('lostAccess')
+  expect(other).not.toHaveProperty('loginSince')
+})
+
 test('the old wake’s own sleepers are not filtered: today’s list stays as it was', async () => {
   const box = await sandbox()
   herdrState(box)

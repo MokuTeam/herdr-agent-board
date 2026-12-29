@@ -22,6 +22,8 @@ export interface SleepingSession {
   agent?: string
   /** The folder a pi session ran in. */
   cwd?: string
+  /** Its last wake failed because its Claude profile is logged out (#1745): since when. */
+  login?: string
   [extra: string]: unknown
 }
 

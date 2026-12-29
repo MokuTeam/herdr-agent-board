@@ -178,6 +178,8 @@ export interface WakeEngineDeps {
   tabs?: TabOps
   /** The card and the schedule following a session to its new pane (#204); default: the board's files. */
   follow?: Follow
+  /** Whether Claude Code says the profile in the folder is logged out (#1745); absent: never asked. */
+  loggedOut?(dir: string): Promise<boolean>
   /** Of these session ids, those in the board's archive; default: the archive's records. */
   archived?(sessions: readonly string[]): Set<string>
   /** Of these session ids, those moved to another device; default: the card store's `moved` mark. */
@@ -318,6 +320,8 @@ const JUST_FREED_MS = 60_000
  * this is for a board that stopped on the way.
  */
 const HOLD_MS = 10 * 60_000
+/** How often a logged-out profile whose sleepers wait for it is asked about again (#1745). */
+const LOGINS_EVERY_MS = 60_000
 /** Why wake leaves a held pane alone. */
 const MOVING = 'it is being moved to another agent: try again in a minute'
 /** Why a session whose transcript lookup threw (a stat Windows refuses: EPERM) stays up. */
@@ -461,6 +465,9 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
   const keptShells = new Set<string>()
   /** giveBack's shells that got no answer yet (still starting, herdr failing, a close that did not happen): since when. */
   const unanswered = new Map<string, number>()
+
+  /** When the logged-out profiles were last asked about again (recheckLogins). */
+  let loginsAt = 0
 
   const archived = (ids: readonly string[]): Set<string> => {
     if (deps.archived) return deps.archived(ids)
@@ -2103,7 +2110,36 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
     }
     const outcome = await wakeInPane(deps.herdr, target, o)
     if (outcome.ok) await awaken(pane)
+    else if ((outcome.why === 'timeout' || outcome.why === 'blocked') && (await deps.loggedOut?.(dir))) {
+      const asleep = sessions[pane]
+      if (asleep?.session === entry.session && asleep.slept_at) {
+        sessions = { ...sessions, [pane]: { ...asleep, login_at: now() } }
+        save()
+      }
+      const id = target.profile ? ` "${target.profile}"` : ''
+      return { ok: false, why: 'login', error: `its Claude profile${id} is logged out: log in there (/login)` }
+    }
     return outcome
+  }
+
+  /** The sleepers whose wake failed for want of a login (#1745): their mark goes once their profile has one. */
+  async function recheckLogins(): Promise<void> {
+    if (!deps.loggedOut || deps.readOnly || now() - loginsAt < LOGINS_EVERY_MS) return
+    const dirOf = (s: WakeEntry): string => s.profileDir ?? defaultProfileDir(homedir(), platform)
+    const marked = Object.values(sessions).filter(s => s.login_at !== undefined)
+    if (!marked.length) return
+    loginsAt = now()
+    for (const dir of new Set(marked.map(dirOf))) {
+      if (await deps.loggedOut(dir)) continue
+      sessions = Object.fromEntries(
+        Object.entries(sessions).map(([key, s]) => {
+          if (s.login_at === undefined || dirOf(s) !== dir) return [key, s]
+          const { login_at: _login, ...rest } = s
+          return [key, rest]
+        }),
+      )
+      save()
+    }
   }
 
   /**
@@ -2198,6 +2234,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
       const { snap } = await look()
       if (tidied) await giveBack(snap)
       else await tidy(snap)
+      await recheckLogins()
     },
 
     sleeping,

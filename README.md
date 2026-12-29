@@ -998,6 +998,12 @@ also lists the sessions of the other shown ones, and a SendMessage to a name onl
 delivered by the board. The board shows and wakes all of them. See
 [Sleep and wake](#sleep-and-wake).
 
+**A profile that is logged out** can keep its sessions from waking: Claude Code gives up before the
+session is there. When a wake fails that way, wake asks `claude auth status` in that profile, and if
+nobody is logged in there, the sleeping card moves to "Needs me" and says which profile to log in to
+(`/login` in a session of it, or `claude auth login` with its `CLAUDE_CONFIG_DIR`). The line goes within
+a minute or so of the login; then wake the session again. A Telegram message for it is tried again by itself.
+
 **Moving a session to another profile** (a client's work runs in `~/.claude-work` from now on,
 say), with its session id and conversation:
 

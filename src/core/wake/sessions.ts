@@ -33,6 +33,8 @@ export interface WakeEntry {
   freed?: FreedPlace
   terminal?: string
   shellPid?: number
+  /** Its last wake failed because its Claude profile is logged out (#1745): since when. */
+  login_at?: number
   [extra: string]: unknown
 }
 
@@ -74,6 +76,7 @@ const OPTIONAL: ReadonlyMap<string, (v: unknown) => boolean> = new Map([
   ['exited', (v: unknown) => typeof v === 'boolean'],
   ['terminal', filled],
   ['shellPid', (v: unknown) => typeof v === 'number' && Number.isInteger(v) && v > 0],
+  ['login_at', time],
 ])
 
 /**
@@ -133,7 +136,7 @@ export interface Remembered {
 /** The entry awake again: no `slept_at`, no `exited`, nothing judged of its shell asleep; null when it was not asleep. */
 function awakeEntry(e: WakeEntry | undefined): WakeEntry | null {
   if (!e?.slept_at) return null
-  const { slept_at: _slept, exited: _exited, terminal: _terminal, shellPid: _pid, ...rest } = e
+  const { slept_at: _slept, exited: _exited, terminal: _terminal, shellPid: _pid, login_at: _login, ...rest } = e
   return rest
 }
 
@@ -283,6 +286,8 @@ export interface SleepingAnswer {
   exited: boolean
   profile?: WakeProfile
   cwd?: string
+  /** Its last wake failed because its profile is logged out (#1745): since when. */
+  login?: string
 }
 
 /**
@@ -307,6 +312,7 @@ export function sleepingOf(snap: SeenSnapshot, sessions: WakeSessions): Sleeping
         exited: false,
         ...(profile ? { profile } : {}),
         cwd: s.cwd ?? '',
+        ...(s.login_at !== undefined && { login: iso(s.login_at) }),
       })
       continue
     }
@@ -321,6 +327,7 @@ export function sleepingOf(snap: SeenSnapshot, sessions: WakeSessions): Sleeping
       slept_at: iso(s.slept_at),
       exited: !!s.exited,
       ...(profile ? { profile } : {}),
+      ...(s.login_at !== undefined && { login: iso(s.login_at) }),
     })
   }
   return list
