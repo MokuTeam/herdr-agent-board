@@ -216,10 +216,14 @@ describe("a Team message's file", () => {
     return hosts.filter(h => h.tag === 'a')
   }
 
-  test('on the computer: the links as they were, nothing taken over', () => {
+  test('on the computer: pictures open in place, downloads stay native', () => {
     remote = false
     const [picture, name] = anchors(SHOT)
-    expect([picture?.props.href, picture?.props.target, picture?.props.onClick]).toEqual([URL_PNG, '_blank', undefined])
+    expect([picture?.props.href, picture?.props.target, picture?.props.onClick]).toEqual([
+      URL_PNG,
+      '_blank',
+      expect.any(Function),
+    ])
     expect([name?.props.download, name?.props.onClick]).toEqual(['shot.png', undefined])
     const [doc] = anchors(SPEC)
     expect([doc?.props.href, doc?.props.download, doc?.props.onClick]).toEqual([URL_PDF, 'spec.pdf', undefined])

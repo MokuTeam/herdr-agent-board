@@ -15,13 +15,16 @@ import { useModalFocus } from '../../hooks/useModalFocus.ts'
 import { measureFrom } from '../../hooks/useQuickLook.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import { saveFile } from '../../models/file-save.ts'
+import { zoomShown } from '../../models/files.ts'
 import { FROM_BELOW, type GrowFrom, paintWindow } from '../../models/grow.ts'
 import { reducedMotion, Spring } from '../../models/spring.ts'
+import type { ZoomState } from '../../models/zoom.ts'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
 import { closePicture, type Picture, pictureGone, pictureLook } from '../../state/picture-look.ts'
 import { useStore } from '../../state/store.ts'
 import { fileSize } from '../team/TeamFile.tsx'
 import { FileIcon } from './FileChip.tsx'
+import { PictureZoom } from './PictureZoom.tsx'
 import { LookEmpty } from './Preview.tsx'
 import { type ImageZoom, zoomImage } from './zoom.ts'
 
@@ -35,6 +38,8 @@ export interface PictureRefs {
 export interface PictureLookViewProps {
   picture: Picture | null
   /** The picture's own size once it loaded, for the footer. */
+  scale?: ZoomState | null
+  adjust?: ImageZoom['adjust']
   natural?: { width: number; height: number } | null
   refs?: PictureRefs
   onClose?: () => void
@@ -58,6 +63,8 @@ export function pictureFoot(picture: Picture, natural: { width: number; height: 
 export function PictureLookView({
   picture,
   natural = null,
+  scale,
+  adjust,
   refs = {},
   onClose,
   onSave,
@@ -115,6 +122,7 @@ export function PictureLookView({
         </div>
         <footer className="ql-foot look-foot">
           <span className="look-foot-text">{picture ? pictureFoot(picture, natural) : ''}</span>
+          {scale && <PictureZoom state={scale} adjust={adjust} />}
         </footer>
       </section>
     </div>
@@ -137,6 +145,7 @@ export function PictureLook() {
   /** The address of a picture that did not load. */
   const [failedUrl, setFailedUrl] = useState<string | null>(null)
   // The picture's zoom, once it loaded: a new picture and the close drop it.
+  const [scale, setScale] = useState<ZoomState | null>(null)
   const [zoom] = useState(() => {
     let control: ImageZoom | null = null
     return {
@@ -147,7 +156,9 @@ export function PictureLook() {
       drop(): void {
         control?.destroy()
         control = null
+        setScale(null)
       },
+      adjust: (by: -1 | 0 | 1) => control?.adjust?.(by),
       key: (e: KeyboardEvent): boolean => control?.key(e) ?? false,
     }
   })
@@ -224,7 +235,12 @@ export function PictureLook() {
   const onImage = (img: HTMLImageElement) => {
     const stage = img.parentElement
     if (!img.isConnected || !stage || !img.naturalWidth || !img.naturalHeight) return
-    zoom.take(zoomImage(stage, img, { size: { w: img.naturalWidth, h: img.naturalHeight } }))
+    zoom.take(
+      zoomImage(stage, img, {
+        onChange: next => setScale(prev => (zoomShown(prev) === zoomShown(next) ? prev : next)),
+        size: { w: img.naturalWidth, h: img.naturalHeight },
+      }),
+    )
     setNatural({ url: img.currentSrc || img.src, width: img.naturalWidth, height: img.naturalHeight })
   }
 
@@ -241,6 +257,8 @@ export function PictureLook() {
     <PictureLookView
       picture={picture}
       natural={shownSize}
+      scale={scale}
+      adjust={zoom.adjust}
       refs={refs}
       onClose={closePicture}
       onSave={() => void onSave()}

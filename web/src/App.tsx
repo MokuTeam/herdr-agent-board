@@ -777,7 +777,7 @@ export function App() {
       <FileChips chips={chips} />
       <QuickLook engine={quickLook.engine} />
       {/* Only the phone's page opens pictures in it (TeamFile): the board here keeps its links. */}
-      {remotePage() && <PictureLook />}
+      <PictureLook />
       <TreeWindow />
       <Terminal engine={terminal.engine} />
       <BrowserView engine={browser.engine} />

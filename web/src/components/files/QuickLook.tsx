@@ -43,6 +43,7 @@ import { Store, useStore } from '../../state/store.ts'
 import { Changes, changesFoot } from '../sheet/Changes.tsx'
 import { FileIcon } from './FileChip.tsx'
 import { History, historyFoot } from './History.tsx'
+import { PictureZoom } from './PictureZoom.tsx'
 import { Preview, type PreviewProps } from './Preview.tsx'
 
 export interface LookHandlers {
@@ -56,6 +57,7 @@ export interface LookHandlers {
   search(query: string): void
   upgrade(root: HTMLElement, cwd: string, key?: string | null): void
   /** The zoom bar's button. */
+  adjustZoom: QuickLookEngine['adjustZoom']
   zoom(): void
 }
 
@@ -375,17 +377,34 @@ export function QuickLookView({
             <Gallery gallery={gallery} token={token} nodeKey={nodeKey} select={on.selectImage} />
           </>
         )}
-        <LookFoot text={footOf(view, t, image, pages)} zoom={zoom} onZoom={on.zoom} />
+        <LookFoot
+          text={footOf(view, t, image, pages)}
+          zoom={zoom}
+          onZoom={on.zoom}
+          picture={view.data?.kind === 'image'}
+          adjust={on.adjustZoom}
+        />
       </section>
     </div>
   )
 }
 
 /**
- * What it is, and for a zoomable image its scale and the button in to 100% or back to fit; with no
- * zoom any more the bar hides, keeping what it showed last.
+ * Pictures have fine steps and a percentage that fits the image. PDFs keep their toggle.
  */
-function LookFoot({ text, zoom, onZoom }: { text: string; zoom: Store<ZoomFoot>; onZoom?: (() => void) | undefined }) {
+function LookFoot({
+  text,
+  zoom,
+  onZoom,
+  adjust,
+  picture,
+}: {
+  picture: boolean
+  adjust: QuickLookEngine['adjustZoom'] | undefined
+  text: string
+  zoom: Store<ZoomFoot>
+  onZoom?: (() => void) | undefined
+}) {
   const t = useT()
   const { now, last } = useStore(zoom)
   const bar = last ? zoomBar(last, t) : null
@@ -394,18 +413,22 @@ function LookFoot({ text, zoom, onZoom }: { text: string; zoom: Store<ZoomFoot>;
       <span className="look-foot-text" title={text}>
         {text}
       </span>
-      <span className="ql-zoom" hidden={!now}>
-        <span className="ql-zoom-level">{bar?.level}</span>
-        <button
-          type="button"
-          className="ql-zoom-button"
-          title={bar?.hint}
-          aria-label={bar?.hint}
-          onClick={() => onZoom?.()}
-        >
-          {bar?.label}
-        </button>
-      </span>
+      {now && picture ? (
+        <PictureZoom state={now} adjust={adjust} />
+      ) : (
+        <span className="ql-zoom" hidden={!now}>
+          <span className="ql-zoom-level">{bar?.level}</span>
+          <button
+            type="button"
+            className="ql-zoom-button"
+            title={bar?.hint}
+            aria-label={bar?.hint}
+            onClick={() => onZoom?.()}
+          >
+            {bar?.label}
+          </button>
+        </span>
+      )}
     </footer>
   )
 }
@@ -556,6 +579,7 @@ export function QuickLook({ engine }: { engine: QuickLookEngine }) {
         selectImage: engine.selectImage,
         search: query => engine.nav.search(query),
         upgrade: engine.upgrade,
+        adjustZoom: engine.adjustZoom,
         zoom: engine.toggleZoom,
       }}
     />,
