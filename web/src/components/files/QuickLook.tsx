@@ -182,7 +182,7 @@ function Gallery({
         ←
       </button>
       <div className="ql-strip" ref={strip}>
-        {items.map(({ path, caption, label }, i) => (
+        {items.map(({ path, caption, label, uploadUrl }, i) => (
           <button
             type="button"
             key={String(i) + path}
@@ -196,7 +196,7 @@ function Gallery({
           >
             <img
               loading="lazy"
-              src={path ? rawUrl(path, token, nodeKey) : undefined}
+              src={uploadUrl ?? (path ? rawUrl(path, token, nodeKey) : undefined)}
               alt=""
               onError={e => {
                 e.currentTarget.hidden = true
@@ -243,6 +243,7 @@ export function QuickLookView({
   const head = view.top?.kind === 'history' && !view.hidden ? { ...view.head, name: t('history.title') } : view.head
   const nodeKey = view.top?.key && parseNodeKey(view.top.key) ? view.top.key : undefined
   const gallery = view.top?.kind === 'file' ? view.top.gallery : undefined
+  const uploadUrl = gallery?.items[gallery.index]?.uploadUrl
   const base = gallery?.report ?? view
   const off = actionsOff(view.data, canEdit, !!nodeKey)
   const file = view.data && isFileLook(view.data) && !view.hidden && !view.loading ? view.data : null
@@ -295,14 +296,20 @@ export function QuickLookView({
                 </button>
               ))}
             </div>
-            <button
-              type="button"
-              className="button primary ql-open"
-              disabled={off.open}
-              onClick={() => on.act?.('open')}
-            >
-              {t('ql.open')}
-            </button>
+            {uploadUrl ? (
+              <a className="button primary" href={uploadUrl} target="_blank" rel="noopener noreferrer">
+                {t('ql.open')}
+              </a>
+            ) : (
+              <button
+                type="button"
+                className="button primary ql-open"
+                disabled={off.open}
+                onClick={() => on.act?.('open')}
+              >
+                {t('ql.open')}
+              </button>
+            )}
             <button
               type="button"
               className="icon-button ql-refresh"
@@ -315,6 +322,7 @@ export function QuickLookView({
             <button
               type="button"
               className="icon-button ql-reveal"
+              hidden={!!uploadUrl}
               {...label('ql.reveal')}
               disabled={off.reveal}
               onClick={() => on.act?.('reveal')}
@@ -324,6 +332,7 @@ export function QuickLookView({
             <button
               type="button"
               className="icon-button ql-copy"
+              hidden={!!uploadUrl}
               {...label('ql.copy')}
               disabled={off.copy}
               onClick={() => on.act?.('copy')}
@@ -491,6 +500,7 @@ function LookBody({ view, token, onImage, onImageGone, onPages, onZoomable, onZo
     <Preview
       key={idOf(d)}
       data={d}
+      uploadUrl={top.kind === 'file' ? top.gallery?.items[top.gallery.index]?.uploadUrl : undefined}
       mode={view.mode}
       htmlTicket={view.htmlTicket}
       token={token}

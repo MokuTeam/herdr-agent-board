@@ -465,3 +465,28 @@ test('a thread gallery can page past a missing attachment and closes in one step
   look.engine.keydown(press('Escape'))
   expect(look.isOpen()).toBe(false)
 })
+
+test('upload links page without a filesystem path and close back to their heading', async () => {
+  const { look, chip, focus } = setup()
+  const items = ['A', 'Б', 'В'].map(label => ({
+    path: '',
+    label,
+    caption: label,
+    uploadUrl: `http://localhost/uploads/2026-12-29/${label}.png`,
+  }))
+  look.look({ path: '', gallery: { items, index: 1, origin: 1 } }, chip)
+  look.engine.grow()
+  await Promise.resolve()
+  expect(look.engine.nav.view().data).toMatchObject({ name: 'Б', kind: 'image' })
+  for (const [arrow, name] of [
+    ['Left', 'A'],
+    ['Right', 'Б'],
+    ['Right', 'В'],
+  ] as const) {
+    look.engine.keydown(press(`Arrow${arrow}`))
+    expect(look.engine.nav.view().data).toMatchObject({ name, kind: 'image' })
+  }
+  expect(focus.opened).toEqual([chip])
+  look.engine.keydown(press('Escape'))
+  expect(look.isOpen()).toBe(false)
+})

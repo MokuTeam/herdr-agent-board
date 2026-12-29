@@ -39,7 +39,7 @@ export type HistoryState = { loading: true } | HistoryReply
 
 export interface ReportGallery {
   report?: LookView
-  items: { path: string; caption: string; label: string; resolve?: () => Promise<string | null> }[]
+  items: { path: string; caption: string; label: string; uploadUrl?: string; resolve?: () => Promise<string | null> }[]
   index: number
   origin: number
 }
@@ -197,6 +197,7 @@ export function quickLookNav(deps: QuickLookDeps): QuickLookNav {
     if (target.kind === 'changes') return showChanges(target, at, fresh)
     if (target.kind === 'history') return shown({ kind: 'history', name: deps.t()('history.title'), path: target.cwd })
     const item = target.gallery?.items[target.gallery.index]
+    if (item?.uploadUrl) return shown({ kind: 'image', name: item.label, line: null })
     if (item?.resolve) data = null
     drawHead({ path: target.path, name: item?.resolve ? item.label : fileName(target.path), kind: 'file' })
     loading = true

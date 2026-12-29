@@ -1,9 +1,11 @@
-// Clicks on the chat's files and links, anywhere on the page (the old page's files.js document
-// listeners): a chip (or Enter or Space on it) opens its quick look; any http(s) web link opens in
-// the default browser through the board, else in a new tab (the terminal's links too: it gets openUrl).
+// A file chip opens Quick Look. Markdown links to pictures in this board's uploads open
+// a gallery within the message. Other web links go to the default browser through the board
+// or fall back to a new tab (the terminal gets openUrl too).
 import { useEffect, useState } from 'react'
+import { safeName, UPLOAD_FILE_PATH } from '../../../src/core/upload-name.ts'
 import { filesApi, resolveThreadAttachment, threadAttachment } from '../api/files.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
+import type { ReportGallery } from '../models/quick-look.ts'
 import { remotePage } from '../models/remote-page.ts'
 import { boardLinkOf } from '../models/work-threads.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
@@ -51,6 +53,34 @@ export function webLinkOf(
   return url.href
 }
 
+// Only the raster images served inline by server/uploads.ts, on this exact board.
+// Keep the original URL (including a node key). Never turn message text into a filesystem path.
+function uploadPicture(a: HTMLAnchorElement): boolean {
+  if (a.hasAttribute('download') || a.origin !== a.ownerDocument.location.origin || a.username || a.password)
+    return false
+  const name = UPLOAD_FILE_PATH.exec(a.pathname)?.[2]
+  if (!name || !/\.(png|jpe?g|gif|webp)$/i.test(name)) return false
+  try {
+    const decoded = decodeURIComponent(name)
+    return safeName(decoded) === decoded
+  } catch {
+    return false
+  }
+}
+
+function messageGallery(a: HTMLAnchorElement): ReportGallery | null {
+  const message = a.closest('.msg .md, .wt-scroll .team-msg .md')
+  if (!message || !uploadPicture(a)) return null
+  const links = Array.from(message.querySelectorAll<HTMLAnchorElement>('a.ext[href]')).filter(uploadPicture)
+  const index = links.indexOf(a)
+  if (index < 0) return null
+  const items = links.map(link => {
+    const label = link.textContent?.trim() || link.pathname
+    return { path: '', uploadUrl: link.href, label, caption: label }
+  })
+  return { items, index, origin: index }
+}
+
 /** Returns how a web link opens: in the default browser through the board, else in a new tab. */
 export function useFileLinks(look: QuickLook['look']): (href: string) => Promise<void> {
   const t = useT()
@@ -75,6 +105,13 @@ export function useFileLinks(look: QuickLook['look']): (href: string) => Promise
       const target = e.target instanceof Element ? e.target : null
       const a = target?.closest<HTMLAnchorElement>('a[href]')
       if (!a) return
+      if (e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        const gallery = messageGallery(a)
+        if (gallery) {
+          e.preventDefault()
+          return latest.current.look({ path: '', gallery }, a)
+        }
+      }
       const here = a.ownerDocument?.defaultView?.location ?? window.location
       const href = webLinkOf(a, here, remotePage())
       if (!href) return
