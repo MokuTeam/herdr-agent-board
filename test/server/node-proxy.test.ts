@@ -135,6 +135,7 @@ describe('a node card through the master', () => {
     async mode => {
       const pair = await nodePair({
         panes: (_id, box) => [{ ...codexPane(box, 'p'), agent: 'agy', agent_session: { value: SID } }],
+        masterEnv: { BOARD_AGY_SETTLE_MS: '450' },
         masterCfg: { scheduleTickSec: 0.2 },
       })
       const [node] = pair.nodes
@@ -154,9 +155,7 @@ describe('a node card through the master', () => {
       const log = join(stateFolder(pair.master.box), 'schedule', 'log.jsonl')
       await until(() => attempts > 1 || (existsSync(log) && readFileSync(log, 'utf8').includes('affe04')))
       expect(attempts).toBe(1)
-      expect(JSON.parse(readFileSync(log, 'utf8').trim()).result).toBe(
-        mode === 'confirmed' ? 'sent' : 'delivery-unknown',
-      )
+      expect(JSON.parse(readFileSync(log, 'utf8').trim()).result).toBe(mode === 'unknown' ? 'delivery-unknown' : 'sent')
     },
     30_000,
   )

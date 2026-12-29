@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path'
 import { newAgyIds } from '../../src/adapters/agy-conversation.ts'
 import { AGY_SCHEMA } from '../../src/core/agy-conversation.ts'
 import { encodeStep, STEP_COLUMNS, userInputStep } from '../../src/core/agy-steps.ts'
+import { nodePair } from '../support/node-pair.ts'
 import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
 
 setDefaultTimeout(12_000)
@@ -22,7 +23,7 @@ const after = (command: string, reply: unknown) => ({
   // biome-ignore lint/suspicious/noThenProperty: fake herdr transition
   then: reply,
 })
-const env = { BOARD_TEST_PACE: '0.02', BOARD_AGY_DELIVERY_MS: '1200' }
+const env = { BOARD_TEST_PACE: '0.02', BOARD_AGY_DELIVERY_MS: '1200', BOARD_AGY_SETTLE_MS: '1500' }
 const item = { pane, session: sid, agent: 'agy', name: 'Test' }
 function fixture(box: Sandbox, reads: unknown[], get: unknown = agent(), prompt: unknown = { result: {} }) {
   box.state({
@@ -104,11 +105,10 @@ for (const [why, reads] of [
   })
 }
 
-test('a short turn is confirmed by a new matching native input even on a stalled RPC', async () => {
-  const box = await sandbox()
+function conversation(box: Sandbox) {
   const dir = join(box.dir, 'conversations')
   mkdirSync(dir)
-  using db = new Database(join(dir, `${sid}.db`))
+  const db = new Database(join(dir, `${sid}.db`))
   for (const sql of AGY_SCHEMA) db.run(sql)
   db.run('INSERT INTO trajectory_meta (cascade_id) VALUES (?)', [sid])
   function add(idx: number, at: number, message: string) {
@@ -117,6 +117,13 @@ test('a short turn is confirmed by a new matching native input even on a stalled
       ...STEP_COLUMNS.map(col => row[col]),
     )
   }
+  return { add, [Symbol.dispose]: () => db.close() }
+}
+
+test('a short turn is confirmed by a new matching native input even on a stalled RPC', async () => {
+  const box = await sandbox()
+  using history = conversation(box)
+  const { add } = history
   add(0, Date.now() - 60_000, text)
   fixture(box, [boxAt()], agent(), { error: 'agent_prompt_stalled' })
   const home = { ANTIGRAVITY_APP_DATA_DIR: box.dir }
@@ -186,6 +193,101 @@ test('a scheduler interrupted at the prompt cannot replay it after a restart', a
   expect(JSON.parse(readFileSync(log, 'utf8').trim()).result).toBe('delivery-unknown')
   expect(existsSync(file)).toBe(false)
   expect(writes(box)).toHaveLength(1)
+})
+
+test.each(['working', 'idle', 'node'])('late agy input counts once after the initial window (%s)', async mode => {
+  const status = mode === 'idle' ? 'idle' : 'working'
+  const live = agent(status)
+  const timing = { ...env, BOARD_AGY_DELIVERY_MS: '200', BOARD_AGY_SETTLE_MS: mode === 'idle' ? '5000' : '500' }
+  const pair =
+    mode === 'node'
+      ? await nodePair({
+          panes: () => [live.result.agent],
+          masterPanes: () => [],
+          masterCfg: { scheduleTickSec: 0.15 },
+          masterEnv: timing,
+          nodeEnv: () => timing,
+          nodeSetup: (_id, box) => {
+            box.env.ANTIGRAVITY_APP_DATA_DIR = box.dir
+          },
+        })
+      : null
+  const node = pair?.nodes[0]
+  const box = node?.box ?? (await sandbox())
+  const master = pair?.master.box ?? box
+  const key = node ? `@${node.id}:${sid}` : sid
+  using history = conversation(box)
+  box.state({
+    'api snapshot': { result: { snapshot: { panes: [live.result.agent], tabs: [], workspaces: [] } } },
+    'agent get': live,
+    'agent read': boxAt(),
+    'agent prompt': { result: {} },
+  })
+  if (node && pair) await pair.waitDevice(node.id, d => d.link?.state === 'online', 10_000)
+  const dir = join(dirname(master.cards), 'schedule')
+  mkdirSync(dir, { recursive: true })
+  const file = join(dir, 'affe05.json')
+  const log = join(dir, 'log.jsonl')
+  const from = { key: 'sender', name: 'Sender' }
+  writeFileSync(
+    file,
+    JSON.stringify({ id: 'affe05', key, text, from, by: 'agent', next: Date.now() - 500, cron: '0 * * * *' }),
+  )
+  if (!node)
+    box.run('scheduler', { scheduleTickSec: 0.15, wakeUrl: null }, { ...timing, ANTIGRAVITY_APP_DATA_DIR: box.dir })
+  await until(() => writes(box).length > 0)
+  const prompt = String(writes(box)[0])
+  history.add(0, Date.now() - 60_000, prompt)
+  history.add(1, Date.now(), 'different input')
+  await Bun.sleep(1050)
+  expect(existsSync(log)).toBe(false)
+  expect(readdirSync(dir).filter(f => f.endsWith('.json'))).toEqual(['affe05.json'])
+  expect(JSON.parse(readFileSync(file, 'utf8')).why).toBe('delivery-unknown')
+  history.add(2, Date.now(), prompt)
+  await until(() => existsSync(log) && readFileSync(log, 'utf8').includes('affe05'))
+  expect(JSON.parse(readFileSync(log, 'utf8').trim()).result).toBe('sent')
+  const next = JSON.parse(readFileSync(file, 'utf8'))
+  expect(next.next).toBeGreaterThan(Date.now())
+  expect(next.runs).toBe(1)
+  expect(next.missed).toBeUndefined()
+  expect(writes(box)).toEqual([prompt])
+})
+
+test('one late agy input cannot settle two identical reminders', async () => {
+  const box = await sandbox()
+  using history = conversation(box)
+  fixture(box, [boxAt()])
+  const dir = join(dirname(box.cards), 'schedule')
+  mkdirSync(dir, { recursive: true })
+  const put = (id: string) =>
+    writeFileSync(join(dir, `${id}.json`), JSON.stringify({ id, key: sid, text, next: Date.now() - 500 }))
+  const log = join(dir, 'log.jsonl')
+  put('affe06')
+  box.run(
+    'scheduler',
+    { scheduleTickSec: 0.15, wakeUrl: null },
+    {
+      ...env,
+      BOARD_AGY_DELIVERY_MS: '200',
+      BOARD_AGY_SETTLE_MS: '2500',
+      ANTIGRAVITY_APP_DATA_DIR: box.dir,
+    },
+  )
+  await until(() => writes(box).length === 1)
+  put('affe07')
+  await until(() => writes(box).length === 2)
+  const prompt = String(writes(box)[1])
+  history.add(0, Date.now(), prompt)
+  await until(() => existsSync(log) && readFileSync(log, 'utf8').trim().split('\n').length === 2)
+  const runs = readFileSync(log, 'utf8')
+    .trim()
+    .split('\n')
+    .map(line => JSON.parse(line))
+  expect(runs).toMatchObject([
+    { id: 'affe07', result: 'sent' },
+    { id: 'affe06', result: 'delivery-unknown' },
+  ])
+  expect(writes(box)).toEqual([prompt, prompt])
 })
 
 test('an unconfirmed reminder tells its sender once and advances the cron without replay', async () => {

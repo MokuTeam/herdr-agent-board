@@ -1081,7 +1081,7 @@ export async function send(
     verifyDelivery?: boolean
     permitCodexDelivery?: () => boolean
     permitAgyDelivery?: () => Promise<boolean>
-    reserveAgy?: () => boolean
+    reserveAgy?: (text: string) => boolean
     canContinueAgy?: () => boolean
     requireAgent?: string
     /** With `verifyDelivery`, for a Codex with no session id yet: which one the message is for (#1342). */
@@ -1386,7 +1386,7 @@ export async function send(
         if (fresh?.kind !== AGY_AGENT || (await readyAgyDraft(pane, false)) !== '') return changed()
         agent = fresh
       }
-      if (reserveAgy && !reserveAgy()) return changed()
+      if (reserveAgy && !reserveAgy(text)) return changed()
       return await submitAgy(
         deps,
         pane,
