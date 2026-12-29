@@ -7,26 +7,29 @@ import { useEffect, useRef } from 'react'
 import { boardLinkOf, threadInHash } from '../models/work-threads.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
 import { useLatest } from './useLatest.ts'
-import { useThreadsContext } from './useThreads.tsx'
+import { useThreadLabels, useThreadsContext } from './useThreads.tsx'
 
 export function useThreadLinks(): void {
   const { threadOpen, dispatch } = useBoardContext()
   const threads = useThreadsContext()
-  const latest = useLatest({ threads, dispatch })
+  const { alias } = useThreadLabels()
+  const aliases = alias ? threads?.known : undefined
+  const latest = useLatest({ threads, dispatch, aliases })
   const onLoad = useRef<string | null>(null)
 
   // The page opened for a thread: its address says which (read as the page starts)…
   useEffect(() => {
-    onLoad.current = threadInHash(location.hash)
+    onLoad.current = location.hash
   }, [])
   // …shown once threads are in, and the address forgets it.
   useEffect(() => {
-    const key = onLoad.current
-    if (!threads || !key) return
+    if (!threads || !onLoad.current) return
+    const key = threadInHash(onLoad.current, aliases)
+    if (!key || (alias && threads.rev < 0 && onLoad.current.includes('inDrive-'))) return
     onLoad.current = null
     history.replaceState(history.state, '', location.pathname + location.search)
     threads.open(key)
-  }, [threads])
+  }, [threads, aliases, alias])
 
   // Told while open: each ask once, by its count.
   const asked = threadOpen?.n ?? 0
@@ -40,7 +43,7 @@ export function useThreadLinks(): void {
   useEffect(() => {
     if (!on) return
     const onHash = () => {
-      const key = threadInHash(location.hash)
+      const key = threadInHash(location.hash, latest.current.aliases)
       if (!key) return
       history.replaceState(history.state, '', location.pathname + location.search)
       latest.current.threads?.open(key)
@@ -53,7 +56,7 @@ export function useThreadLinks(): void {
     const onClick = (e: MouseEvent) => {
       if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
       const a = e.target instanceof Element ? e.target.closest<HTMLAnchorElement>('a[href]') : null
-      const link = a && boardLinkOf(a.href, location)
+      const link = a && boardLinkOf(a.href, location, latest.current.aliases)
       if (!link) return
       e.preventDefault()
       e.stopPropagation()

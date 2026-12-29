@@ -11,11 +11,11 @@ import { useHoldReload } from '../../hooks/useHoldReload.ts'
 import { useTeamRoster } from '../../hooks/useTeamRoster.ts'
 import { type ThreadFiles, useThreadFiles } from '../../hooks/useThreadFiles.ts'
 import { rereadThread, settleOutbox, takenFrom, useThreadOutbox } from '../../hooks/useThreadOutbox.ts'
+import { useThreadLabels } from '../../hooks/useThreads.tsx'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import type { ThreadLine } from '../../models/team.ts'
 import type { Quote } from '../../models/team-chat.ts'
 import { confirmError, ownerPost } from '../../models/team-confirm.ts'
-import { cardLabel, threadLabel } from '../../models/thread-label.ts'
 import { entryOfMessage, type OutMessage } from '../../models/thread-outbox.ts'
 import { offerPeers, outWord, sendable, sentToast, shareStateOf } from '../../models/work-share.ts'
 import {
@@ -194,6 +194,7 @@ export function ThreadPane(props: ThreadPaneProps) {
 
 function ThreadBody({ view, active = true, onOpen, onBack, files }: ThreadPaneProps & { files: ThreadFiles }) {
   const t = useT()
+  const { cardLabel, threadLabel } = useThreadLabels()
   const { data, canEdit, toast } = useBoardContext()
   const { head } = view
   // Only local dictation drafts survive a panel change or reload. Never persist a send.

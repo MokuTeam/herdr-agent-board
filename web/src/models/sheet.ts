@@ -11,7 +11,6 @@ import type { DetailStatus, DetailValue } from './detail-resource.ts'
 import { chainNames, providerName } from './provider.ts'
 import { restartOf, restartPending, restartText } from './restart.ts'
 import { heldFor } from './switch.ts'
-import { cardLabel } from './thread-label.ts'
 
 /** The time of a turn, or of the last read: hours and minutes in the board's language. */
 export const clockText = (ms: number | null | undefined, t: Translator): string =>
@@ -189,7 +188,7 @@ export function sheetHead(
     context,
     chainFact(it, now, t),
   ].filter((s): s is string | WorkspaceFact | ChainFact => !!s)
-  return { pill, name: cardLabel(it.name), meta, metaTitle: context ? t('meta.contextHint') : '' }
+  return { pill, name: it.name, meta, metaTitle: context ? t('meta.contextHint') : '' }
 }
 
 /** Which of the session's buttons show: History needs a Claude project, Wake a sleeping session. */

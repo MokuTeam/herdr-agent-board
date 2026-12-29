@@ -1,4 +1,4 @@
-import { cardLabel, threadLabel } from '../models/thread-label.ts'
+import { useThreadLabels } from '../hooks/useThreads.tsx'
 // A session's card: its name, age and alarm, what it works on, said or asks, its helpers at work
 // and the sessions it works with, and its buttons. A session asleep in the idle column is one line.
 // Motion and dragging are the board's (hooks/useFlip.ts, hooks/useCardDrag.ts); the card only says
@@ -223,6 +223,7 @@ function ChecklistEdge({ checklist }: { checklist: CardChecklist }) {
 
 function CardTop({ item, node }: { item: Item; node: NodeLook | null }) {
   const t = useT()
+  const { cardLabel } = useThreadLabels()
   const { ui, now } = useBoardContext()
   const age = cardAge(item, now, t)
   const renamed = item.name !== item.autoName && !!item.autoName
@@ -335,6 +336,7 @@ export function NameText({
 /** Folded, what it waits for comes first and the rest under it, shown while it is open. */
 function CardBody({ item, launch, folding }: { item: Item; launch: LaunchSlots | undefined; folding: boolean }) {
   const t = useT()
+  const { threadLabel } = useThreadLabels()
   const words = cardWords(item)
   const started = launchOf(item)
   const checklist = cardChecklist(item, t)
@@ -480,6 +482,7 @@ function RecapLine({ item, words, checklist }: { item: Item; words: CardWords; c
 /** What it said last, what it runs, a restart, its helpers and partners, how its start goes. */
 function CardRest({ item, launch }: { item: Item; launch: LaunchSlots | undefined }) {
   const t = useT()
+  const { threadLabel } = useThreadLabels()
   const { now, data } = useBoardContext()
   const words = cardWords(item)
   const started = launchOf(item)

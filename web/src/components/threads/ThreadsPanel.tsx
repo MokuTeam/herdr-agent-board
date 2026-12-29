@@ -7,10 +7,9 @@
 // by its speed. With reduced motion the two cross-fade.
 import { type PointerEvent as ReactPointerEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useThreadOutbox } from '../../hooks/useThreadOutbox.ts'
-import { useThreadsContext, useThreadView } from '../../hooks/useThreads.tsx'
+import { useThreadLabels, useThreadsContext, useThreadView } from '../../hooks/useThreads.tsx'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import { type PointerSample, project, reducedMotion, Spring, velocityOf } from '../../models/spring.ts'
-import { cardLabel, threadLabel } from '../../models/thread-label.ts'
 import {
   type ListFilter,
   laneMenu,
@@ -121,6 +120,7 @@ const timeOf = (at: number, now: number, lang: string): string => {
 
 function Row({ row, active, onOpen }: { row: ThreadRow; active: boolean; onOpen(key: string): void }) {
   const t = useT()
+  const { cardLabel, threadLabel } = useThreadLabels()
   const { now } = useBoardContext()
   const last = row.proposed ? t('wt.saysDone', { why: row.proposed.why }) : row.waitingOn || row.summary
   return (
@@ -181,7 +181,8 @@ export function ThreadList({
   const [doneOpen, setDoneOpen] = useState(false)
   const lanes = lanesOf(rows)
   const titleOf = (lane: string) => data?.categories?.find(c => c.id === lane)?.title ?? lane
-  const sections = sectionsOf(rows, filter)
+  const { alias } = useThreadLabels()
+  const sections = sectionsOf(rows, filter, alias)
   return (
     <nav className="wt-side" aria-label={t('wt.title')}>
       <div className="wt-filter">

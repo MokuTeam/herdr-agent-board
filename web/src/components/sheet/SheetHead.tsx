@@ -12,6 +12,7 @@ import type { CardSpend } from '../../../../src/core/spend.ts'
 import type { Item } from '../../../../src/core/types.ts'
 import { useCollapse } from '../../hooks/useCollapse.ts'
 import type { SheetPick } from '../../hooks/useContextMenus.ts'
+import { useThreadLabels } from '../../hooks/useThreads.tsx'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import { categoryInfo, catOf, colOf } from '../../models/board-view.ts'
 import { cardChecklist } from '../../models/card.ts'
@@ -166,6 +167,7 @@ export function SheetHead({
 }: SheetHeadProps) {
   const t = useT()
   const { data, ui, now } = useBoardContext()
+  const { cardLabel } = useThreadLabels()
   const details = useRef<HTMLDivElement>(null)
   useCollapse(details, shape.compact, { rise: 8 })
   const rename = {
@@ -293,8 +295,8 @@ export function SheetHead({
           </button>
         </div>
         {/* biome-ignore lint/a11y/noNoninteractiveTabindex: the name is where it is renamed, as before */}
-        <h2 id="sheet-name" tabIndex={0} title={head.name} {...rename}>
-          {head.name}
+        <h2 id="sheet-name" tabIndex={0} title={cardLabel(head.name)} {...rename}>
+          {cardLabel(head.name)}
         </h2>
         {helpers && (
           <button

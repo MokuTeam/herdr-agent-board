@@ -14,6 +14,7 @@ import { CardThreadChips, SheetThreads } from '../../web/src/components/threads/
 import { ThreadPane } from '../../web/src/components/threads/ThreadPane.tsx'
 import { type Threads, ThreadsContext } from '../../web/src/hooks/useThreads.tsx'
 import { I18nProvider } from '../../web/src/i18n/I18nProvider.tsx'
+import { visibleItems } from '../../web/src/models/board-view.ts'
 import {
   boardLinkOf,
   chipsOf,
@@ -24,6 +25,7 @@ import {
   stateLines,
   threadHref,
   threadInHash,
+  threadOpenOf,
 } from '../../web/src/models/work-threads.ts'
 import { type Board, BoardContext } from '../../web/src/state/BoardProvider.tsx'
 import { board, item, payload } from './support/board.tsx'
@@ -532,25 +534,38 @@ test('#1192 ThreadPane shows notified sessions on message and status-only entrie
   expect(html.match(/notified: atlas-master<\/span>/g)).toHaveLength(1)
 })
 
+const legacyLane = {
+  id: 'ndrive',
+  title: 'inDrive',
+  color: '#007AFF',
+  colorName: 'blue',
+  paths: [],
+  configured: true,
+  fallback: false,
+}
+const actualLane = { ...legacyLane, id: 'indrive' }
+
 test('#1749: old and new cards show inDrive and both link spellings reach the stored key', () => {
+  const renamed = board({ data: payload({ categories: [legacyLane] }) })
   for (const n of [55, 101]) {
     const key = `ndrive-${n}`
     const label = `inDrive-${n}`
     const rows = [row({ key, status: 'doing', assignee: mapper })]
-    const html = render(card({ key: MAPPER, name: 'ndrive-18 · разбор', doing: key }), board(), threads(rows))
+    const html = render(card({ key: MAPPER, name: 'ndrive-18 · разбор', doing: key }), renamed, threads(rows))
     expect(html).toContain('inDrive-18 · разбор')
     expect(html).toContain(`>${label}</button>`)
-    expect(html).toContain(`href="#thread=${label}"`)
-    expect(html).not.toContain(key)
+    expect(html).toContain(`href="#thread=${key}"`)
+    expect(html).not.toContain(`>${key}<`)
     expect(keyParts(`/x/${key} my-${key}`, new Set([key]))).toEqual([`/x/${key} my-${key}`])
-    expect(threadHref(key, 'https://board')).toBe(`https://board/#thread=${label}`)
+    expect(threadHref(key, 'https://board')).toBe(`https://board/#thread=${key}`)
     for (const query of [key, label]) {
-      expect(threadInHash(`#thread=${query}`)).toBe(key)
-      expect(sectionsOf(rows, { lane: null, query })[0]?.rows).toEqual(rows)
-      expect(keyParts(`${query} конец`, new Set([key]))).toEqual([{ key }, ' конец'])
+      expect(threadInHash(`#thread=${query}`, new Set([key]))).toBe(key)
+      expect(threadInHash(`#thread=${query}`)).toBe(query.toLowerCase())
+      expect(sectionsOf(rows, { lane: null, query }, true)[0]?.rows).toEqual(rows)
+      expect(keyParts(`${query} конец`, new Set([key]), true)).toEqual([{ key }, ' конец'])
     }
   }
-  expect(render(card({ key: MAPPER, name: 'ndrive · скрипт' }), board())).toContain('inDrive · скрипт')
+  expect(render(card({ key: MAPPER, name: 'ndrive · скрипт' }), renamed)).toContain('inDrive · скрипт')
   expect(threadHref('other-1', '')).toBe('/#thread=other-1')
 })
 
@@ -562,4 +577,50 @@ test('#1749: unrelated card labels, paths and session keys are preserved', () =>
       expect(html).toContain(name)
     }
   }
+})
+
+test('#1749: exact IDs survive collisions, missing context and shared peer suffixes', () => {
+  for (const suffix of ['', '@ben']) {
+    const real = `indrive-55${suffix}`
+    const old = `ndrive-55${suffix}`
+    for (const ids of [[real], [old], [real, old]]) {
+      const known = new Set(ids)
+      const rows = ids.map(key => row({ key }))
+      for (const key of ids) {
+        expect(threadInHash(new URL(threadHref(key, 'https://board')).hash)).toBe(key)
+        expect(threadOpenOf(JSON.stringify({ key }))).toBe(key)
+        expect(threadInHash(`#thread=${key}`, known)).toBe(key)
+        expect(keyParts(key, known)).toEqual([{ key }])
+        expect(sectionsOf(rows, { lane: null, query: key }).flatMap(s => s.rows.map(r => r.key))).toEqual([key])
+      }
+      expect(keyParts(real, known)).toEqual(known.has(real) ? [{ key: real }] : [real])
+    }
+  }
+})
+
+test('#1749: no inferred rename for another installation, a peer, or a conflicting category', () => {
+  for (const categories of [[], [actualLane], [legacyLane, actualLane], [{ ...legacyLane, title: 'Other' }]]) {
+    const value = board({ data: payload({ categories }) })
+    const rows = ['ndrive-55', 'indrive-55'].map(key => row({ key, assignee: mapper }))
+    const html = render(card({ key: MAPPER, name: 'ndrive-18 · test', doing: 'indrive-55' }), value, threads(rows))
+    expect(html).toContain('ndrive-18 · test')
+    expect(html).toContain('>ndrive-55</button>')
+    expect(html).toContain('>indrive-55</button>')
+    expect(html).toContain('href="#thread=indrive-55"')
+  }
+  expect(keyParts('inDrive-55', new Set(['indrive-55', 'ndrive-55']), true)).toEqual([{ key: 'indrive-55' }])
+  expect(keyParts('indrive-55@ben', new Set(['indrive-55', 'ndrive-55@ben']), true)).toEqual(['indrive-55@ben'])
+})
+
+test('#1749: card search distinguishes exact local and shared ids, both spellings on the renamed board', () => {
+  const old = item({ key: MAPPER, name: 'ndrive-55 · one' })
+  const real = item({ key: 'pane-1', name: 'indrive-55 · two' })
+  const shared = item({ key: 'pane-2', name: 'indrive-55@ben · three' })
+  const options = { categories: [legacyLane, actualLane], sleepers: true, categoryOf: () => 'other' }
+  for (const it of [old, real, shared]) {
+    const query = it.name.split(' ')[0] ?? ''
+    expect(visibleItems([old, real, shared], { ...options, query })).toEqual([it])
+  }
+  expect(visibleItems([old], { ...options, categories: [legacyLane], query: 'inDrive-55' })).toEqual([old])
+  expect(visibleItems([old], { ...options, categories: [], query: 'inDrive-55' })).toEqual([])
 })

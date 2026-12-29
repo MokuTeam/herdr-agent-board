@@ -44,6 +44,7 @@ import type { OpenLaunch } from './useNewSession.ts'
 import type { QuickLook } from './useQuickLook.ts'
 import type { RenameKind } from './useRenameInPlace.ts'
 import { type SessionActions, useSessionActions } from './useSessionActions.ts'
+import { useThreadLabels } from './useThreads.tsx'
 
 /** What the listeners open a menu with. */
 export interface MenuOpener {
@@ -514,7 +515,8 @@ export function useContextMenus(options: ContextMenusOptions): ContextMenus {
   const t = useT()
   const board = useBoardContext()
   const actions = useSessionActions()
-  const latest = useLatest({ t, board, actions, options })
+  const { cardLabel } = useThreadLabels()
+  const latest = useLatest({ t, board, actions, options, cardLabel })
   const [moreOpen, setMoreOpen] = useState(false)
   const [pickOpen, setPickOpen] = useState<SheetPick | null>(null)
   const [menu] = useState(() => {
@@ -538,6 +540,7 @@ export function useContextMenus(options: ContextMenusOptions): ContextMenus {
     const page = () => latest.current
     const itemOf = (key: string) => page().board.data?.items.find(i => i.key === key)
     const deps: BoardMenuDeps = {
+      cardLabel: name => page().cardLabel(name),
       t: () => page().t,
       canMutate: () => page().board.canMutate,
       canEdit: () => page().board.canEdit,

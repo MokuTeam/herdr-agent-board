@@ -5,7 +5,6 @@
 import type { ColumnId } from '../../../src/core/types.ts'
 import {
   applyEntry,
-  KEY_IN_TEXT,
   type Party,
   sharingOf,
   THREAD_KEY,
@@ -15,7 +14,7 @@ import {
   type ThreadStatus,
 } from '../../../src/core/work-threads.ts'
 import type { MenuEntry } from './menu-model.ts'
-import { storedThreadKey, threadLabel } from './thread-label.ts'
+import { matchesLabel } from './thread-label.ts'
 import { COLUMN_COLORS } from './toolbar.ts'
 
 export type { ThreadEntryView, ThreadRow, ThreadStatus, ThreadView } from '../../../src/core/work-threads.ts'
@@ -49,13 +48,17 @@ const nameOf = (p: Party | null): string =>
   !p ? '' : p.kind === 'owner' ? '' : p.kind === 'session' ? p.name || p.key.slice(0, 8) : p.name || p.peer
 
 /** Rows by section, each the newest change first; a sub-thread sits in the section of its own status (9.2). */
-export function sectionsOf(rows: readonly ThreadRow[], f: ListFilter): { id: SectionId; rows: ThreadRow[] }[] {
+export function sectionsOf(
+  rows: readonly ThreadRow[],
+  f: ListFilter,
+  alias = false,
+): { id: SectionId; rows: ThreadRow[] }[] {
   const words = f.query.trim().toLowerCase().split(/\s+/).filter(Boolean)
   const shown = rows.filter(r => {
     if (f.lane && r.lane !== f.lane) return false
     if (!words.length) return true
-    const hay = threadLabel(`${r.key} ${r.title} ${r.summary} ${r.waitingOn} ${nameOf(r.assignee)}`).toLowerCase()
-    return words.every(w => hay.includes(w))
+    const hay = `${r.key} ${r.title} ${r.summary} ${r.waitingOn} ${nameOf(r.assignee)}`.toLowerCase()
+    return words.every(w => matchesLabel(hay, w, alias))
   })
   return SECTIONS.map(id => ({
     id,
@@ -122,9 +125,17 @@ export function sessionThreads(rows: readonly ThreadRow[], session: string): Thr
 // ------------------------------------------------------------------ links (8)
 
 /** The thread a page was opened for: #thread=<key>, or null. */
-export function threadInHash(hash: string): string | null {
-  const key = new URLSearchParams(hash.slice(1)).get('thread')?.toLowerCase() ?? ''
-  return THREAD_KEY.test(key) ? storedThreadKey(key) : null
+export function threadInHash(hash: string, aliases?: ReadonlySet<string>): string | null {
+  const raw = new URLSearchParams(hash.slice(1)).get('thread') ?? ''
+  const key = raw.toLowerCase()
+  return THREAD_KEY.test(key) ? resolveLabel(raw, key, aliases) : null
+}
+
+// Only an explicit display spelling can be an alias. Stored ids, including peers, are exact.
+function resolveLabel(raw: string, key: string, aliases?: ReadonlySet<string>) {
+  if (!aliases || !/^inDrive-\d+$/.test(raw) || aliases.has(key)) return key
+  const legacy = key.slice(1)
+  return aliases.has(legacy) ? legacy : key
 }
 
 /** A thread the board was asked to show (the stream's `thread-open`); `n` tells two asks apart. */
@@ -138,7 +149,7 @@ export function threadOpenOf(data: unknown): string | null {
   try {
     const v: unknown = JSON.parse(String(data))
     if (typeof v !== 'object' || v === null || !('key' in v) || typeof v.key !== 'string') return null
-    return THREAD_KEY.test(storedThreadKey(v.key)) ? storedThreadKey(v.key) : null
+    return THREAD_KEY.test(v.key) ? v.key : null
   } catch {
     return null
   }
@@ -159,6 +170,7 @@ export function listenForThreadOpens(
 export function boardLinkOf(
   href: string,
   here: { origin: string; pathname: string },
+  aliases?: ReadonlySet<string>,
 ): { thread: string } | { session: string } | null {
   let url: URL
   try {
@@ -167,25 +179,26 @@ export function boardLinkOf(
     return null
   }
   if (url.origin !== here.origin || url.pathname !== here.pathname) return null
-  const thread = threadInHash(url.hash)
+  const thread = threadInHash(url.hash, aliases)
   if (thread) return { thread }
   const session = new URLSearchParams(url.hash.slice(1)).get('session')
   return session ? { session } : null
 }
 
 /** The thread's address on this page, as `board thread link` prints it (8). */
-export const threadHref = (key: string, origin: string): string =>
-  `${origin}/#thread=${encodeURIComponent(threadLabel(key))}`
+export const threadHref = (key: string, origin: string): string => `${origin}/#thread=${encodeURIComponent(key)}`
+
+const MENTION = /(?<![\w/#.-])([a-z0-9_]+(?:-[a-z0-9_]+)*-\d{1,9}(?:@[a-z0-9_-]{1,40})?)(?![\w@-])/gi
 
 /** Text cut into plain parts and the known thread keys in it, which become links. */
-export function keyParts(text: string, known: ReadonlySet<string>): (string | { key: string })[] {
+export function keyParts(text: string, known: ReadonlySet<string>, alias = false): (string | { key: string })[] {
   if (!known.size) return [text]
   const out: (string | { key: string })[] = []
   let at = 0
-  for (const m of text.matchAll(new RegExp(KEY_IN_TEXT.source, 'gi'))) {
+  for (const m of text.matchAll(MENTION)) {
     const raw = m[1] as string
     if (m.index && text[m.index - 1] === '\\' && /^i?ndrive-/i.test(raw)) continue
-    const key = storedThreadKey(raw)
+    const key = resolveLabel(raw, /^inDrive-/.test(raw) ? raw.toLowerCase() : raw, alias ? known : undefined)
     if (!known.has(key)) continue
     const i = m.index ?? 0
     if (i > at) out.push(text.slice(at, i))

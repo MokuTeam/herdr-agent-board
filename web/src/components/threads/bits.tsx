@@ -3,9 +3,8 @@
 // on a card and the fold in the session sheet's head. Each draws nothing while threads are off.
 import { type ReactNode, useState } from 'react'
 import type { Party } from '../../../../src/core/work-threads.ts'
-import { useThreadsContext } from '../../hooks/useThreads.tsx'
+import { useThreadLabels, useThreadsContext } from '../../hooks/useThreads.tsx'
 import { useT } from '../../i18n/I18nProvider.tsx'
-import { cardLabel, threadLabel } from '../../models/thread-label.ts'
 import { COLUMN_COLORS } from '../../models/toolbar.ts'
 import {
   chipsOf,
@@ -40,6 +39,7 @@ export const statusWord = (s: ThreadStatus, t: ReturnType<typeof useT>): string 
  */
 export function WhoChip({ party, plain = false }: { party: Party | null; plain?: boolean }) {
   const t = useT()
+  const { cardLabel } = useThreadLabels()
   const { data, dispatch } = useBoardContext()
   if (!party) return <span className="wt-who none">{t('wt.nobody')}</span>
   if (party.kind === 'owner') return <span className="wt-who">{t('wt.you')}</span>
@@ -78,12 +78,13 @@ export function WhoChip({ party, plain = false }: { party: Party | null; plain?:
 
 /** A thread's key as a link: opens it in the panel. */
 export function KeyLink({ k, onOpen }: { k: string; onOpen?: (key: string) => void }) {
+  const { threadLabel } = useThreadLabels()
   const threads = useThreadsContext()
   const t = useT()
   return (
     <a
       className="wt-keylink"
-      href={`#thread=${encodeURIComponent(threadLabel(k))}`}
+      href={`#thread=${encodeURIComponent(k)}`}
       title={t('wt.openThread')}
       onClick={e => {
         e.preventDefault()
@@ -104,9 +105,10 @@ export function KeyLink({ k, onOpen }: { k: string; onOpen?: (key: string) => vo
 /** Plain text with the known thread keys in it as links; text as it is while threads are off. */
 export function KeyText({ text, onOpen }: { text: string; onOpen?: (key: string) => void }): ReactNode {
   const threads = useThreadsContext()
+  const { threadLabel, alias } = useThreadLabels()
   if (!threads?.known.size) return threadLabel(text)
   let at = 0
-  return keyParts(text, threads.known).map(p => {
+  return keyParts(text, threads.known, alias).map(p => {
     const from = at
     at += typeof p === 'string' ? p.length : p.key.length
     return typeof p === 'string' ? threadLabel(p) : <KeyLink key={from} k={p.key} {...(onOpen && { onOpen })} />
@@ -120,6 +122,7 @@ export function KeyText({ text, onOpen }: { text: string; onOpen?: (key: string)
 export function CardThreadChips({ session }: { session: string }) {
   const threads = useThreadsContext()
   const t = useT()
+  const { cardLabel, threadLabel } = useThreadLabels()
   if (!threads) return null
   const { shown, more } = chipsOf(threads.rows, session)
   if (!shown.length) return null
@@ -174,6 +177,7 @@ export function MiniRow({
   inParent?: boolean
 }) {
   const t = useT()
+  const { cardLabel, threadLabel } = useThreadLabels()
   const last = row.proposed ? t('wt.saysDone', { why: row.proposed.why }) : row.waitingOn || row.summary
   return (
     <button

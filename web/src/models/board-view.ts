@@ -6,7 +6,7 @@ import type { BoardCategory, BoardDevice } from '../../../src/core/payload.ts'
 import type { ColumnId, Item } from '../../../src/core/types.ts'
 import { type LanePicks, laneShown, pickedSubs, pinnedLanes } from './lane-picks.ts'
 import { profileShown } from './profiles.ts'
-import { cardLabel } from './thread-label.ts'
+import { labelsFor, matchesLabel } from './thread-label.ts'
 
 export type CategoryLook = { id: string; title: string; color: string }
 
@@ -41,6 +41,7 @@ export function deviceLanes(
 }
 
 export interface ViewOptions {
+  alias?: boolean
   matchingThreads?: ReadonlySet<string>
   query: string
   /** Show sessions asleep in the idle column. */
@@ -62,6 +63,7 @@ export interface ViewOptions {
 export function visibleItems(
   items: Item[],
   {
+    alias: confirmed,
     matchingThreads,
     query,
     sleepers,
@@ -72,6 +74,7 @@ export function visibleItems(
     subOf: subOfItem,
   }: ViewOptions,
 ): Item[] {
+  const alias = confirmed ?? labelsFor(categories).alias
   const q = query.trim().toLowerCase()
   return items.filter(it => {
     if (archiving?.has(it.key)) return false
@@ -97,7 +100,7 @@ export function visibleItems(
       title,
       subTitle,
       ...helping,
-    ].some(v => v && cardLabel(String(v)).toLowerCase().includes(q))
+    ].some(v => v && matchesLabel(String(v).toLowerCase(), q, alias))
   })
 }
 
@@ -224,6 +227,7 @@ export interface BoardShape {
 
 interface IdleView {
   idleCollapsed: boolean
+  alias?: boolean
   matchingThreads?: ReadonlySet<string>
   query: string
   column: ColumnId | null

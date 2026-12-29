@@ -5,11 +5,20 @@
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError, api } from '../api/client.ts'
 import { remotePage, threadsPage } from '../models/remote-page.ts'
+import { labelsFor } from '../models/thread-label.ts'
 import { askedInTurn } from '../models/time.ts'
 import type { ThreadRow, ThreadView } from '../models/work-threads.ts'
-import { useBoardContext } from '../state/BoardProvider.tsx'
+import { BoardContext, useBoardContext } from '../state/BoardProvider.tsx'
+
+export function useThreadLabels() {
+  const data = useContext(BoardContext)?.data
+  const threads = useThreadsContext()
+  const collision = threads?.collision ?? threads?.rows.some(r => r.key.startsWith('indrive-'))
+  return labelsFor(data?.categories, collision)
+}
 
 export interface Threads {
+  collision?: boolean
   rows: readonly ThreadRow[]
   /** Every key the list knows: what text turns into links. */
   known: ReadonlySet<string>
@@ -83,9 +92,10 @@ export function ThreadsProvider({ children }: { children: ReactNode }) {
     .sort()
     .join(' ')
   const known = useMemo(() => new Set(keys ? keys.split(' ') : []), [keys])
+  const collision = useMemo(() => list.rows.some(r => r.key.startsWith('indrive-')), [list.rows])
   const value = useMemo<Threads | null>(
-    () => (on ? { rows: list.rows, known, rev: list.rev, open, asked, shown: shown && on, setShown } : null),
-    [on, list, known, open, asked, shown],
+    () => (on ? { rows: list.rows, collision, known, rev: list.rev, open, asked, shown: shown && on, setShown } : null),
+    [on, list, collision, known, open, asked, shown],
   )
   return <ThreadsContext.Provider value={value}>{children}</ThreadsContext.Provider>
 }

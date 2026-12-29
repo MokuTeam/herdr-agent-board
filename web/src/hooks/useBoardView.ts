@@ -11,9 +11,9 @@ import { catOf, colOf, deviceLanes, subOf, visibleItems } from '../models/board-
 import { deviceShown, pickedDevice } from '../models/devices.ts'
 import { pendingLaunches, placeholderOf } from '../models/launch.ts'
 import { pickedProfile, profileShown } from '../models/profiles.ts'
-import { threadLabel } from '../models/thread-label.ts'
+import { matchesLabel } from '../models/thread-label.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
-import { useThreadsContext } from './useThreads.tsx'
+import { useThreadLabels, useThreadsContext } from './useThreads.tsx'
 
 export interface BoardView {
   visible: Item[]
@@ -37,6 +37,7 @@ export const launchesOnTheirWay = (
 
 export function useBoardView(): BoardView {
   const rows = useThreadsContext()?.rows
+  const { alias } = useThreadLabels()
   const { data, ui, now } = useBoardContext()
   const { query, sleepers, moves, launched, archiving, column } = ui
   const profile = pickedProfile(ui.profile, data?.profiles)
@@ -47,19 +48,19 @@ export function useBoardView(): BoardView {
     if (!data) return { visible: [], categoryOf, subOf: subOfItem, anyProfile: [], anyDevice: [], lanes: [] }
     const matchingThreads = new Set<string>()
     const needle = query.trim().toLowerCase()
-    if (rows && /^i?ndrive-\d+$/.test(needle)) {
+    if (rows && /^i?ndrive-\d+(?:@[a-z0-9_-]+)?$/.test(needle)) {
       for (const r of rows) {
         if (
           r.assignee?.kind === 'session' &&
           r.status !== 'done' &&
           r.status !== 'dropped' &&
-          r.key.startsWith('ndrive-') &&
-          threadLabel(r.key).toLowerCase().includes(needle)
+          matchesLabel(r.key, needle, alias)
         )
           matchingThreads.add(r.assignee.key)
       }
     }
     const options = {
+      alias,
       matchingThreads,
       query,
       sleepers,
@@ -82,5 +83,5 @@ export function useBoardView(): BoardView {
     const visible = column ? all.filter(it => colOf(moves, it) === column) : all
     const lanes = deviceLanes(data.categories, data.devices, device, all, categoryOf)
     return { visible, categoryOf, subOf: subOfItem, anyProfile, anyDevice, lanes }
-  }, [data, rows, query, sleepers, profile, device, moves, launched, now, archiving, column])
+  }, [data, rows, alias, query, sleepers, profile, device, moves, launched, now, archiving, column])
 }
