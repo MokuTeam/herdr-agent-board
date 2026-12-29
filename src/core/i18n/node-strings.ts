@@ -195,7 +195,8 @@ export const NODE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'place.unfit.draining': '{device} is draining',
     'place.unfit.tags': '{device} lacks the tags {tags}',
     'place.unfit.api': '{device} speaks another link version',
-    'place.unfit.commit': '{device} runs another version of the board',
+    'place.unfit.commit':
+      '{device} runs another version of the board. Update it in Settings → Devices, or start again once it has updated by itself',
     'place.unfit.updating': "{device} is updating to this board's version",
     'place.unfit.no-profile': '{device} has no profile {profile}',
     'place.unfit.not-logged-in': '{device} is not logged in to {profile}',
@@ -785,7 +786,8 @@ export const NODE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'place.unfit.draining': '{device} освобождается',
     'place.unfit.tags': 'у {device} нет тегов {tags}',
     'place.unfit.api': '{device} говорит на другой версии связи',
-    'place.unfit.commit': 'на {device} другая версия доски',
+    'place.unfit.commit':
+      'на {device} другая версия доски. Обновите её в «Настройки → Устройства» или запустите снова, когда она обновится сама',
     'place.unfit.updating': '{device} обновляется до версии этой доски',
     'place.unfit.no-profile': 'на {device} нет профиля {profile}',
     'place.unfit.not-logged-in': 'на {device} не выполнен вход в {profile}',

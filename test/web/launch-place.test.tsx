@@ -152,7 +152,9 @@ test('what a start waits on, why it stays here, why it was refused', () => {
   // Another version: said as an update on its way while one is (#590).
   expect(
     refusalText({ kind: 'unfit', devices: [{ device: 'server-1', kind: 'commit', theirs: 'a', ours: 'b' }] }, en),
-  ).toBe('No device can take it: server-1 runs another version of the board')
+  ).toBe(
+    'No device can take it: server-1 runs another version of the board. Update it in Settings → Devices, or start again once it has updated by itself',
+  )
   expect(
     refusalText(
       { kind: 'unfit', devices: [{ device: 'server-1', kind: 'commit', theirs: 'a', ours: 'b', updating: true }] },
