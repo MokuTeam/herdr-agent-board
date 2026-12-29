@@ -1254,7 +1254,9 @@ async function sendOnce(
         } catch {}
       }
       const paths = stated.items.map(i => i.abs)
-      if (sameDevice) {
+      // Only the master knows whether this recipient can take the message now. A held
+      // attachment must survive a move of its source, even on the sender's own node.
+      if (sameDevice && !config.codexOnly) {
         argv = [...(urgent ? ['--now'] : []), '--', to, A.appendSendFiles(message, paths)]
       } else {
         const msgErr = A.checkSendFilesMessage(message)
