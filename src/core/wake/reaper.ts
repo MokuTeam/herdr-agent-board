@@ -49,7 +49,7 @@ export interface ReapEntry {
 }
 
 const WEEK_MS = 7 * 86_400_000
-const EXITED_WINDOW_MS = 10 * 60_000
+export const EXITED_WINDOW_MS = 10 * 60_000
 
 /** A pattern as a case-insensitive regex when written "/…/", null when it is a name; never throws. */
 function patternRegex(pattern: string): RegExp | false | null {

@@ -310,9 +310,9 @@ test('#1737: a session a registry has and herdr names in no pane stays seen, so 
     'w1:p2': { session: SID, name: 'Billing', seen_at: min(1440), slept_at: min(1440) },
     'w1:p3': { session: SID, name: 'Billing', seen_at: min(2880) },
   })
-  for (const m of [0, 20, 40]) {
+  for (let m = 0; m <= 40; m++) {
     const at = now + m * 60_000
-    const r = rememberSeen(view(panes, at), sessions, live, at, new Set(), at - 15_000)
+    const r = rememberSeen(view(panes, at), sessions, live, at, new Set(), at - 60_000)
     expect(r.sessions['w1:p2']).toEqual({ session: SID, name: 'Billing', seen_at: at })
     expect(r.sessions['w1:p3']?.seen_at).toBe(min(2880))
     expect(rememberSeen(view(panes, at + 15_000), frozen(r.sessions), live, at + 15_000).changed).toBe(false)
@@ -323,6 +323,32 @@ test('#1737: a session a registry has and herdr names in no pane stays seen, so 
   expect(gone.exited).toEqual(['w1:p2'])
   // A shell whose Claude ended long ago is still left alone.
   expect(gone.sessions['w1:p3']?.slept_at).toBeUndefined()
+})
+
+test('#1737: an old note of a pane is not brought back, and a session never sleeps in two panes', () => {
+  const unnamed: ReapPane = { ...shell('w1:p1'), agent: 'claude' }
+  const old = { session: SID, name: 'Billing', seen_at: min(2880) }
+  const live = new Map([[SID, work]])
+  const later = now + 60_000
+
+  // Another Claude, its id not reported, was started in a pane this one left days ago.
+  const stale = frozen({ 'w1:p1': old })
+  expect(rememberSeen(view([unnamed]), stale, new Map(), now)).toMatchObject({ changed: false, sessions: stale })
+  expect(rememberSeen(view([shell('w1:p1')], later), stale, new Map(), later, new Set(), now).exited).toEqual([])
+
+  // It ran in p2 until now, whose tab is closed while the registry still has it: not back in p1.
+  const closed = frozen({ 'w1:p1': old, 'w1:p2': { session: SID, name: 'Billing', seen_at: now - 90_000 } })
+  const r = rememberSeen(view([shell('w1:p1')]), closed, live, now)
+  expect(r.sessions['w1:p1']).toEqual(old)
+  expect(rememberSeen(view([shell('w1:p1')], later), r.sessions, new Map(), later, new Set(), now).exited).toEqual([])
+
+  // Up with no name yet, then named in p3: it sleeps in p3 alone.
+  const first = rememberSeen(view([shell('w1:p1'), shell('w1:p3')]), stale, live, now)
+  const named = [shell('w1:p1'), claude('w1:p3', SID)]
+  const second = rememberSeen(view(named, later), first.sessions, live, later, new Set(), now)
+  const end = later + 60_000
+  const shells = [shell('w1:p1'), shell('w1:p3')]
+  expect(rememberSeen(view(shells, end), second.sessions, new Map(), end, new Set(), later).exited).toEqual(['w1:p3'])
 })
 
 test('#1737: a woken session whose pane shows a Claude with no session id stays seen until that Claude is gone', () => {
