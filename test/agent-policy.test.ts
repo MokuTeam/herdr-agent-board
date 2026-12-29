@@ -1,8 +1,13 @@
 import { expect, test } from 'bun:test'
+import { blocked, resumeArgs } from '../src/core/agent-policy.ts'
+import { normalizeConfig } from '../src/core/categories.ts'
 import { parseArgs } from '../src/core/launch/spawn-args.ts'
+import { mergeProfiles, profileSet } from '../src/core/profiles.ts'
 import type { Item } from '../src/core/types.ts'
 import { send, wake } from '../src/services/actions.ts'
 import type { Deps } from '../src/services/deps.ts'
+import { createLaunches } from '../src/services/launch/launches.ts'
+import { findNotifyTarget } from '../src/services/work-threads.ts'
 
 const codexOnly = { isolatedProfile: 'private', resume: ['aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'] }
 const args = ['--name', 'Имя % 1', '--cwd', '/work here']
@@ -25,12 +30,6 @@ test('no delivery or wake before identity checks', async () => {
   }
 })
 
-import { blocked, resumeArgs } from '../src/core/agent-policy.ts'
-import { normalizeConfig } from '../src/core/categories.ts'
-import { mergeProfiles, profileSet } from '../src/core/profiles.ts'
-import { createLaunches } from '../src/services/launch/launches.ts'
-import { findNotifyTarget } from '../src/services/work-threads.ts'
-
 test('resume override only for the configured id', () => {
   const sid = codexOnly.resume[0] ?? ''
   expect(resumeArgs(codexOnly, sid.toUpperCase())).toEqual([
@@ -41,7 +40,8 @@ test('resume override only for the configured id', () => {
     'resume',
     sid,
   ])
-  for (const other of ['7de8e9', 'b0ce07']) expect(resumeArgs(codexOnly, other)).toEqual(['resume', other])
+  for (const other of ['bbbbbbbb-cccc-dddd-eeee-aaaaaaaaaaaa', 'cccccccc-dddd-eeee-aaaa-bbbbbbbbbbbb'])
+    expect(resumeArgs(codexOnly, other)).toEqual(['resume', other])
   expect(resumeArgs(undefined, sid)).toEqual(['resume', sid])
   expect(blocked(codexOnly, 'claude', 'private')).toBe(false)
   expect(blocked(codexOnly, 'agy', 'private')).toBe(true)
@@ -51,13 +51,24 @@ test('notify reports unavailable, even with a Codex-like label', () => {
   expect(findNotifyTarget(items, 'Codex', '', codexOnly)?.unavailable).toBe(true)
   expect(findNotifyTarget(items, 'Codex')?.unavailable).toBeUndefined()
 })
-test('server queues only Codex through placement', async () => {
+test('server placement requires both the isolated profile and lane for Claude', async () => {
   const cfg = normalizeConfig({
     codexOnly,
     launch: { codex: ['codex'] },
-    categories: [{ id: 'atlas', title: 'Atlas' }],
+    categories: [
+      { id: 'atlas', title: 'Atlas' },
+      { id: 'private', title: 'Private' },
+    ],
   })
   const profiles = profileSet(mergeProfiles([], [], process.cwd()).list, process.cwd())
+  profiles.list.push({
+    id: 'private',
+    closed: true,
+    title: 'Private',
+    dir: process.cwd(),
+    hidden: false,
+    color: 'blue',
+  })
   const deps = { cfg, profiles: () => profiles, log: () => {} } as unknown as Deps
   const taken: unknown[] = []
   const placer = {
@@ -81,4 +92,9 @@ test('server queues only Codex through placement', async () => {
   expect(result).toMatchObject({ ok: true })
   expect(taken).toHaveLength(1)
   expect(taken[0]).toMatchObject({ agent: 'codex', model: 'gpt-6.3-astra', effort: 'low' })
+
+  const isolated = { ...body, agent: 'claude', profile: 'private' }
+  expect((await launches.start(isolated)).ok).toBe(false)
+  expect((await launches.start({ ...isolated, category: 'private' })).ok).toBe(true)
+  expect(taken[1]).toMatchObject({ agent: 'claude', profile: 'private', category: 'private' })
 })
