@@ -49,7 +49,7 @@ import {
   writeWakeLook,
 } from '../../adapters/wake-files.ts'
 import type { WakeHerdr } from '../../adapters/wake-herdr.ts'
-import { blocked, type CodexOnly, unavailable } from '../../core/agent-policy.ts'
+import { blocked, type Scope, unavailable } from '../../core/agent-policy.ts'
 import { AGY_AGENT, agyDisplayName, agyPaneName, isAgySession } from '../../core/agy.ts'
 import { CODEX_AGENT, codexOpenElsewhere, isCodexSession } from '../../core/codex.ts'
 import { limitWait } from '../../core/dialogs/input-box.ts'
@@ -139,7 +139,7 @@ import { defaultPiOps, type PiOps, type PiWakeOutcome, putPiToSleep, wakePi } fr
 import type { TabOps } from './tabs.ts'
 
 export interface WakeEngineDeps {
-  codexOnly?(): CodexOnly | undefined
+  codexOnly?(): Scope | undefined
   herdr: WakeHerdr
   /**
    * The start gate (#1207, adapters/start-gate.ts): each wake waits its turn there, in one queue with
@@ -2107,9 +2107,19 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
    * without a folder is the old plugin's, which read only the default folder: woken in that one's
    * profile, so it comes back there even without a card, whatever the pane's shell's profile.
    */
+  function refuseWake(entry: WakeEntry, set: ProfileSet) {
+    const policy = deps.codexOnly?.()
+    if (!policy) return false
+    const profile = entry.profileDir ? profileForDir(set.list, entry.profileDir) : null
+    const card = readCard(entry.session)
+    return (
+      !card ||
+      card.profile !== profile?.id ||
+      blocked(policy, 'claude', { profile: profile?.id, category: card.category, closed: profile?.closed })
+    )
+  }
   async function wakeIn(pane: string, entry: WakeEntry, set: ProfileSet, fresh = false): Promise<WakeOutcome> {
-    if (deps.codexOnly?.() && blocked(deps.codexOnly(), 'claude', listedId(set, entry.profileDir)))
-      return { ok: false, why: 'line', error: unavailable }
+    if (refuseWake(entry, set)) return { ok: false, why: 'line', error: unavailable }
     const away = awayOutcome(entry)
     if (away) return away
     const dir = entry.profileDir ?? defaultProfileDir(homedir(), platform)
@@ -2211,8 +2221,7 @@ export function createWakeEngine(deps: WakeEngineDeps): WakeEngine {
   async function openAndWake(key: string, set: ProfileSet): Promise<WakeOutcome> {
     const entry = sessions[key]
     if (!isFreed(entry)) return { ok: false, why: 'line', error: `no session asleep under ${key}` }
-    if (deps.codexOnly?.() && blocked(deps.codexOnly(), 'claude', listedId(set, entry.profileDir)))
-      return { ok: false, why: 'line', error: unavailable }
+    if (refuseWake(entry, set)) return { ok: false, why: 'line', error: unavailable }
     const away = awayOutcome(entry)
     if (away) return away
     const name = entry.name || entry.title || ''

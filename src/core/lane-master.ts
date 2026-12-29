@@ -1,4 +1,4 @@
-import { type CodexOnly, blocked as denied, unavailable } from './agent-policy.ts'
+import { blocked as denied, type Scope, unavailable } from './agent-policy.ts'
 // A category address is explicit. Stored recipients are exact keys, never name queries.
 import { messageEntry, messageText, resolveSendTarget, sendBlocked, targetsOf, whereOf } from './agent-send.ts'
 import { inheritedRoles } from './lane-roles.ts'
@@ -110,7 +110,7 @@ export function lanePlan(
   now: number,
   closed = false,
   removed: (key: string) => boolean = () => false,
-  policy?: CodexOnly,
+  policy?: Scope,
 ) {
   const sender = items.find(i => i.key === self)
   const hidden = { error: 'Category unavailable to this profile' }
@@ -167,7 +167,7 @@ export function lanePlan(
     const who = target ? `${target.name} ${whereOf(target, own)}` : key
     return {
       entry: { ...entry, laneRoute },
-      line: denied(policy, item?.agent, item?.profile)
+      line: denied(policy, item?.agent, item)
         ? `${unavailable} Message held.`
         : `ok · queued for ${backup ? 'backup' : 'master'} ${who}${away ? ' (offline)' : ''}`,
     }

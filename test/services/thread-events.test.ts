@@ -4,7 +4,7 @@
 // gets read from herdr's `agent prompt` calls. The design's worked example (3.7), a sleeping watcher
 // that is not woken, ten changes in a busy turn as one line, and an ordinary reminder that still
 // wakes its session.
-import { setDefaultTimeout, test } from 'bun:test'
+import { expect, setDefaultTimeout, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -329,4 +329,20 @@ test('#1192 a plain note with --notify wakes a sleeping session at once and skip
   assert.deepEqual(prompts(box), [
     '[board reminder from threads] worker-1 in atlas-1 #2: ready, please set up the test profile (reply: board thread post atlas-1 ...; full: board thread show atlas-1 --since 1)',
   ])
+})
+
+test('#1747 a held notification covers its watcher once', async () => {
+  const box = await sandbox()
+  config(box, { threads: true, codexOnly: {} })
+  twoSessions(box)
+  const master: Party = { kind: 'session', key: MASTER, name: 'master' }
+  await inProcess(box, master, ['new', 'Policy'], true)
+  await inProcess(box, master, ['watch', 'atlas-1', '--what', 'all'], true)
+  const result = await board(box, MAPPER, 'p2', ['thread', 'post', 'atlas-1', '--notify', 'master', 'held note'])
+  expect(result.out).toContain('not delivered')
+  expect(result.out).not.toContain('notified:')
+  const queued = entries(box).filter(e => e.key === MASTER)
+  expect(queued).toHaveLength(1)
+  expect(queued[0]?.text).toContain('held note')
+  expect(prompts(box)).toHaveLength(0)
 })

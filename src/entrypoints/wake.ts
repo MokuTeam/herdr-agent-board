@@ -41,6 +41,7 @@ import { oldRouterAt, WAKE_HOLD_LEVEL, wakeAnswers } from '../adapters/wake-api.
 import { changeWakeStatus, readWakeStatus, wakeLog, wakeSessionsFile, writeWakeStatus } from '../adapters/wake-files.ts'
 import { cliWakeHerdr } from '../adapters/wake-herdr.ts'
 import { scheduledJobs } from '../adapters/wake-transcripts.ts'
+import { scope } from '../core/agent-policy.ts'
 import { hasClosedProfile } from '../core/closed-view.ts'
 import { nodeConfig, nodesConfig } from '../core/nodes.ts'
 import { type TelegramTarget, telegramTarget, type WakeConfig, wakeConfig, wakeSwitch } from '../core/wake/config.ts'
@@ -157,7 +158,7 @@ const deps = defaultDeps(cfg, log)
 let engine: WakeEngine
 try {
   engine = createWakeEngine({
-    codexOnly: () => cfg.codexOnly,
+    codexOnly: () => scope(cfg),
     herdr: cliWakeHerdr,
     homes: deps.homes,
     // The board's profiles with the folder this process's env points to, as `board resume` reads them.
@@ -200,7 +201,7 @@ const boardPort = (): number => {
 /** The Telegram router over the engine: `target` gives tg-mcp's url and token, `onState` hears its state. */
 const telegramRouter = (target: () => TelegramTarget | null, onState?: (s: TelegramStatus) => void): Telegram =>
   createTelegram({
-    codexOnly: () => cfg.codexOnly,
+    codexOnly: () => scope(cfg),
     engine,
     herdr: cliWakeHerdr,
     target,

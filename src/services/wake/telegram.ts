@@ -15,7 +15,7 @@ import { isRecord } from '../../adapters/json-store.ts'
 import { knobMs } from '../../adapters/pacing.ts'
 import type { StartTake } from '../../adapters/start-gate.ts'
 import type { WakeHerdr } from '../../adapters/wake-herdr.ts'
-import { blocked, type CodexOnly, unavailable } from '../../core/agent-policy.ts'
+import { blocked, type Scope, unavailable } from '../../core/agent-policy.ts'
 import { AGY_AGENT } from '../../core/agy.ts'
 import { agyDraft } from '../../core/dialogs/agy-dialogs.ts'
 import { inputDraft } from '../../core/dialogs/input-box.ts'
@@ -31,7 +31,7 @@ import { type Timing, type WakeOutcome, waitReady, withPane } from './pane-ops.t
 export type { RouteResult }
 
 export interface TelegramDeps {
-  codexOnly?: () => CodexOnly | undefined
+  codexOnly?: () => Scope | undefined
   engine: WakeEngine
   herdr: WakeHerdr
   /** tg-mcp's url and token now (core/wake/config.ts telegramTarget); null while Telegram is off or none is found. Read at each poll. */
@@ -197,11 +197,15 @@ export async function deliverLive(
   pane: string,
   text: string,
   timing: Timing,
-  policy?: CodexOnly,
+  policy?: Scope,
 ): Promise<RouteResult> {
   const agent = await herdr.agent(pane)
   if (!agent) throw new Error(`no agent runs in ${pane}`)
-  if (policy && blocked(policy, agent.kind, agent.session && readCard(agent.session)?.profile))
+  const card = policy && agent.session ? readCard(agent.session) : null
+  if (
+    policy &&
+    blocked(policy, agent.kind, { profile: card?.profile, category: card?.category, closed: policy.localClosed })
+  )
     return { retry: 300, note: unavailable }
   // A pi or agy session only ever gets here woken from its sleep (#178, #631): its own input box.
   if (agent.kind === 'pi' || agent.kind === AGY_AGENT) {
@@ -290,7 +294,7 @@ export function deliverTarget(
   target: RouteTarget,
   items: RouteItem[],
   opts: {
-    codexOnly?: (() => CodexOnly | undefined) | undefined
+    codexOnly?: (() => Scope | undefined) | undefined
     herdr: WakeHerdr
     wakePane: (target: RouteTarget) => Promise<WakeOutcome>
     /**
@@ -327,7 +331,7 @@ function deliverLocked(
   opts: {
     herdr: WakeHerdr
     wakePane: (target: RouteTarget) => Promise<WakeOutcome>
-    codexOnly?: (() => CodexOnly | undefined) | undefined
+    codexOnly?: (() => Scope | undefined) | undefined
     timing: Timing
     log: (text: string) => void
   },

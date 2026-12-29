@@ -34,6 +34,7 @@ import { run } from '../../adapters/process.ts'
 import { forgetProfilePane } from '../../adapters/profile-panes.ts'
 import { START_CANCELLED, type StartGate } from '../../adapters/start-gate.ts'
 import { cliWakeHerdr } from '../../adapters/wake-herdr.ts'
+import { blocked, scope, unavailable } from '../../core/agent-policy.ts'
 import { AGY_AGENT } from '../../core/agy.ts'
 import { CODEX_AGENT, codexHooksReview, isCodexSession } from '../../core/codex.ts'
 import { compactWindowTokens } from '../../core/compact.ts'
@@ -324,6 +325,7 @@ export function launchRunner({
   // With `nodes` the board's own spawn-agent is marked as its child, so it never asks the board back (#505).
   const launcherOf = (l: Launch): Launcher =>
     launcherFor(deps.cfg.launch, {
+      ...(deps.cfg.codexOnly && { restricted: true }),
       resume: !!l.resume,
       fork: !!l.fork,
       ...(nodesConfig(deps.cfg.nodes) !== null && { mark: true }),
@@ -387,6 +389,19 @@ export function launchRunner({
     }
     const launcher = launcherOf(l)
     if (aborted(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
+    if (deps.cfg.codexOnly && l.agent !== CODEX_AGENT) {
+      const profile = deps.profiles().list.find(p => p.id === l.profile && p.dir === l.profileDir)
+      if (
+        launcher.kind !== 'builtin' ||
+        blocked(scope(deps.cfg), l.agent, {
+          profile: profile?.id,
+          closed: profile?.closed,
+          category: l.category,
+          device: l.remote,
+        })
+      )
+        throw new LaunchError(unavailable, 'launcher')
+    }
     const r = await launcher.start(l, events(l))
     if (aborted(l)) throw new LaunchError(t('launch.err.dismissed'), 'other')
     if (l.codexFork) {

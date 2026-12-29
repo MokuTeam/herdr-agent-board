@@ -1,4 +1,4 @@
-import { blocked, defaultModel, unavailable } from '../core/agent-policy.ts'
+import { blocked, defaultModel, scope, unavailable } from '../core/agent-policy.ts'
 // spawn-agent: opens a new herdr tab, starts a Claude session in it, names it and hands it the
 // brief (services/launch/spawn-agent.ts). The board starts new sessions with it when config.json
 // sets no `launch.command`, and agents start other sessions with it (the board links the two by
@@ -307,8 +307,12 @@ try {
           p => p.closed && (requested.configDir ? p.dir === requested.configDir : p.id === requested.profile),
         )
         if (
-          blocked(cfg.codexOnly, requested.agent ?? 'claude', profile?.id) ||
-          (!boards && requested.lane !== profile?.id)
+          blocked(scope(cfg), requested.agent ?? 'claude', {
+            profile: profile?.id,
+            closed: profile?.closed,
+            category: requested.lane,
+            device: requested.device,
+          })
         )
           throw new Error(unavailable)
       }

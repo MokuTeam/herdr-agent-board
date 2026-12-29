@@ -179,8 +179,7 @@ async function giveUp(port: number, key: string): Promise<SwitchOutcome> {
 export async function runSwitch(c: SwitchCliContext): Promise<SwitchOutcome> {
   const parsed = parseSwitchArgs(c.words, c.target)
   if (!parsed.ok) return { ok: false, error: parsed.error }
-  if (!parsed.giveUp && blocked(c.cfg.codexOnly, parsed.to.agent, parsed.to.profile))
-    return { ok: false, error: unavailable }
+  if (!parsed.giveUp && blocked(c.cfg.codexOnly, parsed.to.agent)) return { ok: false, error: unavailable }
   // A node a master claimed: its sessions move only through the master's door, whose request runs
   // this command with BOARD_SWITCH_FROM_MASTER (server/routes/switch.ts).
   const master = process.env.BOARD_SWITCH_FROM_MASTER === '1' ? null : switchMaster(c.cfg)

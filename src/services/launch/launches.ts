@@ -11,7 +11,7 @@ import { isRecord } from '../../adapters/json-store.ts'
 import { pace } from '../../adapters/pacing.ts'
 import { findCommand } from '../../adapters/setup-facts.ts'
 import { linkSpawn } from '../../adapters/spawn-ledger.ts'
-import { blocked, defaultModel, unavailable } from '../../core/agent-policy.ts'
+import { blocked, defaultModel, scope, unavailable } from '../../core/agent-policy.ts'
 import { isAgyItem } from '../../core/agy.ts'
 import { CODEX_AGENT, isCodexSession } from '../../core/codex.ts'
 import { t } from '../../core/lang.ts'
@@ -391,7 +391,7 @@ export function createLaunches({
       const missing = await projectFolders(localNode).cwd(null)
       if (!missing.ok) return { ok: false, field: 'cwd', error: missing.why }
     }
-    const restriction = deps.cfg.codexOnly
+    const restriction = scope(deps.cfg)
     const fresh = !resume && !fork && !sessionId && !node?.exactSession && !codexFork && !agyFork
     if (restriction && isRecord(body) && fresh) {
       const isolated = body.profile && body.profile === restriction.isolatedProfile
@@ -434,9 +434,13 @@ export function createLaunches({
     if (restriction) {
       const l = r.launch
       if (
-        blocked(restriction, l.agent, l.profile) ||
-        (l.agent === CLAUDE_AGENT &&
-          (l.category !== l.profile || !deps.profiles().list.some(p => p.id === l.profile && p.closed)))
+        l.agent !== CODEX_AGENT &&
+        blocked(restriction, l.agent, {
+          profile: l.profile,
+          category: l.category,
+          closed: deps.profiles().list.some(p => p.id === l.profile && p.closed),
+          device: l.remote ?? (l.pin ? ('device' in l.pin ? l.pin.device : null) : undefined),
+        })
       )
         return { ok: false, field: 'agent', error: unavailable }
       if (fresh && l.agent === CODEX_AGENT && l.model === defaultModel) l.effort ??= 'low'

@@ -1,4 +1,4 @@
-import { blocked, resumeArgs, unavailable } from '../core/agent-policy.ts'
+import { blocked, resumeArgs, scope, unavailable } from '../core/agent-policy.ts'
 // `board`: how agents keep their card current. Prints one line, so a call costs next to nothing.
 //   board                    show this session's card
 //   board cat <id> [title]   set the category (lane); a new id with a title is added to the config
@@ -1313,7 +1313,9 @@ async function sendOnce(
   let plan = make(message)
   if ('error' in plan) return { code: 1, out: [], err: [plan.error] }
   let attachments: string[] | undefined
-  if (files.length && toItem(body, plan.target.key)?.closed) {
+  const recipientItem = config.codexOnly ? toItem(body, plan.target.key) : undefined
+  const held = blocked(scope(config), plan.target.agent, recipientItem)
+  if (files.length && (held || toItem(body, plan.target.key)?.closed)) {
     const msgErr = A.checkSendFilesMessage(message)
     if (msgErr) return { code: 1, out: [], err: [msgErr] }
     try {
@@ -1354,12 +1356,12 @@ async function sendOnce(
   }
   if (attachments) Object.assign(plan.entry, { attachments })
   const recipient = plan.target.key
-  if (config.codexOnly && blocked(config.codexOnly, plan.target.agent, toItem(body, recipient)?.profile)) {
-    addEntry(plan.entry)
-    return { code: 0, out: [`${unavailable} Message held.`], err: [] }
-  }
   // The one answering an address hears nothing of who it was; one writing to a closed session, that it is.
   const sent = answers ? () => 'ok · reply queued' : (line: string) => line + closedWarning(body, recipient, s.key)
+  if (held) {
+    addEntry(plan.entry)
+    return { code: 0, out: [sent(`${unavailable} Message held.`)], err: [] }
+  }
   if (urgent && !answers) {
     const [{ deliverUrgent }, { promptOf }] = await Promise.all([
       import('../adapters/send-urgent.ts'),
@@ -3109,7 +3111,16 @@ async function resume(): Promise<void> {
     env: process.env,
     home: homedir(),
   }
-  if (blocked(cfg.codexOnly, 'claude', resumeProfileOf(input).profile?.id)) throw new Error(unavailable)
+  if (cfg.codexOnly) {
+    const profile = resumeProfileOf(input).profile
+    const card = readCard(o.session)
+    if (
+      !card ||
+      card.profile !== profile?.id ||
+      blocked(scope(cfg), 'claude', { profile: profile?.id, closed: profile?.closed, category: card.category })
+    )
+      throw new Error(unavailable)
+  }
   const dir = resumeProfileOf(input).dir ?? resolveProfileDir(process.env.CLAUDE_CONFIG_DIR, input.home)
   const home = createClaudeHome(dir)
   // As on the card, the status line knows about a model change even before the next reply.
@@ -5893,7 +5904,7 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
       } else {
         allItems = await sessions()
       }
-      return findNotifyTarget(allItems, word, own, c.codexOnly)
+      return findNotifyTarget(allItems, word, own, scope(c))
     },
     sessionAgent: async key => {
       const { parseNodeKey } = await import('../core/node-key.ts')
@@ -6023,7 +6034,7 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
       return item ? handedParty(item, word) : null
     },
     findNotify: async word =>
-      (await import('../services/work-threads.ts')).findNotifyTarget(await closedItems(view), word, '', cfg.codexOnly),
+      (await import('../services/work-threads.ts')).findNotifyTarget(await closedItems(view), word, '', scope(cfg)),
   }
 }
 

@@ -1,4 +1,4 @@
-import { blocked, unavailable } from '../core/agent-policy.ts'
+import { blocked, scope, unavailable } from '../core/agent-policy.ts'
 // Runs the schedule (schedule-store.ts) in the board's process: when an entry is due, its text goes
 // into the session's prompt as "[board reminder] <text>", waking the session first when
 // herdr-wake put it to sleep. On time by default: a working session gets it queued into its turn.
@@ -652,7 +652,7 @@ export function startScheduler({
         }
         if (cfg.codexOnly && entry.kind !== 'sleep') {
           const recipient = onBoard.find(i => i.key === entry.key)
-          if (!recipient || blocked(cfg.codexOnly, recipient.agent, recipient.profile)) {
+          if (!recipient || blocked(scope(cfg), recipient.agent, recipient)) {
             if (entry.why !== unavailable)
               updateEntry(entry.id, e => ({ ...e, why: unavailable, pendingSince: e.pendingSince ?? now }))
             continue
@@ -918,7 +918,7 @@ export function startScheduler({
   ): Promise<void> {
     const continuation = entry.kind === CONTINUATION_KIND
     const now = Date.now()
-    if (cfg.codexOnly && entry.kind !== 'sleep' && (!item || blocked(cfg.codexOnly, item.agent, item.profile))) {
+    if (cfg.codexOnly && entry.kind !== 'sleep' && (!item || blocked(scope(cfg), item.agent, item))) {
       for (const due of [entry, ...more])
         updateEntry(due.id, e => ({
           ...e,

@@ -28,7 +28,7 @@ import { basename, join } from 'node:path'
 import { replaceFile } from '../../adapters/json-store.ts'
 import { nodeDir } from '../../adapters/node-store.ts'
 import { memAvailableMb } from '../../adapters/sysload.ts'
-import { blocked, type CodexOnly, unavailable } from '../../core/agent-policy.ts'
+import { blocked, type Scope, unavailable } from '../../core/agent-policy.ts'
 import { AGY_AGENT } from '../../core/agy.ts'
 import { CODEX_AGENT } from '../../core/codex.ts'
 import { type GitIdentity, identityOf } from '../../core/git-access.ts'
@@ -100,7 +100,7 @@ export type NodeLaunchAnswer =
   | { status: 503; body: { error: 'node' } }
 
 export interface NodeLaunchDeps {
-  codexOnly?: () => CodexOnly | undefined
+  codexOnly?: () => Scope | undefined
   node: () => NodeConfig | null
   /** The node's own launches.start, with the session id the master picked. */
   start: (
@@ -295,7 +295,7 @@ export function createNodeLaunch(d: NodeLaunchDeps): NodeLaunch {
     const restriction = d.codexOnly?.()
     if (
       restriction &&
-      blocked(restriction, r.agent || 'claude', profile?.closed && r.category === profile.id ? profile.id : null)
+      blocked(restriction, r.agent || 'claude', { profile: profile?.id, closed: profile?.closed, category: r.category })
     )
       return turn('profile', unavailable)
     if (needsClaudeProfile) {

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { blocked, resumeArgs } from '../src/core/agent-policy.ts'
+import { blocked, resumeArgs, scope } from '../src/core/agent-policy.ts'
 import { normalizeConfig } from '../src/core/categories.ts'
 import { parseArgs } from '../src/core/launch/spawn-args.ts'
 import { mergeProfiles, profileSet } from '../src/core/profiles.ts'
@@ -9,7 +9,11 @@ import type { Deps } from '../src/services/deps.ts'
 import { createLaunches } from '../src/services/launch/launches.ts'
 import { findNotifyTarget } from '../src/services/work-threads.ts'
 
-const codexOnly = { isolatedProfile: 'private', resume: ['aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'] }
+const codexOnly = {
+  isolatedDevice: 'mac',
+  isolatedProfile: 'private',
+  resume: ['aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'],
+}
 const args = ['--name', 'Имя % 1', '--cwd', '/work here']
 test('restricted default and explicit starts', () => {
   const opts = { codexOnly, subLanes: () => false }
@@ -43,8 +47,23 @@ test('resume override only for the configured id', () => {
   for (const other of ['bbbbbbbb-cccc-dddd-eeee-aaaaaaaaaaaa', 'cccccccc-dddd-eeee-aaaa-bbbbbbbbbbbb'])
     expect(resumeArgs(codexOnly, other)).toEqual(['resume', other])
   expect(resumeArgs(undefined, sid)).toEqual(['resume', sid])
-  expect(blocked(codexOnly, 'claude', 'private')).toBe(false)
-  expect(blocked(codexOnly, 'agy', 'private')).toBe(true)
+  const identity = { profile: 'private', closed: true, category: 'private', key: 'sid' }
+  const cfg = normalizeConfig({ codexOnly, node: { id: 'mac' }, profiles: [{ id: 'private', closed: true }] })
+  const policy = scope(cfg)
+  expect(blocked(policy, 'claude', identity)).toBe(false)
+  for (const stale of [
+    { category: 'elsewhere' },
+    { closed: false },
+    { profile: 'elsewhere' },
+    { device: 'other' },
+    { key: '@other:sid' },
+    { category: undefined },
+  ])
+    expect(blocked(policy, 'claude', { ...identity, ...stale })).toBe(true)
+  expect(blocked(scope({ ...cfg, profiles: [] }), 'claude', identity)).toBe(true)
+  expect(blocked(scope({ ...cfg, node: { id: 'elsewhere' } }), 'claude', identity)).toBe(true)
+  expect(blocked(codexOnly, 'claude', identity)).toBe(true)
+  expect(blocked(policy, 'agy', identity)).toBe(true)
 })
 test('notify reports unavailable, even with a Codex-like label', () => {
   const items = [{ key: 'pane-12', name: 'Codex', agent: 'claude', profile: 'default', pane: '12', status: 'done' }]
@@ -54,6 +73,8 @@ test('notify reports unavailable, even with a Codex-like label', () => {
 test('server placement requires both the isolated profile and lane for Claude', async () => {
   const cfg = normalizeConfig({
     codexOnly,
+    node: { id: 'mac' },
+    profiles: [{ id: 'private', closed: true }],
     launch: { codex: ['codex'] },
     categories: [
       { id: 'atlas', title: 'Atlas' },

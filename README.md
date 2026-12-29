@@ -1387,10 +1387,11 @@ Set `"codexOnly": {}` in each participating board's config.json, including every
 Leave it out to keep the existing launcher and routing. New sessions default to
 `gpt-6.3-astra` with low reasoning effort. Explicit starts of other agents are refused.
 An optional `isolatedProfile` names a closed Claude profile with its own matching lane.
+Set `isolatedDevice` to the ID of the node hosting it. Missing identity blocks the exception.
 Only use this exception on the computer that hosts that profile. For example,
 
 ```json
-{ "codexOnly": { "isolatedProfile": "private", "resume": ["aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"] } }
+{ "codexOnly": { "isolatedDevice": "mac", "isolatedProfile": "private", "resume": ["aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"] } }
 ```
 
 The optional `resume` list applies the same model and effort to those Codex conversation IDs

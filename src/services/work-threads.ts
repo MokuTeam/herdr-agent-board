@@ -1,4 +1,4 @@
-import { type CodexOnly, blocked as policyBlocked } from '../core/agent-policy.ts'
+import { blocked as policyBlocked, type Scope } from '../core/agent-policy.ts'
 // Threads (#379, core/work-threads.ts): a write, then the watchers told. Every write opens the
 // board's database itself, as `board time` does, so it is durable the moment the command prints ok,
 // with the board running or not (4.2).
@@ -299,18 +299,14 @@ export function findNotifyTarget(
   items: readonly unknown[],
   word: string,
   own = '',
-  policy?: CodexOnly,
+  policy?: Scope,
 ): NotifyTarget | null {
   const hit = resolveTarget(targetsOf(items, own), word, own)
   if (hit && 'error' in hit) throw new ThreadError('ambiguous', hit.error)
   if (!hit) return null
   const item = items.find(i => isRecord(i) && i.key === hit.target.key)
   return {
-    ...(policyBlocked(
-      policy,
-      hit.target.agent,
-      isRecord(item) && typeof item.profile === 'string' ? item.profile : null,
-    ) && { unavailable: true }),
+    ...(policyBlocked(policy, hit.target.agent, isRecord(item) ? item : null) && { unavailable: true }),
     ...paneTerminal(hit.target.key, isRecord(item) && item.terminal),
     key: hit.target.key,
     name: hit.target.name,
@@ -360,30 +356,20 @@ function notifySessions(
   head: ThreadHead,
   entry: ThreadEntry,
   targets: readonly NotifyTarget[],
-): { told: string[]; delivered: SessionParty[]; failed: SessionParty[] } {
-  if (!targets.length) return { told: [], delivered: [], failed: [] }
+): { told: string[]; delivered: SessionParty[]; covered: SessionParty[]; failed: SessionParty[] } {
+  if (!targets.length) return { told: [], delivered: [], covered: [], failed: [] }
   const schedule = ctx.schedule ?? fileSchedule
   const text = notifyLine(head, entry)
   const told: string[] = []
   const delivered: SessionParty[] = []
+  const covered: SessionParty[] = []
   const failed: SessionParty[] = []
   for (const t of targets) {
     const party: SessionParty = { kind: 'session', key: t.key, name: t.name }
     try {
-      if (t.unavailable) {
-        schedule.add({
-          key: t.key,
-          name: t.name,
-          text,
-          at: ctx.now,
-          next: ctx.now,
-          by: NOTIFY_BY,
-          from: { ...EVENT_FROM },
-        })
-        failed.push(party)
-        continue
-      }
-      const targetKey = ctx.resolveKey ? ctx.resolveKey(t.key) : t.key
+      // A blocked notification stays bound to its original key. Record queue coverage so
+      // a watch cannot enqueue the same entry again, even after the restriction is lifted.
+      const targetKey = !t.unavailable && ctx.resolveKey ? ctx.resolveKey(t.key) : t.key
       const idle = t.day ? !canSendNowAgent(t.agent) : waitsUntilFree(t)
       schedule.add({
         key: targetKey,
@@ -399,13 +385,17 @@ function notifySessions(
         ...(idle && { idle: true }),
         ...(entry.set?.verdict && { verdictOf: head.id }),
       })
-      told.push(t.key)
-      delivered.push(party)
+      if (t.unavailable) failed.push(party)
+      else {
+        told.push(t.key)
+        delivered.push(party)
+      }
+      covered.push(party)
     } catch {
       failed.push(party)
     }
   }
-  return { told, delivered, failed }
+  return { told, delivered, covered, failed }
 }
 
 // ------------------------------------------------------------------ writes
@@ -440,7 +430,7 @@ export function newThread(ctx: ThreadsCtx, input: NewThreadInput): Written {
   const same = ref ? sameRefOpen(ctx, ref, lane, id) : undefined
   const direct = notifySessions(ctx, done.head, done.entry, targets)
   const entry: ThreadEntry = direct.delivered.length ? { ...done.entry, notified: direct.delivered } : done.entry
-  if (direct.delivered.length) setNotified(ctx.db, done.entry.id, direct.delivered)
+  if (direct.covered.length) setNotified(ctx.db, done.entry.id, direct.covered)
   const watched = tellWatchers(ctx, [done.head])
   return {
     head: done.head,
@@ -833,7 +823,7 @@ export function postEntry(ctx: ThreadsCtx, head: ThreadHead, input: PostInput): 
   const entry: ThreadEntry = direct.delivered.length
     ? { ...done.written.entry, notified: direct.delivered }
     : done.written.entry
-  if (direct.delivered.length) setNotified(ctx.db, done.written.entry.id, direct.delivered)
+  if (direct.covered.length) setNotified(ctx.db, done.written.entry.id, direct.covered)
   const directOwnerTarget =
     input.directOwner && !input.noDirect && isOwnerPostContent(entry)
       ? (() => {

@@ -1,4 +1,4 @@
-import { blocked as policyBlocked, unavailable } from '../../core/agent-policy.ts'
+import { blocked as policyBlocked, scope, unavailable } from '../../core/agent-policy.ts'
 // Calls from nodes (#508, docs/design/nodes 5, 6.2, 10 item 5 and "Trust"): for each online link
 // (services/nodes/links.ts) the master holds the node's `GET /api/node/uplink` open, takes each call
 // its sessions made and posts the result back (services/node/uplink.ts is the node's side).
@@ -611,12 +611,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
 
   async function ownNotify(id: string, profile: string | null, word: string) {
     const { findNotifyTarget } = await import('../work-threads.ts')
-    return findNotifyTarget(
-      ownItems(id, profile),
-      word,
-      nodesConfig(o.cfg.nodes, hostname())?.id ?? '',
-      o.cfg.codexOnly,
-    )
+    return findNotifyTarget(ownItems(id, profile), word, nodesConfig(o.cfg.nodes, hostname())?.id ?? '', scope(o.cfg))
   }
 
   /** What of a node's commands a closed session keeps: its own card, reminders, threads and messages. */
@@ -1049,7 +1044,9 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
     const make = (msg: string) => planSend({ targets, to, message: msg, from, own, now })
     let plan = make(parsed.message)
     if ('error' in plan) return failed(plan.error)
-    const incoming = parsed.files.length && o.find(plan.target.key)?.closed
+    const recipient = o.find(plan.target.key)
+    const held = policyBlocked(scope(o.cfg), plan.target.agent, recipient)
+    const incoming = parsed.files.length && (held || recipient?.closed)
     let attachments: string[] | undefined
     if (parsed.files.length) {
       if (!incoming && plan.target.device === id) {
@@ -1086,11 +1083,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
       }
       if ('error' in plan) return failed(plan.error)
     }
-    if (o.cfg.codexOnly && policyBlocked(o.cfg.codexOnly, plan.target.agent, o.find(plan.target.key)?.profile)) {
-      addEntry(plan.entry)
-      return { code: 0, out: [`${unavailable} Message held.`], err: [] }
-    }
-    if (parsed.now) {
+    if (parsed.now && !held) {
       const [{ deliverUrgent }, { promptOf }] = await Promise.all([
         import('../../adapters/send-urgent.ts'),
         import('../../core/schedule-rules.ts'),
@@ -1121,7 +1114,15 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
     } catch (err) {
       return failed(`the board could not take the message: ${messageOf(err)}`)
     }
-    return { code: 0, out: [answers ? 'ok · reply queued' : plan.line], err: [] }
+    const warning =
+      held && recipient?.closed && !shut
+        ? ' · note: the recipient is in a closed profile. Name no other lane, client or session.'
+        : ''
+    return {
+      code: 0,
+      out: [answers ? 'ok · reply queued' : held ? `${unavailable} Message held.${warning}` : plan.line],
+      err: [],
+    }
   }
 
   /**
@@ -1635,7 +1636,7 @@ export function createUplinkRunner(o: UplinkRunnerOptions): UplinkRunner {
   async function findNotify(word: string) {
     const { findNotifyTarget } = await import('../work-threads.ts')
     const own = nodesConfig(o.cfg.nodes, hostname())?.id ?? ''
-    return findNotifyTarget(visibleItems(), word, own, o.cfg.codexOnly)
+    return findNotifyTarget(visibleItems(), word, own, scope(o.cfg))
   }
 
   /** An entry of a shared thread, sent by this board as `board thread` on this computer has it sent (#394). */
