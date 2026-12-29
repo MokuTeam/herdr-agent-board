@@ -6,6 +6,7 @@ import type { BoardCategory, BoardDevice } from '../../../src/core/payload.ts'
 import type { ColumnId, Item } from '../../../src/core/types.ts'
 import { type LanePicks, laneShown, pickedSubs, pinnedLanes } from './lane-picks.ts'
 import { profileShown } from './profiles.ts'
+import { cardLabel } from './thread-label.ts'
 
 export type CategoryLook = { id: string; title: string; color: string }
 
@@ -40,6 +41,7 @@ export function deviceLanes(
 }
 
 export interface ViewOptions {
+  matchingThreads?: ReadonlySet<string>
   query: string
   /** Show sessions asleep in the idle column. */
   sleepers: boolean
@@ -59,14 +61,23 @@ export interface ViewOptions {
  */
 export function visibleItems(
   items: Item[],
-  { query, sleepers, categories, categoryOf, profile = 'all', archiving, subOf: subOfItem }: ViewOptions,
+  {
+    matchingThreads,
+    query,
+    sleepers,
+    categories,
+    categoryOf,
+    profile = 'all',
+    archiving,
+    subOf: subOfItem,
+  }: ViewOptions,
 ): Item[] {
   const q = query.trim().toLowerCase()
   return items.filter(it => {
     if (archiving?.has(it.key)) return false
     if (!sleepers && it.sleeping && it.column === 'idle' && !it.favorite) return false
     if (!profileShown(profile, it)) return false
-    if (!q) return true
+    if (!q || matchingThreads?.has(it.key)) return true
     const title = categoryInfo(categories, categoryOf(it)).title
     // Its sub-lane's title (#1251), only while sub-lanes are on and it has one.
     const sub = subOfItem?.(it)
@@ -86,7 +97,7 @@ export function visibleItems(
       title,
       subTitle,
       ...helping,
-    ].some(v => v && String(v).toLowerCase().includes(q))
+    ].some(v => v && cardLabel(String(v)).toLowerCase().includes(q))
   })
 }
 
@@ -213,6 +224,7 @@ export interface BoardShape {
 
 interface IdleView {
   idleCollapsed: boolean
+  matchingThreads?: ReadonlySet<string>
   query: string
   column: ColumnId | null
   open: string | null

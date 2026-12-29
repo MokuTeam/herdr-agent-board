@@ -5,6 +5,7 @@ import { type ReactNode, useState } from 'react'
 import type { Party } from '../../../../src/core/work-threads.ts'
 import { useThreadsContext } from '../../hooks/useThreads.tsx'
 import { useT } from '../../i18n/I18nProvider.tsx'
+import { cardLabel, threadLabel } from '../../models/thread-label.ts'
 import { COLUMN_COLORS } from '../../models/toolbar.ts'
 import {
   chipsOf,
@@ -55,7 +56,7 @@ export function WhoChip({ party, plain = false }: { party: Party | null; plain?:
     return (
       <span className={classNames('wt-who', !item && 'gone')} title={item ? undefined : t('wt.goneSession')}>
         {dot}
-        {name}
+        {cardLabel(name)}
       </span>
     )
   return (
@@ -70,7 +71,7 @@ export function WhoChip({ party, plain = false }: { party: Party | null; plain?:
       }}
     >
       {dot}
-      {name}
+      {cardLabel(name)}
     </button>
   )
 }
@@ -82,7 +83,7 @@ export function KeyLink({ k, onOpen }: { k: string; onOpen?: (key: string) => vo
   return (
     <a
       className="wt-keylink"
-      href={`#thread=${encodeURIComponent(k)}`}
+      href={`#thread=${encodeURIComponent(threadLabel(k))}`}
       title={t('wt.openThread')}
       onClick={e => {
         e.preventDefault()
@@ -95,7 +96,7 @@ export function KeyLink({ k, onOpen }: { k: string; onOpen?: (key: string) => vo
       onPointerUp={e => e.stopPropagation()}
       onKeyDown={e => e.stopPropagation()}
     >
-      {k}
+      {threadLabel(k)}
     </a>
   )
 }
@@ -103,12 +104,12 @@ export function KeyLink({ k, onOpen }: { k: string; onOpen?: (key: string) => vo
 /** Plain text with the known thread keys in it as links; text as it is while threads are off. */
 export function KeyText({ text, onOpen }: { text: string; onOpen?: (key: string) => void }): ReactNode {
   const threads = useThreadsContext()
-  if (!threads?.known.size) return text
+  if (!threads?.known.size) return threadLabel(text)
   let at = 0
   return keyParts(text, threads.known).map(p => {
     const from = at
     at += typeof p === 'string' ? p.length : p.key.length
-    return typeof p === 'string' ? p : <KeyLink key={from} k={p.key} {...(onOpen && { onOpen })} />
+    return typeof p === 'string' ? threadLabel(p) : <KeyLink key={from} k={p.key} {...(onOpen && { onOpen })} />
   })
 }
 
@@ -129,7 +130,7 @@ export function CardThreadChips({ session }: { session: string }) {
           key={r.id}
           type="button"
           className="wt-chip"
-          title={`${r.title} · ${statusWord(r.status, t)}`}
+          title={`${cardLabel(r.title)} · ${statusWord(r.status, t)}`}
           onClick={e => {
             e.stopPropagation()
             threads.open(r.key)
@@ -139,7 +140,7 @@ export function CardThreadChips({ session }: { session: string }) {
           onKeyDown={e => e.stopPropagation()}
         >
           <StatusDot status={r.status} />
-          {r.key}
+          {threadLabel(r.key)}
         </button>
       ))}
       {more > 0 && (
@@ -183,12 +184,12 @@ export function MiniRow({
       <StatusDot status={row.status} />
       <span className="wt-row-main">
         <span className="wt-row-top">
-          <code className="wt-key">{row.key}</code>
-          <span className="wt-row-title">{row.title}</span>
+          <code className="wt-key">{threadLabel(row.key)}</code>
+          <span className="wt-row-title">{cardLabel(row.title)}</span>
         </span>
         {last && (
           <span className="wt-row-bottom">
-            <span className="wt-row-last">{last}</span>
+            <span className="wt-row-last">{threadLabel(last)}</span>
           </span>
         )}
       </span>

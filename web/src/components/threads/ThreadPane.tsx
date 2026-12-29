@@ -15,6 +15,7 @@ import { useT } from '../../i18n/I18nProvider.tsx'
 import type { ThreadLine } from '../../models/team.ts'
 import type { Quote } from '../../models/team-chat.ts'
 import { confirmError, ownerPost } from '../../models/team-confirm.ts'
+import { cardLabel, threadLabel } from '../../models/thread-label.ts'
 import { entryOfMessage, type OutMessage } from '../../models/thread-outbox.ts'
 import { offerPeers, outWord, sendable, sentToast, shareStateOf } from '../../models/work-share.ts'
 import {
@@ -401,8 +402,8 @@ function ThreadBody({ view, active = true, onOpen, onBack, files }: ThreadPanePr
           </button>
         </div>
         <h3 className="wt-title">
-          <code>{head.key}</code>
-          {head.title}
+          <code>{threadLabel(head.key)}</code>
+          {cardLabel(head.title)}
         </h3>
         <div className="wt-pills">
           <label className="wt-status" style={{ '--c': statusColor(head.status) }} title={t('wt.statusHint')}>
@@ -445,11 +446,11 @@ function ThreadBody({ view, active = true, onOpen, onBack, files }: ThreadPanePr
               <option value="">{t('wt.nobody')}</option>
               {head.assignee?.kind === 'session' &&
                 !sessions.some(i => i.key === (head.assignee as { key: string }).key) && (
-                  <option value={head.assignee.key}>{head.assignee.name}</option>
+                  <option value={head.assignee.key}>{cardLabel(head.assignee.name)}</option>
                 )}
               {sessions.map(i => (
                 <option key={i.key} value={i.key}>
-                  {i.name}
+                  {cardLabel(i.name)}
                 </option>
               ))}
               {assigned?.kind === 'peer' && !offerTo.some(p => p.peer === assigned.peer) && (

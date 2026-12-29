@@ -22,6 +22,7 @@ import {
   listenForThreadOpens,
   sectionsOf,
   stateLines,
+  threadHref,
   threadInHash,
 } from '../../web/src/models/work-threads.ts'
 import { type Board, BoardContext } from '../../web/src/state/BoardProvider.tsx'
@@ -529,4 +530,26 @@ test('#1192 ThreadPane shows notified sessions on message and status-only entrie
   expect(html).toContain('<span class="wt-notified">notified: atlas-master, anna</span>')
   // Entry 3 renders both a status notice and a message bubble; notified appears only once (on the message).
   expect(html.match(/notified: atlas-master<\/span>/g)).toHaveLength(1)
+})
+
+test('#1749: old and new cards show inDrive and both link spellings reach the stored key', () => {
+  for (const n of [55, 101]) {
+    const key = `ndrive-${n}`
+    const label = `inDrive-${n}`
+    const rows = [row({ key, status: 'doing', assignee: mapper })]
+    const html = render(card({ key: MAPPER, name: 'ndrive-18 · разбор', doing: key }), board(), threads(rows))
+    expect(html).toContain('inDrive-18 · разбор')
+    expect(html).toContain(`>${label}</button>`)
+    expect(html).toContain(`href="#thread=${label}"`)
+    expect(html).not.toContain(key)
+    expect(keyParts(`/x/${key} my-${key}`, new Set([key]))).toEqual([`/x/${key} my-${key}`])
+    expect(threadHref(key, 'https://board')).toBe(`https://board/#thread=${label}`)
+    for (const query of [key, label]) {
+      expect(threadInHash(`#thread=${query}`)).toBe(key)
+      expect(sectionsOf(rows, { lane: null, query })[0]?.rows).toEqual(rows)
+      expect(keyParts(`${query} конец`, new Set([key]))).toEqual([{ key }, ' конец'])
+    }
+  }
+  expect(render(card({ key: MAPPER, name: 'ndrive · скрипт' }), board())).toContain('inDrive · скрипт')
+  expect(threadHref('other-1', '')).toBe('/#thread=other-1')
 })

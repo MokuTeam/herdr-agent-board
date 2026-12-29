@@ -33,6 +33,7 @@ import {
 import { deskPage, remotePage } from './remote-page.ts'
 import { itemAgyFork } from './sheet.ts'
 import { switchTargetsOf } from './switch.ts'
+import { cardLabel } from './thread-label.ts'
 
 export const LONG_PRESS_MS = 480
 export const SLOP = 9 // px a finger may wander before a long press becomes a scroll
@@ -374,7 +375,7 @@ function forCard(board: BoardMenuDeps, key: string, it: Item, el: Element, at: P
       if (what === 'col') return void board.do.move(key, { column: arg })
       if (what === 'copy') {
         const values: Record<string, string | null | undefined> = {
-          name: it.name,
+          name: cardLabel(it.name),
           cwd: it.cwd,
           session: it.session,
           pane: it.pane,

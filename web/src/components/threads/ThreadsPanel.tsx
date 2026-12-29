@@ -10,6 +10,7 @@ import { useThreadOutbox } from '../../hooks/useThreadOutbox.ts'
 import { useThreadsContext, useThreadView } from '../../hooks/useThreads.tsx'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import { type PointerSample, project, reducedMotion, Spring, velocityOf } from '../../models/spring.ts'
+import { cardLabel, threadLabel } from '../../models/thread-label.ts'
 import {
   type ListFilter,
   laneMenu,
@@ -137,8 +138,8 @@ function Row({ row, active, onOpen }: { row: ThreadRow; active: boolean; onOpen(
       <StatusDot status={row.status} />
       <span className="wt-row-main">
         <span className="wt-row-top">
-          <code className="wt-key">{row.key}</code>
-          <span className="wt-row-title">{row.title}</span>
+          <code className="wt-key">{threadLabel(row.key)}</code>
+          <span className="wt-row-title">{cardLabel(row.title)}</span>
           {row.children.all > 0 && (
             <span className="wt-rollup">{t('wt.rollup', { done: row.children.done, all: row.children.all })}</span>
           )}
@@ -148,9 +149,9 @@ function Row({ row, active, onOpen }: { row: ThreadRow; active: boolean; onOpen(
           <span className="wt-row-bottom">
             {row.assignee && <WhoChip party={row.assignee} plain />}
             <span className="wt-row-last">
-              {row.parentKey && t('wt.inParent', { key: row.parentKey })}
+              {row.parentKey && t('wt.inParent', { key: threadLabel(row.parentKey) })}
               {row.parentKey && last && ' · '}
-              {last}
+              {threadLabel(last)}
             </span>
           </span>
         )}

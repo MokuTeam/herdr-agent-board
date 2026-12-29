@@ -1,3 +1,4 @@
+import { threadLabel } from './thread-label.ts'
 // Thread keys in drawn text as links (#392, docs/design/threads 8): the text nodes of an element
 // (a bubble's Markdown) get each known key wrapped in a link to #thread=<key>, which the page opens
 // in the threads panel (hooks/useThreadLinks.ts). Text in links, code and buttons is left alone.
@@ -24,8 +25,8 @@ export function linkKeys(root: Element, known: ReadonlySet<string>): number {
       else {
         const a = doc.createElement('a')
         a.className = 'wt-keylink'
-        a.href = `#thread=${encodeURIComponent(p.key)}`
-        a.textContent = p.key
+        a.href = `#thread=${encodeURIComponent(threadLabel(p.key))}`
+        a.textContent = threadLabel(p.key)
         frag.append(a)
         wrapped++
       }

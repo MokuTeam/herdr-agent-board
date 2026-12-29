@@ -11,7 +11,9 @@ import { catOf, colOf, deviceLanes, subOf, visibleItems } from '../models/board-
 import { deviceShown, pickedDevice } from '../models/devices.ts'
 import { pendingLaunches, placeholderOf } from '../models/launch.ts'
 import { pickedProfile, profileShown } from '../models/profiles.ts'
+import { threadLabel } from '../models/thread-label.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
+import { useThreadsContext } from './useThreads.tsx'
 
 export interface BoardView {
   visible: Item[]
@@ -34,6 +36,7 @@ export const launchesOnTheirWay = (
 ): LaunchView[] => (data ? pendingLaunches(data.launches, launched, data.items, now) : [])
 
 export function useBoardView(): BoardView {
+  const rows = useThreadsContext()?.rows
   const { data, ui, now } = useBoardContext()
   const { query, sleepers, moves, launched, archiving, column } = ui
   const profile = pickedProfile(ui.profile, data?.profiles)
@@ -42,7 +45,28 @@ export function useBoardView(): BoardView {
     const categoryOf = (item: Item): string => catOf(moves, item)
     const subOfItem = (item: Item): string => subOf(moves, item)
     if (!data) return { visible: [], categoryOf, subOf: subOfItem, anyProfile: [], anyDevice: [], lanes: [] }
-    const options = { query, sleepers, categories: data.categories, categoryOf, archiving, subOf: subOfItem }
+    const matchingThreads = new Set<string>()
+    const needle = query.trim().toLowerCase()
+    if (needle && rows) {
+      for (const r of rows) {
+        if (
+          r.assignee?.kind === 'session' &&
+          r.status !== 'done' &&
+          r.status !== 'dropped' &&
+          threadLabel(r.key).toLowerCase().includes(needle)
+        )
+          matchingThreads.add(r.assignee.key)
+      }
+    }
+    const options = {
+      matchingThreads,
+      query,
+      sleepers,
+      categories: data.categories,
+      categoryOf,
+      archiving,
+      subOf: subOfItem,
+    }
     const onTheirWay = launchesOnTheirWay(data, launched, now).map(placeholderOf)
     const anyProfileHere = visibleItems(data.items, options).concat(onTheirWay)
     const anyDevice =
@@ -57,5 +81,5 @@ export function useBoardView(): BoardView {
     const visible = column ? all.filter(it => colOf(moves, it) === column) : all
     const lanes = deviceLanes(data.categories, data.devices, device, all, categoryOf)
     return { visible, categoryOf, subOf: subOfItem, anyProfile, anyDevice, lanes }
-  }, [data, query, sleepers, profile, device, moves, launched, now, archiving, column])
+  }, [data, rows, query, sleepers, profile, device, moves, launched, now, archiving, column])
 }

@@ -1,3 +1,4 @@
+import { cardLabel, threadLabel } from '../models/thread-label.ts'
 // A session's card: its name, age and alarm, what it works on, said or asks, its helpers at work
 // and the sessions it works with, and its buttons. A session asleep in the idle column is one line.
 // Motion and dragging are the board's (hooks/useFlip.ts, hooks/useCardDrag.ts); the card only says
@@ -227,7 +228,8 @@ function CardTop({ item, node }: { item: Item; node: NodeLook | null }) {
   const renamed = item.name !== item.autoName && !!item.autoName
   // Its code (#1642), in the tooltip: what a closed profile's session calls it.
   const was =
-    [renamed ? t('rename.was', { name: item.autoName }) : '', item.code].filter(Boolean).join('\n') || undefined
+    [renamed ? t('rename.was', { name: cardLabel(item.autoName) }) : '', item.code].filter(Boolean).join('\n') ||
+    undefined
   const status = item.projectMasterOffline
     ? t('status.no-pane')
     : item.dayAway
@@ -241,7 +243,7 @@ function CardTop({ item, node }: { item: Item; node: NodeLook | null }) {
         <span className={`dot ${item.column}`} style={{ '--c': COLUMN_COLORS[item.column] }} />
       )}
       <ProviderMark item={item} />
-      <CardName name={item.name} was={was} />
+      <CardName name={cardLabel(item.name)} was={was} />
       {/* A favorite: a quiet star by the name. */}
       {item.favorite && (
         <span className="favorite" title={t('card.favorite')}>
@@ -383,7 +385,7 @@ function CardBody({ item, launch, folding }: { item: Item; launch: LaunchSlots |
     </div>
   ) : words.asked ? (
     <div className="what">
-      <span className="you">{t('card.you')}</span> {words.asked}
+      <span className="you">{t('card.you')}</span> {threadLabel(words.asked)}
     </div>
   ) : null
   const wait = item.column === 'ext' && (
@@ -486,7 +488,7 @@ function CardRest({ item, launch }: { item: Item; launch: LaunchSlots | undefine
   const stuck = cardStuck(item, data?.schedules ?? [], now, t)
   return (
     <>
-      {words.said && <div className="said">{words.said}</div>}
+      {words.said && <div className="said">{threadLabel(words.said)}</div>}
       {promptHeld && (
         <div className="now bg-task stuck prompt-held" title={promptHeld.tooltip}>
           <ClockGlyph />

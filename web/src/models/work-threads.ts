@@ -15,6 +15,7 @@ import {
   type ThreadStatus,
 } from '../../../src/core/work-threads.ts'
 import type { MenuEntry } from './menu-model.ts'
+import { storedThreadKey, threadLabel } from './thread-label.ts'
 import { COLUMN_COLORS } from './toolbar.ts'
 
 export type { ThreadEntryView, ThreadRow, ThreadStatus, ThreadView } from '../../../src/core/work-threads.ts'
@@ -53,7 +54,7 @@ export function sectionsOf(rows: readonly ThreadRow[], f: ListFilter): { id: Sec
   const shown = rows.filter(r => {
     if (f.lane && r.lane !== f.lane) return false
     if (!words.length) return true
-    const hay = `${r.key} ${r.title} ${r.summary} ${r.waitingOn} ${nameOf(r.assignee)}`.toLowerCase()
+    const hay = threadLabel(`${r.key} ${r.title} ${r.summary} ${r.waitingOn} ${nameOf(r.assignee)}`).toLowerCase()
     return words.every(w => hay.includes(w))
   })
   return SECTIONS.map(id => ({
@@ -123,7 +124,7 @@ export function sessionThreads(rows: readonly ThreadRow[], session: string): Thr
 /** The thread a page was opened for: #thread=<key>, or null. */
 export function threadInHash(hash: string): string | null {
   const key = new URLSearchParams(hash.slice(1)).get('thread')?.toLowerCase() ?? ''
-  return THREAD_KEY.test(key) ? key : null
+  return THREAD_KEY.test(key) ? storedThreadKey(key) : null
 }
 
 /** A thread the board was asked to show (the stream's `thread-open`); `n` tells two asks apart. */
@@ -137,7 +138,7 @@ export function threadOpenOf(data: unknown): string | null {
   try {
     const v: unknown = JSON.parse(String(data))
     if (typeof v !== 'object' || v === null || !('key' in v) || typeof v.key !== 'string') return null
-    return THREAD_KEY.test(v.key) ? v.key : null
+    return THREAD_KEY.test(storedThreadKey(v.key)) ? storedThreadKey(v.key) : null
   } catch {
     return null
   }
@@ -173,20 +174,22 @@ export function boardLinkOf(
 }
 
 /** The thread's address on this page, as `board thread link` prints it (8). */
-export const threadHref = (key: string, origin: string): string => `${origin}/#thread=${encodeURIComponent(key)}`
+export const threadHref = (key: string, origin: string): string =>
+  `${origin}/#thread=${encodeURIComponent(threadLabel(key))}`
 
 /** Text cut into plain parts and the known thread keys in it, which become links. */
 export function keyParts(text: string, known: ReadonlySet<string>): (string | { key: string })[] {
   if (!known.size) return [text]
   const out: (string | { key: string })[] = []
   let at = 0
-  for (const m of text.matchAll(KEY_IN_TEXT)) {
-    const key = m[1] as string
+  for (const m of text.matchAll(new RegExp(KEY_IN_TEXT.source, 'gi'))) {
+    const raw = m[1] as string
+    const key = storedThreadKey(raw)
     if (!known.has(key)) continue
     const i = m.index ?? 0
     if (i > at) out.push(text.slice(at, i))
     out.push({ key })
-    at = i + key.length
+    at = i + raw.length
   }
   if (at < text.length) out.push(text.slice(at))
   return out.length ? out : [text]
