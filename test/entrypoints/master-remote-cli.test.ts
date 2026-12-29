@@ -321,16 +321,16 @@ describe('master CLI acting on node sessions (#930)', () => {
 
       const archives = board.requests.filter(r => r.method === 'POST' && r.path === '/api/archive')
       expect(archives.map(r => r.body)).toEqual([
-        { op: 'archive', keys: [`@${LAPTOP}:${NODE_SID}`], immediate: true },
-        { op: 'archive', keys: [`@${LAPTOP}:${SHARED_NODE_SID}`], immediate: true },
-        { op: 'archive', keys: [`@${LAPTOP}:${NODE_SID}`], immediate: true },
-        { op: 'archive', keys: [`@${LAPTOP}:${NODE_SID}`], immediate: true },
-        { op: 'archive', keys: [`@${LAPTOP}:${NODE_SID}`], immediate: true },
-        { op: 'archive', keys: [`@${LAPTOP}:${NODE_SID}`], immediate: true },
-        { op: 'archive', keys: [`@${LAPTOP}:${NODE_SID}`], immediate: true },
-        { op: 'archive', keys: [`@${LAPTOP}:${NODE_SID}`], immediate: true },
-        { op: 'archive', keys: [NODE_PANE_KEY], immediate: true },
-        { op: 'archive', keys: [`@${LAPTOP}:${UNICODE_SID}`], immediate: true },
+        { op: 'archive', keys: [`@${LAPTOP}:${NODE_SID}`], immediate: true, by: 'agent' },
+        { op: 'archive', keys: [`@${LAPTOP}:${SHARED_NODE_SID}`], immediate: true, by: 'agent' },
+        { op: 'archive', keys: [`@${LAPTOP}:${NODE_SID}`], immediate: true, by: 'agent' },
+        { op: 'archive', keys: [`@${LAPTOP}:${NODE_SID}`], immediate: true, by: 'agent' },
+        { op: 'archive', keys: [`@${LAPTOP}:${NODE_SID}`], immediate: true, by: 'agent' },
+        { op: 'archive', keys: [`@${LAPTOP}:${NODE_SID}`], immediate: true, by: 'agent' },
+        { op: 'archive', keys: [`@${LAPTOP}:${NODE_SID}`], immediate: true, by: 'agent' },
+        { op: 'archive', keys: [`@${LAPTOP}:${NODE_SID}`], immediate: true, by: 'agent' },
+        { op: 'archive', keys: [NODE_PANE_KEY], immediate: true, by: 'agent' },
+        { op: 'archive', keys: [`@${LAPTOP}:${UNICODE_SID}`], immediate: true, by: 'agent' },
       ])
     } finally {
       board.stop()

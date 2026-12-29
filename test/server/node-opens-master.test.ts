@@ -215,8 +215,8 @@ describe('master board URL link propagation and nodeMaster payload (#744)', () =
       },
     })
     const { url } = await serveBoard(box, { language: 'en' }, PAIR_ENV)
-    const p = await boardJson(url)
-    expect(p.nodeMaster).toBeUndefined()
-    expect(p.items.length).toBe(3)
+    // The first answer may come before the first look at herdr, marked stale and with no sessions.
+    await waitUntil(async () => (await boardJson(url)).items.length === 3)
+    expect((await boardJson(url)).nodeMaster).toBeUndefined()
   })
 })
