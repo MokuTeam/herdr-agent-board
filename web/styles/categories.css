@@ -197,12 +197,12 @@ body.dragging .sub-group.sub-empty .sub-head { opacity: 0.6; }
 }
 
 /* The address and disclosure stay together while the two recipients share a column. */
-.cats-body { container-type: inline-size; }
+.cats-body { container: categories / inline-size; }
 .cat-role-hint { margin: 0 0 15px; color: var(--label-2); font-size: 12px; line-height: 1.45; }
 .cat-highlight > .cat-line { box-shadow: inset 0 0 0 1.5px var(--accent); background: color-mix(in srgb,var(--accent) 14%, transparent); }
 .cat-line { padding-block: 9px; align-items: flex-start; }
 .cat-line .handle { height: 26px; flex: none; }
-.cat-identity { width: 32%; min-width: 0; margin-right: 10px; }
+.cat-identity { min-width: 0; margin-right: 10px; }
 .cat-identity .cat-summary { height: 26px; min-height: 26px; gap: 5px; width: 100%; padding-right: 0; }
 .cat-identity .cat-summary strong { min-width: 0; }
 .cat-address { border: 0; padding: 2px 0; color: var(--accent); background: none; display: flex; align-items: center; gap: 5px; font: 500 12px var(--font); min-width: 0; max-width: 100%; }
@@ -242,10 +242,31 @@ body.dragging .sub-group.sub-empty .sub-head { opacity: 0.6; }
 .cat-role-undo { position: sticky; z-index: 3; bottom: 4px; margin: 12px 0 0; display: flex; justify-content: space-between; align-items: center; background: var(--panel-float); box-shadow: var(--shadow-lift); padding: 8px 14px; border: 1px solid var(--separator); border-radius: 10px; font-size: 13px; }
 .cat-role-undo span { overflow-wrap: anywhere; }
 .cat-role-undo button { background: none; color: var(--accent); border: 0; font: 600 13px var(--font); min-height: 30px; }
-@container (max-width: 445px) {
+/* Keep the original column as a minimum. The title can grow into unused space,
+   and the address can also use the second row unless a backup occupies it. */
+@container categories (width > 445px) {
+  .cat-line {
+    display: grid;
+    container-type: inline-size;
+    grid-template-columns: 26px minmax(calc(32% + 10px), max-content) 1fr auto;
+    grid-template-rows: 26px auto;
+  }
+  .cat-identity { display: contents; }
+  .cat-identity .cat-summary { width: auto; margin-right: 10px; }
+  .cat-identity .cat-address { grid-area: 2 / 2; justify-self: start; max-width: calc(100% - 27px); }
+  .cat-identity:has(+ .cat-roles > :only-child) .cat-address { grid-column-end: 4; }
+  /* Leave room for the grip, column gap and actions (26 + 10 + 34). */
+  .cat-roles { grid-area: 1 / 3; min-width: auto; max-width: calc(68cqw - 70px); }
+  .cat-roles:has(> :nth-child(2)) { grid-row: 1 / 3; }
+  .cat-line .cat-more { grid-column: 4; }
+}
+@container categories (max-width: 445px) {
   .cat-line { flex-wrap: wrap; }
   .cat-identity { flex: 1; display: flex; align-items: center; gap: 8px; }
-  .cat-identity .cat-address { max-width: 38%; margin: 0; }
+  /* The automatic minimum protects the title up to its old share. A short title
+     leaves the rest for the address, and a short address lets the title grow. */
+  .cat-identity .cat-summary { min-width: auto; width: calc(62% - 8px); }
+  .cat-identity .cat-address { max-width: none; margin: 0; }
   .cat-line .cat-more, .cat-line .handle { min-height: 32px; }
   .cat-identity .cat-summary, .cat-identity .cat-address { min-height: 32px; }
   .cat-roles { order: 3; flex-basis: 100%; margin: 0 10px 0 29px; }
