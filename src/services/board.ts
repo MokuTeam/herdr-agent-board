@@ -21,7 +21,7 @@ import type { LiveHit } from '../adapters/profile-homes.ts'
 import { peekWakeSessions } from '../adapters/wake-files.ts'
 import { AGY_AGENT, agyDisplayName, agyEffortOf, agyPaneName, isAgyItem, isAgySession } from '../core/agy.ts'
 import { bgTaskFromFooter, bgTaskStuckMin, summarizeBgTasks } from '../core/bg-task.ts'
-import { attentionOf, busy, claudeTurnStopped, columnOf, isAgentStatus, PINS } from '../core/board.ts'
+import { attentionOf, busy, claudeStatus, claudeTurnStopped, columnOf, isAgentStatus, PINS } from '../core/board.ts'
 import { besideParents, type CallAgent, type CallView } from '../core/call-agent.ts'
 import { CALL_WAIT_TTL_MS, cardCallWaitsOf, effectiveCardCallWait, UUID_RE } from '../core/call-start.ts'
 import { chainField, chainOf, earlierSessions } from '../core/card-chain.ts'
@@ -233,6 +233,17 @@ function askedText(
   return tool.name === 'AskUserQuestion'
     ? (tool.detail ?? '')
     : t('note.permission', { what: `${tool.label}${tool.detail ? ` · ${tool.detail}` : ''}` })
+}
+
+/**
+ * The same for a session herdr takes for a working one (claudeStatus). Its turn over, a permission it waits
+ * for is a helper's; which one's, only when a single one runs. In its turn, the transcript cannot say
+ * whether the last call waits or runs beside the one that does.
+ */
+function overlookedText(tool: ToolCall | null, own: HelperSummary | null, permission: boolean): string {
+  if (!permission || tool?.pending) return t('note.decision')
+  const [helper] = own?.running === 1 ? own.live : []
+  return helper?.label ? t('note.helperPermission', { name: helper.label }) : t('note.helperPermission.any')
 }
 
 interface ContextFile {
@@ -752,6 +763,8 @@ export async function collect(
   }
   const items: Item[] = []
   const seen = new Set<string>()
+  // The sessions herdr calls working while they wait for the user (claudeStatus): whether for a permission.
+  const overlooked = new Map<string, boolean>()
   const services = teamConfig(cfg.team) ? serviceAgents(cfg.team) : []
   const serviceLanes = new Map(services.map(s => [s.key, s.lane]))
   const archived = archivedFiles()
@@ -997,7 +1010,10 @@ export async function collect(
       ...context,
       tool,
       attention,
-      question: askedText(attention, card, told, tool, lostLine, startupDialog),
+      question:
+        attention === 'decision' && overlooked.has(base.key) && !(tool?.pending && tool.name === 'AskUserQuestion')
+          ? overlookedText(tool, own, overlooked.get(base.key) === true)
+          : askedText(attention, card, told, tool, lostLine, startupDialog),
       ...(isNode && attention !== 'ask' && (card.ask || base.status === 'working') && { nodeAsk: card.ask || '' }),
       askSince: attention === 'ask' ? (card.askSince ?? null) : attention === 'access' ? lostAccess?.at || null : null,
       ...(isNode && askEntryOf(card) && { askEntry: askEntryOf(card) as string }),
@@ -1171,6 +1187,10 @@ export async function collect(
     let status: AgentStatus = isAgentStatus(p.agent_status) ? p.agent_status : 'unknown'
     const startupDialog = dialogTitles.get(p.pane_id) ?? ''
     if (startupDialog) status = 'blocked'
+    if (p.agent === 'claude' && claudeStatus(status, reg) !== status) {
+      status = 'blocked'
+      overlooked.set(key, reg?.waitingFor === 'permission prompt')
+    }
     if (agyPane && status !== 'blocked' && meta?.runningSubagent) status = 'working'
     const footerRemaining = meta?.footerCount ? meta.footerCount - (meta.info?.daemonBgTasks?.length ?? 0) : 0
     const bgTasks = agyPane

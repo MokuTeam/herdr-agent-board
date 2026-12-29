@@ -301,6 +301,14 @@ test('a permission prompt: the command, its options and where the cursor is', ()
   expect(parseDialog(quoted)).toMatchObject({ kind: 'permission', fingerprint: bash.fingerprint })
 })
 
+test("a background helper's permission prompt, over the line that says the session waits for it", () => {
+  const d = permission('ask-permission-helper')
+  expect([d.title, d.prompt]).toEqual(['Bash command · from the general-purpose agent', 'Do you want to proceed?'])
+  expect(d.body[2]).toBe('│ cd /work/shop;')
+  expect(d.options.map(o => o.text)).toEqual(['Yes', 'No'])
+  expect(d.cursor).toBe(1)
+})
+
 test('a permission prompt taller than its pane says so and offers its refusal alone; with no text left it is not read', () => {
   const text = screen('ask-permission-cut')
   const d = permission('ask-permission-cut')

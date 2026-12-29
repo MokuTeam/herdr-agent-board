@@ -586,7 +586,11 @@ export async function checkPane(item: Item, agent: 'claude' | 'pi' = 'claude'): 
     const agent = await agentGet(item.pane)
     if (!agent || agent.session !== item.session)
       return { ok: false, error: t('err.sessionChanged', { name: item.name }) }
-    if (agent.status !== 'blocked') return { ok: false, gone: true, error: t('err.qa.notWaiting', { name: item.name }) }
+    // herdr says working over a helper's prompt (core/board.ts claudeStatus): the card's status, read just before
+    // from Claude's own record, stands, and the screen is checked against what the user saw before any key.
+    const overlooked = agent.kind === 'claude' && agent.status === 'working' && item.status === 'blocked'
+    if (agent.status !== 'blocked' && !overlooked)
+      return { ok: false, gone: true, error: t('err.qa.notWaiting', { name: item.name }) }
   } catch (err) {
     return { ok: false, error: t('err.qa.herdr', { why: messageOf(err) }) }
   }

@@ -364,7 +364,9 @@ const ASK_FOLD = /^ {4}([↑↓]) (\d+) more$/
 const ASK_FOLDED = /(?:^ {2}| · )\+(\d+) more options?\b/
 const ASK_ABOVE = /^ ↑ (\d+) more lines?\b/
 const ASK_FOOTER = /^(?:(?:↑\/↓|←\/→|enter|space|\w+\+\S+) to [^·]+ · )*esc to cancel$/
-const PERM_FOOTER = /^(?:(?:tab|\w+\+\S+(?: \S+)?) to [^·]+ · )*esc to cancel$/
+const PERM_FOOTER = /^(?:(?:tab|\w+\+\S+(?: \S+)?(?: twice)?) to [^·]+ · )*esc to cancel$/
+/** A key's hint at the right end of the title's line, beside "from the general-purpose agent". */
+const TITLE_HINT = /\s{2,}ctrl\+x r to report unwanted prompt$/
 
 /** The end of a 2.1.354 dialog: the line its footer starts on, and what it says is left out above that. */
 interface LowEnd {
@@ -673,7 +675,7 @@ function permissionDialog(lines: string[], low?: LowEnd): PermissionDialog | nul
   const cut = !!low && !ruled && low.above > 1
   const rest = lines.slice(ruled ? top + 1 : Math.max(top, 0), p).filter(l => !DASHED.test(l))
   while (rest.length && !(rest[0] ?? '').trim()) rest.shift()
-  const title = cut ? '' : (rest.shift() ?? '').trim()
+  const title = cut ? '' : (rest.shift() ?? '').trim().replace(TITLE_HINT, '')
   const body = rest.filter(l => !/^\s*Tip:/.test(l))
   while (body.length && !(body.at(-1) ?? '').trim()) body.pop()
   // Nothing on the screen but the choices and the countdown: that is for the terminal.

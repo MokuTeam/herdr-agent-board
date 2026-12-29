@@ -261,6 +261,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
 
     // what a card says
     'note.permission': 'Permission: {what}',
+    'note.helperPermission': 'A helper waits for your permission: {name}',
+    'note.helperPermission.any': 'A helper waits for your permission',
     'note.parked': 'parked by you',
     'note.parkedWith': 'parked by you · {what}',
     'note.look': 'to look at',
@@ -1233,6 +1235,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'meta.active': 'активность {ago} назад',
 
     'note.permission': 'Разрешение: {what}',
+    'note.helperPermission': 'Помощник ждёт разрешения: {name}',
+    'note.helperPermission.any': 'Помощник ждёт разрешения',
     'note.parked': 'отложено тобой',
     'note.parkedWith': 'отложено тобой · {what}',
     'note.look': 'посмотреть',

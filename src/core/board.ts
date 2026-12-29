@@ -60,6 +60,17 @@ export const busyForIdle = (item: Pick<Item, 'status' | 'agent' | 'promptFree'>)
   item.status === 'working' && !(item.agent === 'claude' && item.promptFree === true)
 
 /**
+ * A Claude pane's status: herdr's, unless it says the session works while the session's own record says it
+ * waits for the user. A background subagent asks for permission under the line "Waiting for 1 background
+ * agent to finish", and herdr goes by that line. A menu the user opened themselves (`dialog open`) is no wait.
+ */
+export const claudeStatus = (
+  status: AgentStatus,
+  record: { status?: string; waitingFor?: unknown } | null | undefined,
+): AgentStatus =>
+  status === 'working' && record?.status === 'waiting' && record.waitingFor !== 'dialog open' ? 'blocked' : status
+
+/**
  * Why a session needs the user, or '':
  *   decision  a dialog in the terminal holds it (permission, a question form): herdr says blocked
  *   access    the session's transcript ended in a lost-access error (usage limit, logged out, expired login)
