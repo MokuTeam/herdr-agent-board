@@ -58,6 +58,7 @@ export function LookEmpty({ icon, text, onOpen }: { icon: IconName; text: string
 
 export interface PreviewProps {
   data: FileLook
+  uploadUrl?: string | undefined
   mode: LookMode
   /** Single-use ticket for HTML rendered mode (`undefined` while minting, `null` to fall back to source). */
   htmlTicket?: string | null | undefined
@@ -83,6 +84,7 @@ export interface PreviewProps {
 
 export function Preview({
   data: d,
+  uploadUrl,
   mode,
   htmlTicket,
   token,
@@ -99,7 +101,7 @@ export function Preview({
   if (d.error === 'missing') return <LookEmpty icon="missing" text={t('ql.missing', { path: d.path ?? '' })} />
   if (d.error) return <LookEmpty icon="file" text={d.error === 'denied' ? t('ql.denied') : d.error} />
   if (d.dir) return <Folder path={d.path ?? ''} entries={d.entries ?? []} onGo={onGo} />
-  const src = rawUrl(d.path ?? '', token, sessionKey)
+  const src = uploadUrl ?? rawUrl(d.path ?? '', token, sessionKey)
   if (d.kind === 'image') return <LookImage src={src} alt={d.name ?? ''} onLoad={onImage} onGone={onImageGone} />
   if (d.kind === 'pdf')
     return (

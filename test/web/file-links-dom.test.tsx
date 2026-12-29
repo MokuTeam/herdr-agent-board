@@ -469,3 +469,60 @@ test('thread pictures snapshot the displayed entries in order, excluding documen
     { path: '/fixture/file', line: null },
   ])
 })
+
+test('three Markdown upload headings in one reply open at Б in both the session and thread', async () => {
+  const { MessageText } = await import('../../web/src/components/sheet/MessageText.tsx')
+  const base = 'http://localhost/uploads/2026-12-29/'
+  const urls = ['01-first.png', '02-second.PNG?key=%40mac%3As', '03-third.webp'].map(name => base + name)
+  const text = [
+    `### [А — Общий вид](${urls[0]})`,
+    'Первый абзац.',
+    '',
+    `### [Б — Две детали](${urls[1]})`,
+    'Второй абзац.',
+    '',
+    `### [В — Вид сверху](${urls[2]})`,
+    'Третий абзац.',
+    `[Unsafe](${base}sub%2Fother.png) [SVG](${base}drawing.svg) [Broken](${base}bad%ff.jpg)`,
+    '[Private](http://localhost/api/threads/private/files/other.png)',
+    '',
+    `[Site](https://example.com/uploads/2026-12-29/other.png) [File](${base}notes.pdf)`,
+  ].join('\n')
+  const calls: unknown[] = []
+  const opened: string[] = []
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    opened.push(JSON.parse(String(init?.body)).url)
+    return Response.json({ ok: true })
+  }) as typeof fetch
+  const host = await mountLinks(
+    <>
+      <div className="msg assistant">
+        <MessageText text={text} />
+      </div>
+      <div className="wt-scroll">
+        <div className="team-msg">
+          <MessageText text={text} />
+        </div>
+        <div className="team-msg">
+          <MessageText text={`[Other](${base}other.png)`} />
+        </div>
+      </div>
+    </>,
+    { look: target => calls.push(target) },
+  )
+  for (const scope of ['.msg', '.wt-scroll']) {
+    const middle = host.querySelectorAll<HTMLAnchorElement>(`${scope} h5 a`)[1]
+    if (!middle) throw new Error('no middle heading')
+    middle.click()
+    const items = urls.map(uploadUrl => ({ uploadUrl, path: '' }))
+    expect(calls.pop()).toMatchObject({ path: '', gallery: { index: 1, origin: 1, items } })
+    expect(opened).toEqual([])
+    middle.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true }))
+    middle.dispatchEvent(new dom.window.MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 }))
+    const site = host.querySelector<HTMLAnchorElement>(`${scope} a[href^="https://example.com"]`)
+    site?.click()
+    await flush()
+    expect(opened.splice(0)).toEqual([middle.href, middle.href, 'https://example.com/uploads/2026-12-29/other.png'])
+    expect(calls).toEqual([])
+  }
+})
