@@ -79,7 +79,8 @@ const isLogEntry = (value: unknown): value is ArchiveLogEntry =>
 
 /**
  * How the archive went for this page, from the board's log: a close the server called off because
- * the session got to work meanwhile (it is back on the board) is said once, as an error toast.
+ * the session got to work meanwhile (it is back on the board) is said once, as an error toast, and so
+ * is a session that left the board by itself (#1743).
  * What the log held when the page opened is old news (`seen` null: the first board).
  */
 export function archiveNotes(
@@ -90,6 +91,8 @@ export function archiveNotes(
 ): { seen: Set<string>; toasts: string[] } {
   const next = new Set(seen ?? [])
   const toasts: string[] = []
+  /** Many at once (herdr came up without its panes) are one toast. */
+  const left: string[] = []
   for (const r of log) {
     if (!isLogEntry(r)) continue
     const id = `${r.key}@${r.at}@${r.result}`
@@ -102,7 +105,10 @@ export function archiveNotes(
           why: lowerFirst(t(r.why ?? '', { why: r.detail ?? '' }), t),
         }),
       )
+    if (seen && r.result === 'left') left.push(r.name || t('session'))
   }
+  if (left.length === 1) toasts.push(t('archive.left', { name: left[0] ?? '' }))
+  else if (left.length) toasts.push(t('archive.leftMany', { n: left.length }))
   return { seen: next, toasts }
 }
 
@@ -156,6 +162,7 @@ export function archiveRowView(r: PublicArchiveRecord, s: RowScene): ArchiveRowV
   const extra = [
     r.held && !listed && t('archive.held', { n: r.held }),
     r.from?.name && t('archive.by', { name: r.from.name }),
+    r.left && t('archive.leftRow'),
   ]
   return {
     key: r.key,

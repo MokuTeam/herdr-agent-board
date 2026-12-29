@@ -190,6 +190,8 @@ interface Options {
   observeSessions?: NonNullable<Parameters<typeof collect>[1]>['observed']
   /** The away journal (#489, services/journal.ts): fed each refresh's items; its part of the payload, null while off. */
   journal?: { observe(items: readonly Item[]): void; view(): JournalPayload | null }
+  /** Sessions that left the board by themselves go to the archive (#1743, services/left-sessions.ts). */
+  leftSessions?: { observe(items: readonly Item[]): Promise<void> }
   observeFailure?: () => void
   /**
    * The master's devices (#500, services/nodes/aggregate.ts): their items, launches and schedule
@@ -423,6 +425,7 @@ export function createBoardState({
   observeFailure,
   nodes,
   journal,
+  leftSessions,
   agyLimits: readAgyLimits,
   claudeOnPath = () => commandOnPathCached('claude'),
   moves,
@@ -958,6 +961,9 @@ export function createBoardState({
       logEdges()
       launches.observe(items, herdrPanes)
       journal?.observe(items)
+      void leftSessions
+        ?.observe(items)
+        .catch((err: unknown) => log(`sessions that left: ${err instanceof Error ? err.message : String(err)}`))
       try {
         turnResume?.observe(items)
       } catch (err) {

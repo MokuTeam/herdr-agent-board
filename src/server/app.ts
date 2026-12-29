@@ -245,6 +245,7 @@ import { createHousekeeping } from '../services/housekeeping.ts'
 import { createJournal } from '../services/journal.ts'
 import { createLaunches } from '../services/launch/launches.ts'
 import { projectFolders } from '../services/launch/project-folders.ts'
+import { createLeftSessions } from '../services/left-sessions.ts'
 import { readLocalAttachment } from '../services/local-attachment-read.ts'
 import { launchMokupilot, mokupilotCheck, mokupilotStatusCheck } from '../services/mokupilot.ts'
 import { createMoveIn, type MoveIn, openStarts } from '../services/move-in.ts'
@@ -1036,6 +1037,8 @@ export async function startServer({
     viewers: () => events.size(),
     onChange: () => board.publish(),
   })
+  // A session that leaves the board by itself goes to the archive (#1743); nothing with wake off.
+  const leftSessions = createLeftSessions({ deps, log })
   // A card's move to another session id that a stop cut short (#1118) finishes now: one check for
   // the marker, nothing else on a board that never moved one.
   if (existsSync(cardRekeyFile())) finishCardRekey({ journal: journal.keys, log })
@@ -1548,6 +1551,7 @@ export async function startServer({
     observeFailure: () => boardEvents.health('herdr', false),
     nodes: () => nodeAggregate,
     journal,
+    leftSessions,
     turnResume,
     moves: movesShown.read,
     switchEnds: switchEnds.read,

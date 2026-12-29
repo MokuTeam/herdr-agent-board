@@ -212,6 +212,8 @@ interface ArchiveFacts {
   closeAt: number
   /** When its pane closed. */
   closedAt?: number
+  /** Nobody archived it: it was off the board by itself (#1743, services/left-sessions.ts). */
+  left?: true
   /** The agent kind ('claude', 'agy'); absent on older records (Claude). */
   agent?: string
   /** The id of the Claude profile it ran in (Item.profile), at archive time. */
@@ -293,8 +295,11 @@ export function publicRecord(
   }
 }
 
-/** What became of a session: its pane closed, it stayed on the board, came back, was removed, or an entry of it did not go back. */
-export type ArchiveResult = 'closed' | 'kept' | 'returned' | 'removed' | 'unrestored'
+/**
+ * What became of a session: its pane closed, it stayed on the board, came back, was removed, an entry
+ * of it did not go back, or it left the board by itself (#1743).
+ */
+export type ArchiveResult = 'closed' | 'kept' | 'returned' | 'removed' | 'unrestored' | 'left'
 
 /** A line of the archive's log (the board payload's `archive.log`, newest first). */
 export interface ArchiveLogEntry {
