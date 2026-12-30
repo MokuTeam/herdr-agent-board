@@ -152,7 +152,7 @@ export const TOOLS = [
         op: { type: 'string', enum: ['new', 'post', 'ask', 'set', 'watch'] },
         key: { type: 'string', description: 'The thread key (all but new)' },
         title: { type: 'string', description: 'new, set: one line, 80 characters at most' },
-        text: { type: 'string', description: 'post: a note; ask: the question' },
+        text: { type: 'string', description: 'new: what the work is; post: a note; ask: the question' },
         options: { type: 'array', items: { type: 'string' }, minItems: 2, maxItems: 4, description: 'ask: answers' },
         service_ok: {
           type: 'boolean',
@@ -257,11 +257,14 @@ export function writeArgv(a: Record<string, unknown>): string[] {
   if (notify.length && op !== 'post' && op !== 'new') throw new Bad('notify goes with post or new')
   if (op === 'new') {
     if (!title?.trim()) throw new Bad('new needs a title')
+    if (summary !== undefined || files.length)
+      throw new Bad('new takes a title and text: give summary and files with post, once the thread is there')
     return [
       'new',
       ...(parent ? ['--parent', parent] : []),
       ...(to ? ['--to', to] : []),
       ...(status === 'doing' && !to ? ['--doing'] : []),
+      ...(text?.trim() ? ['--text', text] : []),
       ...notify.flatMap(n => ['--notify', n]),
       '--',
       title,

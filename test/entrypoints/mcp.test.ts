@@ -212,6 +212,19 @@ describe('board mcp', () => {
       '--',
       'Task',
     ])
+    // Its text goes with it, and what new does not take is refused, never dropped (#1755).
+    expect(writeArgv({ op: 'new', title: 'Task', text: '--two header rows\nthen the rest' })).toEqual([
+      'new',
+      '--text',
+      '--two header rows\nthen the rest',
+      '--',
+      'Task',
+    ])
+    expect(writeArgv({ op: 'new', title: 'Task', text: ' ' })).toEqual(['new', '--', 'Task'])
+    expect(() => writeArgv({ op: 'new', title: 'Task', summary: 'half done' })).toThrow(
+      'give summary and files with post',
+    )
+    expect(() => writeArgv({ op: 'new', title: 'Task', files: ['a.md'] })).toThrow('give summary and files with post')
     expect(writeArgv({ op: 'set', key: 'atlas-2', to: 'Atlas Worker' })).toEqual([
       'set',
       'atlas-2',

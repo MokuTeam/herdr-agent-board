@@ -107,6 +107,27 @@ test('threads off: every command says so and fails; link --base answers, saying 
   assert.equal(existsSync(join(stateDir(), 'schedule')), false)
 })
 
+test('a new thread keeps its text as its first note, written with it (#1755)', async () => {
+  const { run, json } = setUp()
+  const text = '--two header rows\nПроверь 50% строк в C:\\out dir\\a.csv'
+  assert.deepEqual(await run(master, ['new', '--to', 'atlas-mapper', '--text', text, 'Map the 2019 price columns']), {
+    code: 0,
+    out: 'ok · atlas-1 · doing · atlas-mapper',
+    err: '',
+  })
+  const { entries } = (await json(mapper, ['show', 'atlas-1'])) as { entries: { type: string; text?: string }[] }
+  assert.deepEqual(entries.map(e => [e.type, e.text ?? '']).at(-1), ['note', text])
+  assert.equal(entries.length, 2)
+  // Too long: refused, and no thread is made without it.
+  const long = await run(master, ['new', '--text', 'x'.repeat(4001), 'Too long'])
+  assert.equal(long.code, 1)
+  assert.match(long.err, /more than 4000 characters/)
+  assert.equal((await json(master, ['list', '--all'])).threads.length, 1)
+  // Without a text it is one entry, as before.
+  await run(master, ['new', 'Plain'])
+  assert.equal((await json(master, ['show', 'atlas-2'])).entries.length, 1)
+})
+
 test("the worked example (3.7): the master hears one line of the worker's result, the report stays on the board", async () => {
   const { dir, run } = setUp()
   assert.deepEqual(await run(master, ['new', '--lane', 'atlas', 'Import mapping for the order feed']), {

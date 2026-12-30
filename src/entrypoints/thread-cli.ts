@@ -4,7 +4,7 @@
 // prints one line, every command takes --json (an error then is { ok: false, error: <code>,
 // message } on stdout, with a non-zero exit). Off unless config.json's `threads` turns it on.
 //
-//   board thread new [--lane <id>] [--parent <key>] [--to <session>] [--doing] "<title>"
+//   board thread new [--lane <id>] [--parent <key>] [--to <session>] [--doing] [--text "<what the work is>"] "<title>"
 //   board thread post <key> [--status <s>] [--summary "<line>"] [--waiting "<on what>"]
 //                           [--file <path>]... [--link <url>]... [--reply <entry>] [--private] [--settle] ["<text>"]
 //   board thread done <key> ["<summary>"]
@@ -118,7 +118,7 @@ import { callBoard, forwardNodeCall, type NodeCall, type NodeCallAnswer, type Ow
 export type { NodeCall, NodeCallAnswer }
 export { callBoard }
 
-export const THREAD_USAGE = `board thread new [--lane <id>] [--parent <key>] [--to <session>] [--doing] [--notify <session>]... "<title>"
+export const THREAD_USAGE = `board thread new [--lane <id>] [--parent <key>] [--to <session>] [--doing] [--text "<what the work is>"] [--notify <session>]... "<title>"
 board thread post <key> [--status next|doing|waiting|owner|done|dropped] [--summary "<line>"] [--waiting "<on what>"]
                         [--file <path>]... [--link <url>]... [--reply <entry>] [--notify <session>]... [--private] [--settle] ["<text>"]
 board thread done <key> ["<summary>"] [--file <path>]... [--link <url>]... [--notify <session>]...
@@ -186,7 +186,7 @@ const usageText = (cfg: ThreadsConfig | null): string =>
 
 /** The flags each command takes: with a value, and bare. `--json` and `--help` go with every one. */
 const FLAGS: Record<string, { values: readonly string[]; bare: readonly string[] }> = {
-  new: { values: ['--lane', '--parent', '--to', '--notify'], bare: ['--doing'] },
+  new: { values: ['--lane', '--parent', '--to', '--notify', '--text'], bare: ['--doing'] },
   post: {
     values: ['--status', '--summary', '--waiting', '--file', '--link', '--reply', '--notify'],
     bare: ['--private', '--settle'],
@@ -893,6 +893,7 @@ class Run {
         const laneDefault = !explicitLane && !toLane
         const ref = a.one('--ref')
         const accept = a.all('--accept')
+        const text = a.one('--text')
         const notify = await this.notifyTargets(a.all('--notify'), false)
         const w = newThread(this.write, {
           lane,
@@ -900,6 +901,7 @@ class Run {
           parent,
           to,
           doing: a.has('--doing'),
+          ...(text !== undefined && { text }),
           ...(a.has('--continue') && {
             continueLocal: true,
             continuationAgent: to?.kind === 'session' ? ((await this.ctx.sessionAgent?.(to.key)) ?? null) : null,

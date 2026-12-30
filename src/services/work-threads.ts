@@ -412,6 +412,8 @@ interface NewThreadInput {
   ref?: string
   verify?: boolean
   accept?: readonly string[]
+  /** What the work is (#1755): the thread's first note, written with it, so whoever it goes to reads it at once. */
+  text?: string
   /** Lane was only the creator's default (#903). */
   laneDefault?: boolean
   /** Sessions to notify directly on creation (#1192). */
@@ -425,7 +427,10 @@ export function newThread(ctx: ThreadsCtx, input: NewThreadInput): Written {
   if (input.ref !== undefined) casesOn(ctx)
   if (input.accept?.length && !ctx.cfg.verify) verifyOff()
   const targets = resolveNotifyList(input.notify, ctx.actor)
-  const done = ctx.db.write(byOf(ctx.actor), tx => newThreadIn(tx, ctx, input))
+  const text = textOf(input.text)
+  const done = ctx.db.write(byOf(ctx.actor), tx =>
+    newThreadIn(tx, ctx, { ...input, ...(text && { note: { text, links: [] } }) }),
+  )
   const { id, ref, lane } = done.head
   const same = ref ? sameRefOpen(ctx, ref, lane, id) : undefined
   const direct = notifySessions(ctx, done.head, done.entry, targets)
@@ -530,6 +535,14 @@ export interface PostInput {
   noDirect?: boolean
   /** Sessions to notify directly when this entry is written (#1192). */
   notify?: readonly NotifyTarget[]
+}
+
+/** An entry's text as a thread keeps it; refused when too long. */
+function textOf(v: string | undefined): string {
+  const text = cleanText(v ?? '', TEXT_MAX + 1)
+  if (text.length > TEXT_MAX)
+    throw new ThreadError('text_long', `the text has more than ${TEXT_MAX} characters: send a longer report as --file`)
+  return text
 }
 
 /** Verified done is off on this board (#492). */
@@ -725,9 +738,7 @@ export function postEntry(ctx: ThreadsCtx, head: ThreadHead, input: PostInput): 
     if (set.status !== undefined && set.status !== 'waiting' && set.status !== 'owner')
       throw new ThreadError('waiting', `--waiting goes with --status waiting or owner, not ${set.status}`)
   }
-  const text = cleanText(input.text ?? '', TEXT_MAX + 1)
-  if (text.length > TEXT_MAX)
-    throw new ThreadError('text_long', `the text has more than ${TEXT_MAX} characters: send a longer report as --file`)
+  const text = textOf(input.text)
   const links = (input.links ?? []).map(linkOf)
   if (links.length > LINKS_MAX) throw new ThreadError('links', `${links.length} links; ${LINKS_MAX} at most`)
   if (!text && !Object.keys(set).length && !links.length && !input.files?.length)
