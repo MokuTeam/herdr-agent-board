@@ -6,7 +6,8 @@ import { lanesOf } from '../../web/src/models/board-view.ts'
 import { itemShown, type LanePicks, lanesText, litLanes } from '../../web/src/models/lane-picks.ts'
 import { formStart } from '../../web/src/models/launch-form.ts'
 import { attentionCount, columnHeads, laneOptions } from '../../web/src/models/toolbar.ts'
-import { boardUi, initialUi } from '../../web/src/state/board-ui.ts'
+import { boardUi, savedChoices } from '../../web/src/parts/lane-choices.ts'
+import { initialUi as plainUi } from '../../web/src/state/board-ui.ts'
 import { board, item, renderInBoard } from './support/board.tsx'
 import { findAll, hasClass } from './support/markup.ts'
 
@@ -24,6 +25,7 @@ const categories = [lane('fir', 'Forest'), lane('mist'), lane('rose', 'Цвет�
 const items = categories.map(({ id }) => item({ key: id, category: id, column: id === 'fir' ? 'work' : 'me' }))
 const of = (i: (typeof items)[number]) => i.category
 const row = (filter: LanePicks, cats = categories) => laneOptions(cats, items, filter, of, translator('en'))
+const initialUi = (read: (key: string, fallback: string) => string) => ({ ...plainUi(read), ...savedChoices(read) })
 const initial = (stored = 'all') => initialUi((key, fallback) => (key === 'board.filter' ? stored : fallback))
 const pick = (group: string) => boardUi(initial(), { type: 'pickGroup', group, categories })
 const settle = (stored: string, cats: BoardCategory[]) =>
@@ -518,10 +520,10 @@ test('a launch in an unselected band is drawn without adding cards from outside 
 
 test('a board without groups can start without reading any remembered subsets', () => {
   const reads: string[] = []
-  const ui = initialUi((key, fallback) => {
+  const ui = plainUi((key, fallback) => {
     reads.push(key)
     return key === 'board.filter' ? 'acme/web' : fallback
-  }, false)
+  })
   expect(reads).not.toContain('board.laneChoices')
   expect(reads).not.toContain('board.parentChoices')
   const categories = [{ ...lane('acme'), subLanes: [lane('web')] }]

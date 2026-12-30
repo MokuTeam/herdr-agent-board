@@ -8,17 +8,12 @@ import { type AttentionItem, recordView, type Seen } from '../models/attention.t
 import { type BoardEdit, type BoardEdits, NO_EDITS, withEdit } from '../models/board-edits.ts'
 import { NO_MOVES, type PendingMoves, settleMoves, withMove, withoutMove } from '../models/board-view.ts'
 import {
-  chooseLane,
   groupPicks,
   type LaneChoices,
   type LanePicks,
-  openParent,
+  onlyLane,
   parseLanes,
-  readChoices,
-  reconcileChoices,
-  reconcileParents,
-  rememberParent,
-  wholeLane,
+  toggledLane,
   withLane,
 } from '../models/lane-picks.ts'
 import { keepsLocal } from '../models/launch.ts'
@@ -164,16 +159,11 @@ export function parseSeen(text: string): Seen {
   }
 }
 
-export function savedChoices(read: (key: string, fallback: string) => string) {
-  return {
-    parentChoices: readChoices(read('board.parentChoices', '{}'), true),
-    laneChoices: readChoices(read('board.laneChoices', '{}')),
-  }
-}
-export function initialUi(read: (key: string, fallback: string) => string, loadChoices = true): BoardUi {
+export function initialUi(read: (key: string, fallback: string) => string): BoardUi {
   return {
     filter: parseLanes(read('board.filter', 'all')),
-    ...(loadChoices ? savedChoices(read) : { parentChoices: {}, laneChoices: {} }),
+    parentChoices: {},
+    laneChoices: {},
     twoLaneRows: read('board.laneRows', '1') === '2',
     profile: read('board.profile', 'all'),
     query: '',
@@ -205,30 +195,15 @@ function withBusy(busy: ReadonlyMap<string, string>, key: string, label: string 
 
 export function boardUi(state: BoardUi, action: BoardAction): BoardUi {
   switch (action.type) {
-    case 'pickGroup':
-      return {
-        ...state,
-        filter: openParent(action.group, action.categories, state.filter, state.parentChoices, state.laneChoices),
-      }
     case 'filter':
-    case 'toggleLane': {
-      const picked = chooseLane(
-        state.filter,
-        state.laneChoices,
-        action.id,
-        action.type === 'toggleLane',
-        action.categories,
-      )
-      return {
-        ...state,
-        ...picked,
-        ...rememberParent(state.parentChoices, picked.filter, action.id, action.categories),
-      }
-    }
+      return { ...state, filter: onlyLane(action.id) }
+    case 'pickGroup':
+      return { ...state, filter: groupPicks(action.group, action.categories) }
+    case 'toggleLane':
+      return { ...state, filter: toggledLane(state.filter, action.id) }
     case 'showLane': {
       const filter = withLane(state.filter, action.id)
-      const shown = wholeLane(filter, state.laneChoices, action.id)
-      return shown.filter === state.filter && shown.laneChoices === state.laneChoices ? state : { ...state, ...shown }
+      return filter === state.filter ? state : { ...state, filter }
     }
     case 'profile':
       return { ...state, profile: action.id }
@@ -288,33 +263,22 @@ export function boardUi(state: BoardUi, action: BoardAction): BoardUi {
       // its own launches once the board has them (or they waited too long for it); a session gone
       // from the board (in the archive), or there still long after (the server said no), and a
       // card back from the archive that never came.
-      const selected =
+      const filter =
         state.filter.group && action.categories
           ? groupPicks(state.filter.group, action.categories, state.filter)
           : state.filter
-      const saved = action.saved ?? state
-      const { filter: manual, laneChoices } =
-        action.subLanes && action.categories
-          ? reconcileChoices(saved.laneChoices, selected, action.categories)
-          : { filter: selected, laneChoices: saved.laneChoices }
-      const { filter, parentChoices } =
-        action.categories && action.fresh !== false
-          ? reconcileParents(saved.parentChoices, manual, action.categories)
-          : { filter: manual, parentChoices: state.parentChoices }
       const moves = settleMoves(state.moves, action.items, action.now)
       const launched = settledLaunches(state.launched, action.launches, action.now)
       const archiving = settledArchiving(state.archiving, action.items, action.now)
       const flyBack = keptSince(state.flyBack, action.now, FLY_BACK_MS)
-      return parentChoices === state.parentChoices &&
-        laneChoices === state.laneChoices &&
-        filter === state.filter &&
+      return filter === state.filter &&
         moves === state.moves &&
         state.edits === NO_EDITS &&
         launched === state.launched &&
         archiving === state.archiving &&
         flyBack === state.flyBack
         ? state
-        : { ...state, filter, parentChoices, laneChoices, moves, edits: NO_EDITS, launched, archiving, flyBack }
+        : { ...state, filter, moves, edits: NO_EDITS, launched, archiving, flyBack }
     }
     case 'busy':
       return { ...state, busy: withBusy(state.busy, action.key, action.label) }

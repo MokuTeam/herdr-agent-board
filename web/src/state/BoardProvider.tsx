@@ -16,9 +16,9 @@ import { type LiveBoard, useBoard } from '../api/useBoard.ts'
 import { useLanguage } from '../i18n/I18nProvider.tsx'
 import { withEdits } from '../models/board-edits.ts'
 import { knowDevices } from '../models/devices.ts'
-import { type LaneChoices, lanesText } from '../models/lane-picks.ts'
+import { lanesText } from '../models/lane-picks.ts'
 import { sayMissing } from '../parts.ts'
-import { type BoardAction, type BoardUi, boardUi, initialUi, savedChoices, type ToastOptions } from './board-ui.ts'
+import { type BoardAction, type BoardUi, boardUi, initialUi, type ToastOptions } from './board-ui.ts'
 import { laneStorageKey, storage } from './storage.ts'
 import { usePersisted } from './usePersisted.ts'
 
@@ -48,22 +48,32 @@ function useTick(ms: number): number {
   return tick
 }
 
-// Preferences load after the first render. Pruning the last missing lane
-// can yield the initial {} again, so compare with storage, not that render.
-function useChoiceStorage(key: string, choices: LaneChoices, loaded: boolean) {
-  const value = JSON.stringify(choices)
-  useEffect(() => {
-    if (loaded && storage.get(key, '{}') !== value) storage.set(key, value)
-  }, [key, value, loaded])
-}
-
 export function BoardProvider({ children }: { children: ReactNode }) {
-  const live = useBoard()
-  const [ui, dispatch] = useReducer(boardUi, storage.get, read =>
-    initialUi((key, fallback) => read(key === 'board.filter' ? laneStorageKey(key) : key, fallback), false),
+  const source = useBoard()
+  const [memory, setMemory] = useState<typeof import('../parts/lane-choices.ts') | null>()
+  const grouped = source.data?.categories.some(c => c.group && !c.nodeOnly)
+  const waiting = grouped && memory === undefined
+  const live = waiting ? { ...source, data: null, canMutate: false, canEdit: false } : source
+  const [ui, dispatch] = useReducer(memory?.boardUi ?? boardUi, storage.get, read =>
+    initialUi((key, fallback) => read(key === 'board.filter' ? laneStorageKey(key) : key, fallback)),
   )
-  // A board without groups never reads the extra preferences.
   const [loaded, setLoaded] = useState(false)
+  useEffect(() => {
+    if (!waiting) return
+    // A dropped connection must not strand the board. Keep the plain reducer
+    // until reload rather than applying a late saved choice over a user's click.
+    let active = true
+    const finish = (part: typeof import('../parts/lane-choices.ts') | null) => {
+      if (active) setMemory(part)
+      active = false
+    }
+    const timer = setTimeout(() => finish(null), 4000)
+    void import('../parts/lane-choices.ts').then(finish, () => finish(null))
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
+  }, [waiting])
   const { t, follow, missing } = useLanguage()
   const tick = useTick(TICK_MS)
 
@@ -73,10 +83,10 @@ export function BoardProvider({ children }: { children: ReactNode }) {
     setSettled(live.data)
     if (live.data) {
       const fresh = !live.data.stale && live.data.categories.length > 0
-      const restore = !loaded && fresh && live.data.categories.some(c => c.group && !c.nodeOnly)
+      const restore = memory && !loaded && fresh && grouped
       if (restore) setLoaded(true)
       dispatch({
-        ...(restore && { saved: savedChoices((key, fallback) => storage.get(laneStorageKey(key), fallback)) }),
+        ...(restore && { saved: memory.savedChoices() }),
         type: 'settle',
         fresh,
         subLanes: live.data.subLanes === true && fresh,
@@ -95,8 +105,6 @@ export function BoardProvider({ children }: { children: ReactNode }) {
     if (live.data) follow(live.data.lang)
   }, [live.data, follow])
   usePersisted(laneStorageKey('board.filter'), lanesText(ui.filter))
-  useChoiceStorage(laneStorageKey('board.parentChoices'), ui.parentChoices, loaded)
-  useChoiceStorage(laneStorageKey('board.laneChoices'), ui.laneChoices, loaded)
   usePersisted('board.laneRows', ui.twoLaneRows ? '2' : '1')
   usePersisted('board.profile', ui.profile)
   usePersisted('board.sleepers', ui.sleepers ? '1' : '0')
@@ -107,8 +115,8 @@ export function BoardProvider({ children }: { children: ReactNode }) {
   }, [])
   // A language that did not come: the page stays in the one it has, and says why.
   useEffect(() => {
-    if (missing) sayMissing(missing, t, toast)
-  }, [missing, t, toast])
+    if (missing || memory === null) sayMissing(missing ?? 'offline', t, toast)
+  }, [missing, memory, t, toast])
   // Read at every draw (a new board, the connection, the page state, the tick), as the old page's
   // render() read the clock.
   // biome-ignore lint/correctness/useExhaustiveDependencies: these are when to read the clock, not what it reads
@@ -116,7 +124,12 @@ export function BoardProvider({ children }: { children: ReactNode }) {
   // The board as the page shows it: with its own edits (lanes reordered, reminders cancelled or switched).
   const data = useMemo(() => live.data && withEdits(live.data, ui.edits), [live.data, ui.edits])
   const value = useMemo<Board>(() => ({ ...live, data, ui, dispatch, toast, now }), [live, data, ui, toast, now])
-  return <BoardContext.Provider value={value}>{children}</BoardContext.Provider>
+  return (
+    <BoardContext.Provider value={value}>
+      {memory && loaded && <memory.Save ui={ui} />}
+      {children}
+    </BoardContext.Provider>
+  )
 }
 
 export function useBoardContext(): Board {
