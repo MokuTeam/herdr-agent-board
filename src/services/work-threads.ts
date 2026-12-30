@@ -72,6 +72,7 @@ import { cleanRef, cleanState, REF_MAX, STATE_LINES, STATE_MAX, sameRef } from '
 import {
   ACCEPT_LINE_MAX,
   ACCEPT_MAX,
+  actionOnly,
   applyEntry,
   CHILDREN_MAX,
   cleanText,
@@ -178,6 +179,7 @@ export interface Written {
   untold: number
   /** Directly named sessions whose notification could not be scheduled (#1192); only when non-empty. */
   notifyFailed?: SessionParty[]
+  filtered?: SessionParty[]
   /** Open threads with the same outside reference (#488), the lane's own first; only when there are any. The write was done anyway. */
   sameRef?: { key: string; title: string; lane: string }[]
 }
@@ -356,14 +358,24 @@ function notifySessions(
   head: ThreadHead,
   entry: ThreadEntry,
   targets: readonly NotifyTarget[],
-): { told: string[]; delivered: SessionParty[]; covered: SessionParty[]; failed: SessionParty[] } {
-  if (!targets.length) return { told: [], delivered: [], covered: [], failed: [] }
+  previous?: ThreadHead,
+  action = false,
+): {
+  told: string[]
+  delivered: SessionParty[]
+  covered: SessionParty[]
+  failed: SessionParty[]
+  filtered: SessionParty[]
+} {
+  if (!targets.length) return { told: [], delivered: [], covered: [], failed: [], filtered: [] }
   const schedule = ctx.schedule ?? fileSchedule
   const text = notifyLine(head, entry)
   const told: string[] = []
   const delivered: SessionParty[] = []
   const covered: SessionParty[] = []
   const failed: SessionParty[] = []
+  const filtered: SessionParty[] = []
+  const queued = new Set<string>()
   for (const t of targets) {
     const party: SessionParty = { kind: 'session', key: t.key, name: t.name }
     try {
@@ -371,6 +383,26 @@ function notifySessions(
       // a watch cannot enqueue the same entry again, even after the restriction is lifted.
       const targetKey = !t.unavailable && ctx.resolveKey ? ctx.resolveKey(t.key) : t.key
       const idle = t.day ? !canSendNowAgent(t.agent) : waitsUntilFree(t)
+      if (actionOnly(ctx.cfg, t.key, targetKey)) {
+        if (queued.has(targetKey)) continue
+        if (
+          previous &&
+          (!action || entry.set?.hold) &&
+          entry.author.kind !== 'owner' &&
+          !importantChange(
+            entry,
+            previous,
+            head,
+            isSession(head.createdBy, t.key) || isSession(head.createdBy, targetKey),
+          )
+        ) {
+          filtered.push(party)
+          continue
+        }
+        // Record the same identity the digest compares, including a bare alias on a node.
+        party.key = targetKey
+        queued.add(targetKey)
+      }
       schedule.add({
         key: targetKey,
         ...(t.name && { name: t.name }),
@@ -395,7 +427,7 @@ function notifySessions(
       failed.push(party)
     }
   }
-  return { told, delivered, covered, failed }
+  return { told, delivered, covered, failed, filtered }
 }
 
 // ------------------------------------------------------------------ writes
@@ -443,6 +475,7 @@ export function newThread(ctx: ThreadsCtx, input: NewThreadInput): Written {
     entry,
     told: [...new Set([...direct.told, ...watched.told])],
     untold: watched.untold,
+    ...(direct.filtered.length && { filtered: direct.filtered }),
     ...(direct.failed.length && { notifyFailed: direct.failed }),
     ...(same && { sameRef: same }),
   }
@@ -534,6 +567,7 @@ export interface PostInput {
   briefed?: boolean
   /** Suppresses direct wake/delivery on internal owner transitions (#693). */
   noDirect?: boolean
+  action?: boolean
   /** Sessions to notify directly when this entry is written (#1192). */
   notify?: readonly NotifyTarget[]
 }
@@ -831,7 +865,7 @@ export function postEntry(ctx: ThreadsCtx, head: ThreadHead, input: PostInput): 
     const schedule = ctx.schedule ?? fileSchedule
     for (const e of verdictNotices(schedule, head.id)) schedule.takeBack(e.id)
   }
-  const direct = notifySessions(ctx, done.written.head, done.written.entry, targets)
+  const direct = notifySessions(ctx, done.written.head, done.written.entry, targets, head, input.action)
   const entry: ThreadEntry = direct.delivered.length
     ? { ...done.written.entry, notified: direct.delivered }
     : done.written.entry
@@ -855,6 +889,7 @@ export function postEntry(ctx: ThreadsCtx, head: ThreadHead, input: PostInput): 
     entry,
     told: [...new Set([...direct.told, ...watched.told])],
     untold: watched.untold,
+    ...(direct.filtered.length && { filtered: direct.filtered }),
     ...(direct.failed.length && { notifyFailed: direct.failed }),
   }
 }
@@ -1117,6 +1152,15 @@ const blankOf = ({ verify: _verify, ...h }: ThreadHead): ThreadHead => ({
   rev: 0,
 })
 
+// Use structured changes, never guesses about the language or wording of a note.
+function importantChange(e: ThreadEntry, before: ThreadHead | null, after: ThreadHead, creator: boolean): boolean {
+  if (!creator || e.set?.hold || e.type === 'answer') return false
+  return (
+    !!e.closed ||
+    (statusChanged(before, after) && (!isOpen(after.status) || (after.status === 'waiting' && !!after.waitingOn)))
+  )
+}
+
 /** The least a watch must hear for this entry to reach it. */
 function entryLevel(e: ThreadEntry, before: ThreadHead | null, after: ThreadHead): number {
   if (e.type === 'answer') return LEVEL.answers
@@ -1210,6 +1254,7 @@ export function heardSince(
   directSeqs?: ReadonlySet<number>,
   resolvedSession?: string,
   news?: { after: number; told: ReadonlySet<number>; back: ReadonlySet<number> },
+  quiet = false,
 ): Heard {
   const watches = watchesOf(db, session)
   const matched = new Set<Watch>()
@@ -1305,6 +1350,10 @@ export function heardSince(
       const by = [...asked, ...asNews]
       const forOwner = ownerTarget?.key === session && isDirect(e)
       if (!by.length && !forOwner) continue
+      if (quiet && !forOwner && !given && !fails && !reopened && !returned) {
+        // answerAsk's callers tell the asker directly. A second digest would start another turn.
+        if (!st || !importantChange(e, st.before, st.after, made)) continue
+      }
       if (asNews.length) newsSeqs.push(e.seq)
       if (fails || reopened || returned) {
         backSeqs.push(e.seq)
@@ -1463,7 +1512,18 @@ export function tellOne(
   const told = new Set<number>(Array.isArray(pending?.threadsNews) ? pending.threadsNews : [])
   const back = new Set<number>(Array.isArray(pending?.threadsBack) ? pending.threadsBack : [])
   let since = pendingSince ?? cursor.seq
-  let heard = heardSince(ctx.db, session, since, rev, false, directSeqs, targetKey, { after: cursor.given, told, back })
+  const quiet = actionOnly(ctx.cfg, session, targetKey)
+  let heard = heardSince(
+    ctx.db,
+    session,
+    since,
+    rev,
+    false,
+    directSeqs,
+    targetKey,
+    { after: cursor.given, told, back },
+    quiet,
+  )
   if (!heard.items.length) return false
   let text = digestLine(heard.items)
   let hasOwnerPost = heard.ownerPosts.length > 0
@@ -1482,11 +1542,21 @@ export function tellOne(
   if (pending && !replaced) {
     since = cursor.seq
     const freshSeqs = new Set<number>(direct ? [direct.seq] : [])
-    heard = heardSince(ctx.db, session, since, rev, false, freshSeqs, targetKey, {
-      after: cursor.given,
-      told: new Set(),
-      back: new Set(),
-    })
+    heard = heardSince(
+      ctx.db,
+      session,
+      since,
+      rev,
+      false,
+      freshSeqs,
+      targetKey,
+      {
+        after: cursor.given,
+        told: new Set(),
+        back: new Set(),
+      },
+      quiet,
+    )
     if (!heard.items.length) return false
     text = digestLine(heard.items)
     hasOwnerPost = heard.ownerPosts.length > 0

@@ -31,6 +31,7 @@ import {
 } from '../core/owner-watch.ts'
 import type { Card, Item } from '../core/types.ts'
 import type { Party, ThreadEntry, ThreadHead, ThreadsConfig } from '../core/work-threads.ts'
+import { actionOnly } from '../core/work-threads.ts'
 import { cardMoving } from './card-moving.ts'
 import type { RemotePart } from './nodes/aggregate.ts'
 import { type EventSchedule, fileSchedule, openAsk } from './work-threads.ts'
@@ -82,7 +83,7 @@ export function forgetOwnerWatch(): void {
 
 export interface OwnerWatchCtx {
   db: BoardDb
-  cfg: Pick<ThreadsConfig, 'gapSec'>
+  cfg: Pick<ThreadsConfig, 'gapSec' | 'actionOnly'>
   /** The board's items as the last refresh collected them; null when it failed (nothing is compared). */
   items: readonly Item[] | null
   /** Checked node items (including offline copies) and the freshness of each link's live payload. */
@@ -179,7 +180,7 @@ export function tellOwnerWatchers(ctx: OwnerWatchCtx): string[] {
         const replaced = pending ? schedule.takeBack(pending.id) : false
         const base = replaced && had.base ? had.base : had.told
         const prevAt = replaced ? (had.prevAt ?? 0) : had.at
-        const text = ownerLine(base, now)
+        const text = actionOnly(ctx.cfg, w.session, targetKey) ? '' : ownerLine(base, now)
         if (!text) {
           // Asked and settled before the line went out: nothing to say, nothing pending, no gap to wait.
           state[w.session] = { told: now, at: prevAt }

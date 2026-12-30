@@ -1027,3 +1027,39 @@ describe('node listener and handler key resolution (#869)', () => {
     expect(w.schedule.entries[0]).toMatchObject({ id: 'pre1', key: BARE, teamThread: threadKey, teamCount: 2 })
   })
 })
+
+test('#1775 a quiet handler does not spill chat to the listener even when it leaves', async () => {
+  const w = await world()
+  Object.assign(w.cfg, { threads: { actionOnly: ['sess-acme'] } })
+  agentsOn(w.P.pub, ['acme'])
+  const thread = { id: crypto.randomUUID(), title: 'Synthetic' }
+  await deliver(w, w.P, 'start', { thread })
+  const key = `${w.P.pub}/${thread.id}`
+  expect(w.router.assign(key, { key: 'sess-acme', name: 'acme-work' })).toEqual({ ok: true })
+  w.schedule.entries.length = 0
+  w.s.svc.setThread(key, { hidden: true })
+  await deliver(w, w.P, 'routine', { thread })
+  expect(w.schedule.entries).toEqual([])
+  w.items.splice(0, 1)
+  await deliver(w, w.P, 'still routine', { thread })
+  expect(w.schedule.entries).toEqual([])
+})
+
+test('#1775 unhandled and auto-assigned topics stay quiet for opted-in sessions', async () => {
+  const w = await world()
+  Object.assign(w.cfg, { threads: { actionOnly: ['sess-acme', 'sess-listener'] } })
+  agentsOn(w.P.pub, ['acme'])
+  const thread = { id: crypto.randomUUID(), title: 'Synthetic' }
+  await deliver(w, w.P, 'ordinary', { thread })
+  expect(w.schedule.entries).toEqual([])
+  const result = await w.router.agentPost({
+    to: w.P.pub,
+    thread: { id: thread.id },
+    text: 'reply',
+    session: { key: 'sess-acme' },
+  })
+  expect(result).toMatchObject({ ok: true, sent: true })
+  expect(readThreads()[`${w.P.pub}/${thread.id}`]?.handler?.key).toBe('sess-acme')
+  await deliver(w, w.P, 'more', { thread })
+  expect(w.schedule.entries).toEqual([])
+})

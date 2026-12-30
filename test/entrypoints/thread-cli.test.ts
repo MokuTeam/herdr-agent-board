@@ -1983,3 +1983,50 @@ test.each(['owner stop', 'ask', 'off', 'off after reserving', 'codex turn'] as c
     expect(queued()).toHaveLength(0)
   },
 )
+
+test('#1775 only actionable entries queue turns for an opted-in creator, including direct + watch', async () => {
+  assert.ok(master.kind === 'session')
+  const { run } = setUp({ threads: { actionOnly: [master.key] } })
+  const post = async (...args: string[]) => {
+    const result = await run(mapper, ['post', 'atlas-1', ...args])
+    assert.equal(result.code, 0, result.err)
+    if (args.includes('receipt')) assert.match(result.out, /board only: master/)
+    return listEntries().filter(e => e.key === master.key).length
+  }
+  await run(master, ['new', 'Task'])
+  await run(master, ['watch', 'atlas-1', '--what', 'all', '--wake'])
+  assert.equal(await post('progress'), 0)
+  assert.equal(await post('--notify', 'master', 'receipt'), 0)
+  assert.equal(await post('--status', 'doing', 'progress'), 0)
+  assert.equal(await post('--notify', 'master', '--action', 'decision'), 1)
+  assert.equal(await post('--status', 'waiting', '--waiting', 'review', '--notify', 'master', 'blocked'), 2)
+  assert.equal(await post('--status', 'done', '--notify', 'master', '--notify', 'master', 'result'), 3)
+  assert.equal(await post('--notify', 'master', 'receipt'), 3)
+})
+
+test('#1775 the creator gets the result once, other watchers only read it on the board', async () => {
+  assert.ok(master.kind === 'session' && mapper.kind === 'session')
+  const { run } = setUp({ threads: { actionOnly: [master.key, mapper.key] } })
+  await run(master, ['new', 'Task'])
+  await run(mapper, ['watch', 'atlas-1', '--what', 'all', '--wake'])
+  const owner: Party = { kind: 'owner' }
+  assert.equal((await run(owner, ['post', 'atlas-1', '--status', 'doing'])).code, 0)
+  assert.equal(events(master.key).length, 0)
+  assert.equal(events(mapper.key).length, 0)
+  assert.equal((await run(owner, ['done', 'atlas-1'])).code, 0)
+  assert.equal(events(master.key).length, 1)
+  assert.equal(events(mapper.key).length, 0)
+})
+
+test('#1775 an assignment and a direct owner note still reach the selected holder', async () => {
+  assert.ok(mapper.kind === 'session')
+  const { run } = setUp({ threads: { actionOnly: [mapper.key] } })
+  await run(master, ['new', '--to', 'atlas-mapper', 'Task'])
+  assert.equal(events(mapper.key).length, 1)
+  deliver(mapper.key)
+  await run(master, ['post', 'atlas-1', 'routine'])
+  assert.equal(events(mapper.key).length, 0)
+  await run({ kind: 'owner' }, ['post', 'atlas-1', 'please act'])
+  assert.equal(events(mapper.key).length, 1)
+  assert.equal(events(mapper.key)[0]?.noWake, undefined)
+})

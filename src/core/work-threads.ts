@@ -287,7 +287,13 @@ export interface Watch {
   terminal?: string
 }
 
+/** Exact session keys only. Never match a display name or another node's bare key. */
+export function actionOnly(cfg: Pick<ThreadsConfig, 'actionOnly'> | null, key: string, resolved = key): boolean {
+  return !!cfg?.actionOnly?.some(k => k === key || k === resolved)
+}
+
 export interface ThreadsConfig {
+  actionOnly?: string[]
   /** Sessions write and get the brief's block; false: threads are the owner's. */
   agents: boolean
   /** The least time between two events for one session, in seconds. */
@@ -421,6 +427,9 @@ export function threadsConfig(raw: unknown): ThreadsConfig | null {
   const gap = Number(events.gapSec)
   return {
     agents: r.agents !== false,
+    ...(Array.isArray(r.actionOnly) && {
+      actionOnly: r.actionOnly.filter((s): s is string => typeof s === 'string' && !!s.trim()),
+    }),
     gapSec: Number.isFinite(gap) && gap >= 0 ? Math.min(gap, 3600) : GAP_SEC,
     share: r.share !== false,
     ...(r.cases === true && { cases: true as const }),
@@ -1319,7 +1328,7 @@ export function threadsBrief(cfg?: Pick<ThreadsConfig, 'cases'> | null, mcp = fa
   if (mcp) {
     return [
       '- threads / thread: work handed to you as a thread (a key like atlas-12) is reported there, not by messaging whoever handed it out; they hear one line.',
-      '  `threads` op `list` (mine, lane), `show` (key, last, since), `changes`; `thread` op `new`, `post` (key, status, summary, text, files, notify to ping sessions at once), `ask` (key, text), `set`, `watch`. See the agent-board-threads skill.',
+      '  `threads` op `list` (mine, lane), `show` (key, last, since), `changes`; `thread` op `new`, `post` (key, status, summary, text, files, notify + action for requests), `ask` (key, text), `set`, `watch`. See the agent-board-threads skill.',
       ...(cfg?.cases
         ? [
             '  A case you hold (CLI): `board thread post <key> --state "<where it stands, what next>"` before stopping; `board thread brief <key>` reads one.',
@@ -1329,7 +1338,7 @@ export function threadsBrief(cfg?: Pick<ThreadsConfig, 'cases'> | null, mcp = fa
   }
   return [
     '- board thread: work handed to you as a thread (a key like atlas-12) is reported in that thread, not in a message to whoever handed it out; they hear one line.',
-    '  board thread post <key> [--status doing|waiting|done] [--summary "<one line>"] [--file <report>] [--notify <session>] ["<note>"]: progress, results, or ping a session at once. board thread ask <key> "<question>": needs the owner. board thread --help for more; agent-board-threads skill for handing work out.',
+    '  board thread post <key> [--status doing|waiting|done] [--summary "<one line>"] [--file <report>] [--notify <session> [--action]] ["<note>"]: use --action for requests. board thread ask <key> "<question>": needs the owner. board thread --help for more; agent-board-threads skill for handing work out.',
     ...(cfg?.cases ? [CASES_BRIEF] : []),
   ].join('\n')
 }
