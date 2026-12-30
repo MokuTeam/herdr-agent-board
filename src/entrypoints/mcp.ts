@@ -152,7 +152,7 @@ export const TOOLS = [
         op: { type: 'string', enum: ['new', 'post', 'ask', 'set', 'watch'] },
         key: { type: 'string', description: 'The thread key (all but new)' },
         title: { type: 'string', description: 'new, set: one line, 80 characters at most' },
-        text: { type: 'string', description: 'post: a note; ask: the question' },
+        text: { type: 'string', description: 'new: what the work is; post: a note; ask: the question' },
         options: { type: 'array', items: { type: 'string' }, minItems: 2, maxItems: 4, description: 'ask: answers' },
         service_ok: {
           type: 'boolean',
@@ -255,6 +255,15 @@ export function writeArgv(a: Record<string, unknown>): string[] {
       })
     : []
   if (notify.length && op !== 'post' && op !== 'new') throw new Bad('notify goes with post or new')
+  // What an op does not take is refused, never dropped (#1755); a blank one says nothing and passes.
+  if (op !== 'post') {
+    const extra = [
+      ...(text?.trim() && op !== 'new' && op !== 'ask' ? ['text'] : []),
+      ...(summary?.trim() ? ['summary'] : []),
+      ...(files.length ? ['files'] : []),
+    ]
+    if (extra.length) throw new Bad(`${extra.join(' and ')}: only with post, not with ${String(op)}`)
+  }
   if (op === 'new') {
     if (!title?.trim()) throw new Bad('new needs a title')
     return [
@@ -262,6 +271,7 @@ export function writeArgv(a: Record<string, unknown>): string[] {
       ...(parent ? ['--parent', parent] : []),
       ...(to ? ['--to', to] : []),
       ...(status === 'doing' && !to ? ['--doing'] : []),
+      ...(text?.trim() ? ['--text', text] : []),
       ...notify.flatMap(n => ['--notify', n]),
       '--',
       title,
