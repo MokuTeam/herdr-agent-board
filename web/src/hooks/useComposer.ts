@@ -111,10 +111,8 @@ export function useComposer(
           files: attachments.list,
           canMutate: board.canMutate && detail?.status !== 'missing',
           detail: open !== null && detail?.key === open ? detail.data : null,
-          item: key =>
-            key === open && detail?.status === 'missing' && board.ui.selected
-              ? board.ui.selected
-              : board.data?.items.find(i => i.key === key),
+          selected: board.ui.selected,
+          item: key => board.data?.items.find(i => i.key === key),
           t,
         }
       },
@@ -173,6 +171,7 @@ export function useComposer(
       retry: (id, anyway) => void session.retry(id, anyway),
       edit: session.edit,
       say: (text, asked) => {
+        if (!current()) return false
         const sent = session.say(text, asked)
         void sent
         return sent !== null

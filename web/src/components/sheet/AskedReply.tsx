@@ -6,7 +6,7 @@ import type { ConversationTurn } from '../../../../src/core/transcript.ts'
 import type { Item } from '../../../../src/core/types.ts'
 import type { OutboxControls } from '../../hooks/useComposer.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
-import { askedKey, askedOf, typed, yesNo } from '../../models/asked.ts'
+import { askedKey, askedOf, replyTarget, typed, yesNo } from '../../models/asked.ts'
 import { sendsOnKey } from '../../models/composer.ts'
 import { MessageText } from './MessageText.tsx'
 
@@ -31,14 +31,15 @@ export function AskedReply({ item, conversation, outbox, why, busy = false }: As
   const open = openFor === of
   const last = conversation?.findLast(turn => turn.role === 'assistant')
   const state = outbox.answer(item.key, asked)
-  const saved = typed.get(item.key)
+  const target = replyTarget(item)
+  const saved = typed.get(target)
   const text = saved?.text ?? ''
   const moved = !!text && saved?.of !== of
   const words = yesNo(asked.question)
 
   function say(answer: string) {
     // The text leaves the field only once it is on its way.
-    if (outbox.say(answer, asked)) typed.delete(item.key)
+    if (outbox.say(answer, asked)) typed.delete(target)
     redraw()
   }
 
@@ -46,7 +47,7 @@ export function AskedReply({ item, conversation, outbox, why, busy = false }: As
     if (!text.trim() || busy) return
     if (!moved) return say(text)
     // The first press only takes the new question for this text.
-    typed.set(item.key, { of, text })
+    typed.set(target, { of, text })
     redraw()
   }
 
@@ -107,8 +108,8 @@ export function AskedReply({ item, conversation, outbox, why, busy = false }: As
               onChange={e => {
                 const value = e.currentTarget.value
                 // Emptied, it belongs to no question: what is typed next is for the one on show.
-                if (value) typed.set(item.key, { of: saved?.of ?? of, text: value })
-                else typed.delete(item.key)
+                if (value) typed.set(target, { of: saved?.of ?? of, text: value })
+                else typed.delete(target)
                 redraw()
               }}
               onKeyDown={e => {

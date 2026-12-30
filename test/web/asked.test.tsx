@@ -7,7 +7,7 @@ import { act } from 'react'
 import { translator } from '../../src/core/i18n/translator.ts'
 import type { Item } from '../../src/core/types.ts'
 import type { OutboxControls } from '../../web/src/hooks/useComposer.ts'
-import { type Asked, askedOf, typed, yesNo } from '../../web/src/models/asked.ts'
+import { type Asked, askedOf, replyTarget, typed, yesNo } from '../../web/src/models/asked.ts'
 import { composerSession, type SendResult } from '../../web/src/models/composer-session.ts'
 import { draftBook } from '../../web/src/models/drafts.ts'
 
@@ -67,6 +67,7 @@ function composer() {
   const posts: Record<string, unknown>[] = []
   const storage = new Map<string, string>()
   let answer: (r: SendResult) => void = () => {}
+  let current = it
   const box = composerSession({
     drafts: draftBook({
       getItem: k => storage.get(k) ?? null,
@@ -79,7 +80,7 @@ function composer() {
       files: [],
       canMutate: true,
       detail: null,
-      item: () => it,
+      item: () => current,
       t: translator('en'),
     }),
     setText() {},
@@ -104,7 +105,12 @@ function composer() {
     now: () => 1_000_000,
   })
   box.opened(it.key, false)
-  return { box, it, posts, storage, answer: (r: SendResult) => answer(r) }
+  const select = (next: Item) => {
+    current = next
+    box.opened(next.key, false)
+    box.cards()
+  }
+  return { box, it, posts, storage, select, answer: (r: SendResult) => answer(r) }
 }
 
 test('an answer goes once, with the question it is for, and leaves the box and its draft alone', async () => {
@@ -151,10 +157,10 @@ test('an answer the board refused as for another question goes back into the blo
   it.lastText = 'Newer. Ship it?'
   answer({ ok: false, error: 'changed', code: 'asked' })
   await first
-  expect(typed.get('a')?.text).toBe('only the sandbox')
+  expect(typed.get(replyTarget(it))?.text).toBe('only the sandbox')
   expect(box.answer('a', askedOf(it))).toBeNull()
   expect(box.waiting('a', 'a', null)).toEqual([])
-  typed.delete('a')
+  typed.delete(replyTarget(it))
 })
 
 test('a refused answer stays at the foot while the page has the old question, and after', async () => {
@@ -166,7 +172,7 @@ test('a refused answer stays at the foot while the page has the old question, an
   it.attention = ''
   box.cards()
   expect(box.waiting('a', 'a', null)).toMatchObject([{ text: 'only the sandbox', state: 'failed' }])
-  expect(typed.has('a')).toBe(false)
+  expect(typed.has(replyTarget(it))).toBe(false)
   box.edit(box.waiting('a', 'a', null)[0]?.id ?? '')
   expect(box.waiting('a', 'a', null)).toEqual([])
 })
@@ -192,12 +198,12 @@ test('the block opens the whole message and holds text typed for another questio
   }
   const q = (sel: string) => dom.window.document.querySelector(sel) as HTMLElement | null
   const root = createRoot(q('#root') as HTMLElement)
-  const draw = (question: string, why = '', busy = false) =>
+  const draw = (question: string, why = '', busy = false, session = 'original') =>
     act(async () =>
       root.render(
         <I18nProvider lang="en">
           <AskedReply
-            item={{ key: 'x', question, lastText: `Long text. ${question}` } as Item}
+            item={{ key: 'x', session, question, lastText: `Long text. ${question}` } as Item}
             conversation={[{ role: 'assistant', text: `The first paragraph.\n\n${question}`, at: 1 }]}
             outbox={outbox}
             why={why}
@@ -250,8 +256,41 @@ test('the block opens the whole message and holds text typed for another questio
   await type('')
   expect(q('[data-answer="Yes"]')).not.toBeNull()
 
+  await type('original answer')
+  await draw('Should I send it?', '', false, 'replacement')
+  expect((q('textarea') as HTMLTextAreaElement).value).toBe('')
+  await draw('Should I send it?')
+  expect((q('textarea') as HTMLTextAreaElement).value).toBe('original answer')
+  await type('')
   await draw('Which file should go?', 'This device is offline')
   expect(q('form')).toBeNull()
   expect(q('.asked-reply')?.textContent).toContain('This device is offline')
   await act(async () => root.unmount())
+})
+
+test('a delayed answer belongs only to its original device and SID (#1764)', async () => {
+  const { box, it, answer, select } = composer()
+  const asked = askedOf(it)
+  const sent = box.say('original', asked)
+  select({ ...it, session: 'replacement' })
+  expect(box.answer(it.key, asked)).toBeNull()
+  answer({ ok: true })
+  await sent
+  expect(box.answer(it.key, asked)).toBeNull()
+  select({ ...it, device: 'other' })
+  expect(box.answer(it.key, asked)).toBeNull()
+  select(it)
+  expect(box.answer(it.key, asked)?.state).toBe('sent')
+})
+
+test('a rejected answer waits for its original session before returning to the field (#1764)', async () => {
+  const { box, it, answer, select } = composer()
+  const sent = box.say('original', askedOf(it))
+  select({ ...it, session: 'replacement', lastText: 'Updated' })
+  answer({ ok: false, error: 'changed', code: 'asked' })
+  await sent
+  expect([...typed.values()].some(v => v.text === 'original')).toBe(false)
+  select({ ...it, lastText: 'Updated' })
+  expect([...typed.values()].some(v => v.text === 'original')).toBe(true)
+  typed.clear()
 })
