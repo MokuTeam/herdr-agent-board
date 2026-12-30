@@ -24,15 +24,30 @@ export const sessionMissing = (open: string | null, onBoard: boolean, status: De
  * A draft goes by the Claude session, else by the card (a session without a Claude id), so it
  * stays with the session through a close, a switch to another one or a reload.
  */
-export const draftKey = (it: Pick<Item, 'session' | 'key'> | null | undefined): string | null =>
-  it?.session || it?.key || null
+export const draftKey = (it: Pick<Item, 'session' | 'key' | 'device'> | null | undefined): string | null =>
+  it?.device ? `@${it.device}:${it.session || it.key}` : it?.session || it?.key || null
+
+export function sameTarget(a: Item, b: Item): boolean {
+  return a.key === b.key && a.device === b.device && a.session === b.session
+}
+
+// The node proxy forwards the device's own response, with its local key.
+export function matchesDetail(target: Item, read: Item): boolean {
+  return (
+    sameTarget(target, read) ||
+    (!!target.device &&
+      !read.device &&
+      target.key === `@${target.device}:${read.key}` &&
+      target.session === read.session)
+  )
+}
 
 /**
  * What the card says that warrants reading its detail again (web/app.js onData). A helper at work
  * changes the sheet too, while the session itself may wait for it.
  */
 export const detailStamp = (it: Item): string =>
-  `${it.activity}|${it.status}|${it.column}|${it.wait}|${it.doing}|${it.category}|${it.helpers?.at ?? ''}|${it.helpers?.running ?? ''}${it.browser ? `|${it.browser.holder}` : ''}`
+  `${JSON.stringify([it.device, it.session])}|${it.activity}|${it.status}|${it.column}|${it.wait}|${it.doing}|${it.category}|${it.helpers?.at ?? ''}|${it.helpers?.running ?? ''}${it.browser ? `|${it.browser.holder}` : ''}`
 
 export interface BoardTurn {
   /** The board before this one (none yet: the page starts out of date). */

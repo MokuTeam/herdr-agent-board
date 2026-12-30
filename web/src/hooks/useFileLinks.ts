@@ -97,16 +97,11 @@ async function forwarded(url: string, ref: string): Promise<string> {
   return url
 }
 
-function messageGallery(a: HTMLAnchorElement): ReportGallery | null {
-  const message = a.closest('.msg .md, .wt-scroll .team-msg .md')
-  if (!message || !uploadPicture(a)) return null
-  const links = Array.from(message.querySelectorAll<HTMLAnchorElement>('a.ext[href]')).filter(uploadPicture)
-  const index = links.indexOf(a)
-  if (index < 0) return null
+function uploadFor(message: Element) {
   const bubble = message.closest<HTMLElement>('.msg, .team-msg')
   const key = bubble?.dataset.uploadKey
   const hints = new Map<string, string>(JSON.parse(bubble?.dataset.uploadHints ?? '[]'))
-  const items = links.map(link => {
+  return (link: HTMLAnchorElement) => {
     const label = link.textContent?.trim() || link.pathname
     const url = link.href
     const item = { path: '', uploadUrl: url, label, caption: label }
@@ -114,7 +109,63 @@ function messageGallery(a: HTMLAnchorElement): ReportGallery | null {
     if (key && parseNodeKey(key)) return { ...item, uploadUrl: keyed(url, key) }
     const ref = hints.get(url)
     return ref ? { ...item, resolveUpload: () => forwarded(url, ref) } : item
-  })
+  }
+}
+
+// Markdown is already escaped. Work only on validated anchors inside this one message.
+export function showUploadPictures(message: HTMLElement) {
+  if (!message.matches('.msg .md, .wt-scroll .team-msg .md')) return
+  const itemFor = uploadFor(message)
+  const seen = new Map<string, HTMLAnchorElement>()
+  for (const link of message.querySelectorAll<HTMLAnchorElement>('a.ext[href]')) {
+    if (!uploadPicture(link)) continue
+    const item = itemFor(link)
+    const previous = link.previousSibling
+    const imageMarkup = previous?.nodeType === 3 && previous.textContent?.endsWith('!')
+    if (imageMarkup) previous.textContent = previous.textContent?.slice(0, -1) ?? ''
+    const first = seen.get(item.uploadUrl)
+    if (first) {
+      if (item.label !== first.textContent) {
+        // Keep prose in place. A repeated Markdown image supplies alternate text instead.
+        if (!imageMarkup) {
+          link.replaceWith(item.label)
+          continue
+        }
+        first.title = item.label
+        first.querySelector('img')?.setAttribute('alt', item.label)
+      }
+      const parent = link.parentElement
+      link.remove()
+      if (parent?.tagName === 'P' && !parent.textContent?.trim() && !parent.children.length) parent.remove()
+      continue
+    }
+    seen.set(item.uploadUrl, link)
+    if (link.querySelector('.upload-preview')) continue
+    const img = message.ownerDocument.createElement('img')
+    img.alt = ''
+    img.loading = 'lazy'
+    img.className = 'upload-preview'
+    img.onerror = async () => {
+      img.onerror = () => {
+        img.hidden = true
+      }
+      const url = 'resolveUpload' in item ? await item.resolveUpload() : item.uploadUrl
+      if (!img.isConnected) return
+      if (url !== item.uploadUrl) img.src = url
+      else img.hidden = true
+    }
+    link.append(img)
+    img.src = item.uploadUrl
+  }
+}
+
+function messageGallery(a: HTMLAnchorElement): ReportGallery | null {
+  const message = a.closest('.msg .md, .wt-scroll .team-msg .md')
+  if (!message || !uploadPicture(a)) return null
+  const links = Array.from(message.querySelectorAll<HTMLAnchorElement>('a.ext[href]')).filter(uploadPicture)
+  const index = links.indexOf(a)
+  if (index < 0) return null
+  const items = links.map(uploadFor(message))
   return { items, index, origin: index }
 }
 

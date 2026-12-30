@@ -2514,14 +2514,26 @@ an hour to sleep, when it is on). The board's entries are files, and the board k
 
 ## Lane groups
 
-In Categories, give several lanes the same **Group** name (up to 40 characters), or clear the
-field to take a lane out. In `config.json` this is an optional `"group": "Garden"` on each lane.
-The web board shows the group where its first lane was. Its badge counts cards waiting for you,
-even while you have another group selected. Pick a group to show its lanes, then a lane to narrow
-the view, or All to clear it. The pick follows the name as lanes join or leave. While no lane
-has that name, the board shows All and remembers the group. When its lanes return (for example,
-after a node restarts), the group is selected again unless you picked something else in the
-meantime. Groups do not change Team sharing.
+In **Categories**, enter the same **Group** name for several categories (up to 40
+characters). Clear the field to return a category to the top level. A group appears where its
+first category was. Its badge counts cards waiting for you even when another group is selected.
+Choose a group to show its categories, a category to narrow the view, or **All** to clear it.
+Categories known only to a node appear at the top level on that node, as in the editor.
+
+The main board keeps visual groups in `config.json` under `laneParents`. Each entry has a
+stable `id`, a `title` and a `children` list of category IDs. The board reads older settings
+without writing at startup. An explicit edit saves the links and keeps each category’s `group`
+name for older versions. A visual group has no card address, master or access rights.
+Moving a category leaves its addresses, assignments and Team sharing intact.
+
+The browser remembers the group ID and name in `board.filter`. A saved pick follows the
+group through renames. Clicking a reused name selects the current holder of that name.
+While the selected group is missing, the board shows **All** and restores the pick when
+the group returns, unless you made another selection.
+
+The browser keeps each group's selected category IDs in pick order, including an empty
+selection. Switching groups restores that subset. It keeps the sub-lanes of each project
+separately. Removing a category from a group drops it from that group's saved selection.
 
 The default layout keeps an open group and its categories in one frame. To put the categories
 below the groups, choose **Settings → Display → Groups and categories → Two rows**. The choice
@@ -2538,28 +2550,42 @@ choose **Show only**. From All, the tab works like any other category. Choose **
 to remove the pin. Pins are saved with the category on the main board (`"alwaysShow": true`).
 They do not change the saved filter, the group’s count or where a new session starts.
 
-## Parts inside a project
+<a id="parts-inside-a-project"></a>
 
-In **Categories**, open a project's **…** menu and choose **Add a part**. Give it a title and
+## Sub-lanes inside a project
+
+The Russian menus use **Группа**, **лейн** and **саблейн**.
+
+In **Categories**, open a project's **…** menu and choose **Add a sub-lane**. Give it a title and
 check the suggested id. The first successful addition sets `"subLanes": true` in the main board's
-`config.json`, including when you use a node's page. Deleting the last part leaves that setting
+`config.json`, including when you use a node's page. Deleting the last sub-lane leaves that setting
 in place. Before the first addition, an absent key keeps the old behavior, including
 `board cat a/b` selecting lane `ab`. An explicit `"subLanes": false` or `"subLanes": { "on": false }`
-hides the menu item and leaves stored parts inactive. Existing enabled boards need no changes.
+hides the menu item and leaves stored sub-lanes inactive. Existing enabled boards need no changes.
 
 In **One row**, pick a group and then a project. The group tab stays just before the project's
-frame as extra parts move into **More**. Pick the group tab to return to its projects, or the
+frame as extra sub-lanes move into **More**. Pick the group tab to return to its projects, or the
 left arrow on a phone to show all categories. With **Two rows** the
-parts appear below the project. **All** in the lower row shows the whole project. The main
-**All** keeps the usual tabs for parts with sessions. The project's own cards come first,
-followed by a band for each part across all status columns. Click a band's name to fold it.
-This browser remembers the folds. Search results and the open session stay visible.
+sub-lanes appear below the project. **All** in the lower row shows the whole project. The main
+**All** keeps the usual tabs for sub-lanes with sessions. The project's own cards come first,
+followed by a band for each sub-lane across all status columns. Click a band's name to fold it.
+Only projects inside a group remember their selected sub-lanes. An ungrouped lane, including
+one beside a group, keeps the original behavior. Its current `board.filter` still works.
+After **All**, picking that lane shows all its sessions. Clearing its last sub-lane returns
+to **All**. Moving a project out of a group stops applying its saved subset immediately.
+**Show only** and a lane's Terminal digit open the whole lane everywhere. Starting a session
+brings its lane into view even if its sub-lane was outside the selection.
 
-Projects and parts share the same **…** menu for renaming, folders, order and master assignments.
-Drag a project between groups or a part within its project. A group is a label on projects.
-A part stays inside its project, which keeps the same lane for time, billing, threads and Team.
+This browser remembers folded bands by ID. Within a group, selecting
+the last active sub-lane again leaves only the project's own cards. Choose the project or
+**All** in its row to show them all again. Returning to a project restores the selection,
+including an empty one. Search results and the open session stay visible.
 
-Each part has an id (letters, digits, `-` and `_`) and can have a title, color and folders.
+Projects and sub-lanes share the same **…** menu for renaming, folders, order and master assignments.
+Drag a project between groups or a sub-lane within its project.
+A sub-lane stays inside its project, which keeps the same lane for time, billing, threads and Team.
+
+Each sub-lane has an id (letters, digits, `-` and `_`) and can have a title, color and folders.
 
 ```json
 "subLanes": true,
@@ -2569,12 +2595,12 @@ Each part has an id (letters, digits, `-` and `_`) and can have a title, color a
 ]
 ```
 
-The longest matching folder wins. A part's folder also puts the session in its project.
-Use `board cat acme/web` or `spawn-agent --lane acme/web` to pick the part. With parts enabled,
-`board cat acme/web "Web"` saves it in the configuration. A part named only by a card appears
+The longest matching folder wins. A sub-lane's folder also puts the session in its project.
+Use `board cat acme/web` or `spawn-agent --lane acme/web` to pick the sub-lane. With sub-lanes enabled,
+`board cat acme/web "Web"` saves it in the configuration. A sub-lane named only by a card appears
 in the tree too. Select `board cat acme` for the project itself, or use the card menu or drag
-a card to a band. Deleting a part returns its cards to the project. Moving a card to another
-project clears its previous part.
+a card to a band. Deleting a sub-lane returns its cards to the project. Moving a card to another
+project clears its previous sub-lane.
 
 ## Watches
 

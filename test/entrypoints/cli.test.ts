@@ -673,3 +673,24 @@ test('board remind for a session in another profile takes its folder and name fr
   assert.equal(own.code, 0, own.out)
   assert.equal(read(box, idIn(own.out, 'reminder'))?.name, 'Work two')
 })
+
+test('visual parents never become a cat address, with or without sub-lanes', async () => {
+  for (const subLanes of [true, { on: true }, false, undefined]) {
+    const box = await sandbox()
+    const key = '11111111-2222-3333-4444-555555555555'
+    config(box, {
+      categories: [{ id: 'a', group: 'Top', color: 'blue', paths: [], subLanes: [{ id: 'b' }] }],
+      laneParents: [{ id: 'parent:1', title: 'Top', children: ['a'] }],
+      subLanes,
+    })
+    for (const address of ['a', 'a/b']) {
+      const r = await cli(box, ['cat', '--session', key, address])
+      assert.equal(r.code, 0, r.out)
+      const card = JSON.parse(readFileSync(join(box.cards, `${key}.json`), 'utf8'))
+      assert.deepEqual(
+        [card.category, card.subLane],
+        address === 'a' ? ['a', undefined] : subLanes ? ['a', 'b'] : ['ab', undefined],
+      )
+    }
+  }
+}, 30000)

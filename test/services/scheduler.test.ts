@@ -1522,3 +1522,39 @@ for (const backup of [undefined, 's1']) {
     ).toEqual(['p2'])
   })
 }
+
+test('a pending lane delivery follows its address after a visual move', async () => {
+  const { categoriesEdited } = await import('../../src/adapters/config-file.ts')
+  const box = await sandbox()
+  twoSessions(box, 's2')
+  put(box, {
+    id: 'abc172',
+    key: 's2',
+    text: 'visual delivery',
+    from: { key: 'author', name: 'Author' },
+    next: Date.now(),
+    laneRoute: { lane: 'oak/leaf' },
+  })
+  const cfg = {
+    subLanes: true,
+    categories: [
+      {
+        id: 'oak',
+        group: 'Before',
+        color: 'blue',
+        paths: [],
+        laneMaster: { master: 's2', backup: 's1', at: 1, by: 'owner' },
+        subLanes: [{ id: 'leaf' }],
+      },
+    ],
+  }
+  expect(categoriesEdited(cfg, { op: 'move', id: 'oak', group: 'After', before: null }).ok).toBe(true)
+  await scheduler(box, cfg)
+  await until(() => !read(box, 'abc172') && prompts(box).some(p => p.includes('visual delivery')))
+  expect(
+    box
+      .calls()
+      .filter(c => c[1] === 'prompt' && c[3]?.includes('visual delivery'))
+      .map(c => c[2]),
+  ).toEqual(['p2'])
+})

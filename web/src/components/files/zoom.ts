@@ -53,6 +53,8 @@ export interface ImageZoom {
   key(e: ZoomKey): boolean
   /** Image-only fine steps around the centre, or zero to fit. */
   adjust?(by: -1 | 0 | 1): void
+  /** Target scale, including a step still animating. Undefined means fit. */
+  galleryScale?(): number | undefined
   toggle(): void
   destroy(): void
 }
@@ -60,6 +62,7 @@ export interface ImageZoom {
 export interface ZoomOptions {
   /** The image's own size in pixels. */
   size: ImageBox
+  initialScale?: number | undefined
   /** Keeps it smooth at any zoom (an SVG). */
   vector?: boolean
   onChange?: (state: ZoomState) => void
@@ -101,7 +104,7 @@ type Gesture =
 export function zoomImage(
   stage: HTMLElement,
   img: HTMLImageElement,
-  { size, vector = false, onChange = () => {} }: ZoomOptions,
+  { size, initialScale, vector = false, onChange = () => {} }: ZoomOptions,
 ): ImageZoom {
   const measure = (): ZoomStage => ({
     w: stage.clientWidth,
@@ -110,11 +113,21 @@ export function zoomImage(
   })
   const soft = () => !reducedMotion.matches
   let room = measure()
+  // A zoom chosen on a wide photo may be below fit on a portrait. Keep it reachable
+  // while stepping or pinching, without changing what the fit button means.
+  const limits = () => zoomLimits(size, room)
+  const minimum = (fit: number) => Math.min(initialScale ?? fit, fit)
+  const scaled = (from: ZoomView, scale: number, point: ZoomPoint) =>
+    zoomTo(from, scale, point, size, room, initialScale)
   let view = fitView(size, room)
+  if (initialScale !== undefined) {
+    view = scaled(view, initialScale, { x: room.w / 2, y: room.h / 2 })
+  }
+  // Remember an explicit scale even if it coincides with fit on this photo.
+  const initial = view
   // Where the image is headed: the view itself at rest or under a finger, else the animation's
   // end, which wheel notches and keys add up from.
   let goal = view
-  const limits = () => zoomLimits(size, room)
 
   stage.classList.add('zoomable')
   img.draggable = false
@@ -203,8 +216,8 @@ export function zoomImage(
   /** Let go at velocity `v`: back within the limits, or a glide on from the flick. */
   function settle(v: ZoomPoint, center: ZoomPoint | null): void {
     const lim = limits()
-    if (view.s < lim.fit * 0.999 || view.s > lim.max * 1.001) {
-      animate(zoomTo(view, view.s, center ?? { x: room.w / 2, y: room.h / 2 }, size, room), EDGE_RESPONSE)
+    if (view.s < minimum(lim.fit) * 0.999 || view.s > lim.max * 1.001) {
+      animate(scaled(view, view.s, center ?? { x: room.w / 2, y: room.h / 2 }), EDGE_RESPONSE)
       return
     }
     if (!soft()) v = { x: 0, y: 0 }
@@ -247,7 +260,7 @@ export function zoomImage(
       gesture = {
         pinch: true,
         start,
-        raw: soft() ? unsoftScale(view.s, lim.fit, lim.max) : view.s,
+        raw: soft() ? unsoftScale(view.s, minimum(lim.fit), lim.max) : view.s,
         c0: mid(a, b),
         d0: dist(a, b),
       }
@@ -264,7 +277,12 @@ export function zoomImage(
       at = mid(a, b)
       const raw = g.raw * (g.d0 > 0 ? dist(a, b) / g.d0 : 1)
       g.at = at
-      next = pinchView(g.start, soft() ? softScale(raw, lim.fit, lim.max) : clamp(raw, lim.fit, lim.max), g.c0, at)
+      next = pinchView(
+        g.start,
+        soft() ? softScale(raw, minimum(lim.fit), lim.max) : clamp(raw, minimum(lim.fit), lim.max),
+        g.c0,
+        at,
+      )
     } else {
       at = a
       next = { s: g.start.s, x: g.start.x + at.x - g.p0.x, y: g.start.y + at.y - g.p0.y }
@@ -372,7 +390,7 @@ export function zoomImage(
       }
       if (e.ctrlKey || e.metaKey) {
         const { factor, notch } = wheelZoom(e)
-        return step(notch, v => zoomTo(v, v.s * factor, p, size, room))
+        return step(notch, v => scaled(v, v.s * factor, p))
       }
       if (atFit(goal.s, limits().fit)) return
       const { dx, dy, notch } = wheelPan(e, room.h * 0.9)
@@ -391,7 +409,7 @@ export function zoomImage(
       stop()
       pinchStart = { view, at: local({ clientX: e.clientX ?? 0, clientY: e.clientY ?? 0 }) }
     } else if (e.type === 'gesturechange' && pinchStart) {
-      view = goal = zoomTo(pinchStart.view, pinchStart.view.s * (e.scale ?? 1), pinchStart.at, size, room)
+      view = goal = scaled(pinchStart.view, pinchStart.view.s * (e.scale ?? 1), pinchStart.at)
       paint()
     } else pinchStart = null
   }
@@ -408,7 +426,7 @@ export function zoomImage(
     if (fitted) view = fitView(size, room)
     else {
       const lim = limits()
-      const kept = zoomAt(view, clamp(view.s, lim.fit, lim.max), { x: was.w / 2, y: was.h / 2 })
+      const kept = zoomAt(view, clamp(view.s, minimum(lim.fit), lim.max), { x: was.w / 2, y: was.h / 2 })
       view = clampView({ s: kept.s, x: kept.x + (room.w - was.w) / 2, y: kept.y + (room.h - was.h) / 2 }, size, room)
     }
     goal = view
@@ -419,14 +437,14 @@ export function zoomImage(
 
   const middle = () => ({ x: room.w / 2, y: room.h / 2 })
   return {
+    galleryScale: () => (goal === initial ? initialScale : atFit(goal.s, limits().fit) ? undefined : goal.s),
     key(e) {
       if (!stage.isConnected || e.altKey || gesture) return false
       const lim = limits()
       const k = e.key
-      if (k === '+' || k === '=' || e.code === 'Equal')
-        animate(zoomTo(goal, stepScale(goal.s, 1, lim), middle(), size, room), 0.3)
+      if (k === '+' || k === '=' || e.code === 'Equal') animate(scaled(goal, stepScale(goal.s, 1, lim), middle()), 0.3)
       else if (k === '-' || k === '_' || e.code === 'Minus')
-        animate(zoomTo(goal, stepScale(goal.s, -1, lim), middle(), size, room), 0.3)
+        animate(scaled(goal, stepScale(goal.s, -1, { ...lim, fit: minimum(lim.fit) }), middle()), 0.3)
       else if (k === '0' || (e.code === 'Digit0' && !e.shiftKey)) animate(fitView(size, room), 0.4)
       else if (/^Arrow/.test(k) && !e.ctrlKey && !e.metaKey && !e.shiftKey && !atFit(goal.s, lim.fit)) {
         const dx = k === 'ArrowLeft' ? -1 : k === 'ArrowRight' ? 1 : 0
@@ -437,7 +455,7 @@ export function zoomImage(
     },
     adjust(by) {
       if (gesture || !stage.isConnected) return
-      animate(by === 0 ? fitView(size, room) : zoomTo(goal, goal.s * 1.1 ** by, middle(), size, room), 0.3)
+      animate(by === 0 ? fitView(size, room) : scaled(goal, goal.s * 1.1 ** by, middle()), 0.3)
     },
     toggle: () => animate(toggleView(goal, middle(), size, room), 0.42),
     destroy() {

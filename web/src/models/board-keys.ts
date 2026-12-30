@@ -56,7 +56,7 @@ export function boardKey(e: KeyPress, s: KeyScene): BoardKey {
   // Shift+N: a new session, in the lane on show.
   if (isN(e.key) && e.shiftKey && plainKey) return 'newSession'
   if (e.key === 'F2' && !s.typing && !s.quickLook) return 'rename'
-  if (isN(e.key) && plainKey) return 'next'
+  if (isN(e.key) && plainKey && !s.sessionOpen) return 'next'
   // Digits pick an option of the question the session waits on, as in the terminal.
   if (/^[1-9]$/.test(e.key) && s.digits && !s.quickLook) return 'digit'
   // Undo the archive whose toast still shows, as its Return does.

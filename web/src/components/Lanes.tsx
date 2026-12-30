@@ -238,13 +238,15 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
 
   // Manual picks can span several groups. Show the last picked member's group below.
   const openId = stacked
-    ? [...picked]
-        .reverse()
-        .map(id => {
-          const option = options?.find(o => o.id === id)
-          return option?.parts ? id : option?.memberOf
-        })
-        .find(Boolean)
+    ? picked.emptyParent
+      ? `group:${picked.emptyParent}`
+      : [...picked]
+          .reverse()
+          .map(id => {
+            const option = options?.find(o => o.id === id)
+            return option?.parts ? id : option?.memberOf
+          })
+          .find(Boolean)
     : undefined
   const openGroup = openId ? options?.find(o => o.id === openId) : undefined
   const compact = framed && layout?.group ? layout : null
@@ -348,7 +350,9 @@ export function Lanes({ options, picked, onPick, folded = false, picks, narrow =
   }
 
   if (stacked && options) {
-    const whole = openGroup?.parts ? lit.includes(openGroup.id) : picked.group === openGroup?.title
+    const whole = openGroup?.parts
+      ? lit.includes(openGroup.id) && !picked.ownOnly?.includes(openGroup.id)
+      : picked.group === openGroup?.title
     const upper = options.filter(o => !o.memberOf)
     const lower = openId ? options.filter(o => o.memberOf === openId) : []
     const hidden = (o: LaneOption) => layout?.hidden.has(o.id) ?? false

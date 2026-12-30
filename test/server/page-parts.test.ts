@@ -72,6 +72,9 @@ describe('the board’s own page', () => {
     const now = sourcesOf(page.map())
     for (const name of ['Board', 'Card', 'sheet/Sheet', 'sheet/Thread', 'sheet/Composer', 'threads/ThreadsPanel'])
       expect(now).toContain(`web/src/components/${name}.tsx`)
+    const picks = 'web/src/parts/lane-choices.ts'
+    expect(now).not.toContain(picks)
+    expect(sourcesOf(String(page.file('part-lane-choices.js.map')))).toContain(picks)
     const settings = sourcesOf(String(page.file('part-settings.js.map')))
     const panels = sourcesOf(String(page.file('part-panels.js.map')))
     for (const name of [
@@ -167,9 +170,17 @@ describe('the board’s own page', () => {
     expect(source[from.originalLine]?.slice(from.originalColumn)).toStartWith(`"${words}"`)
   })
 
+  test('no page prefetches the grouped lane preferences, in either language', () => {
+    for (lang of LANGS) {
+      const address = named('part-lane-choices')
+      expect(address).toBeTruthy()
+      expect(page.later()).not.toContain(address)
+    }
+  })
+
   test('app.js knows the files of each part, the one two parts share too', () => {
     const parts = partsOf()
-    expect(Object.keys(parts).sort()).toEqual(['panels', 'seasons', 'settings', 'winter'])
+    expect(Object.keys(parts).sort()).toEqual(['lane-choices', 'panels', 'seasons', 'settings', 'winter'])
     // Bun has app.js preload what a part imports, by a list of its own: no name there may be another one.
     const code = [page.js(), ...Object.values(parts).flatMap(own => own.map(address => String(page.file(address))))]
     for (const [address] of code.join('\n').matchAll(/part-[\w-]+\.js\?v=[\w-]+/g))

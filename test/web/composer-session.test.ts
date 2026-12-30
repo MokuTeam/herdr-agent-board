@@ -172,6 +172,7 @@ test('a send posts the text, the uploaded files, the session and the draft id; t
   expect(p.waiting('a')).toEqual([
     {
       id,
+      target: a,
       text: 'hello',
       files: ['C:\\u\\1.png'],
       attached: [shot],
@@ -507,4 +508,64 @@ test('#1693 a failed copy restores the screenshot and text to the same card', as
   expect(p.state.files).toEqual([file])
   expect(p.waiting('a')).toEqual([])
   expect(p.log).toContain('error: copy failed')
+})
+
+test('a reveal before typing cannot redirect Enter to a neighbouring node (#1764)', async () => {
+  const { revealStep } = await import('../../web/src/models/reveal.ts')
+  const other = { ...a, device: 'node', key: '@node:a' }
+  const items = [a, other]
+  const p = page(items)
+  p.open(a.key)
+  if (revealStep(other.key, items, p.state.open)?.openSheet) p.open(other.key)
+  p.box.input('only A')
+  p.state.files = [done(1, '/fixture')]
+  void p.box.send()
+  expect(p.posts.map(r => [r.key, r.body.session, r.body.files])).toEqual([['a', 'sa', ['/fixture']]])
+})
+
+test('same SID on two devices has separate drafts and a stale Enter cannot cross openings (#1764)', () => {
+  const other = { ...a, device: 'node', key: '@node:a' }
+  const p = page([a, other])
+  p.open(a.key)
+  p.box.input('private A')
+  p.state.open = other.key
+  void p.box.send()
+  expect(p.posts).toEqual([])
+  p.open(other.key)
+  expect(p.state.text).toBe('')
+  p.box.input('private B')
+  p.open(a.key)
+  expect(p.state.text).toBe('private A')
+})
+
+test('a reused key cannot receive the old draft or files (#1764)', () => {
+  const items = [{ ...a }]
+  const p = page(items)
+  p.open(a.key)
+  p.box.input('original')
+  p.state.files = [done(1, '/fixture')]
+  items[0] = { ...a, session: 'replacement' }
+  void p.box.send()
+  expect(p.posts).toEqual([])
+  expect(p.state.text).toBe('original')
+  expect(p.state.files).toHaveLength(1)
+})
+
+test('retry and edit cannot carry a failed message into a reused pane (#1764)', async () => {
+  const items = [{ ...a }]
+  const p = page(items)
+  p.open(a.key)
+  p.box.input('only original')
+  const sent = p.box.send()
+  p.answer({ ok: false, error: 'offline' })
+  await sent
+  const id = p.waiting(a.key)[0]?.id
+  if (!id) throw new Error('Missing failed message')
+  items[0] = { ...a, session: 'replacement' }
+  p.open(a.key)
+  expect(p.waiting(a.key)).toEqual([])
+  p.box.edit(id)
+  expect(p.state.text).toBe('')
+  void p.box.retry(id)
+  expect(p.posts).toHaveLength(1)
 })

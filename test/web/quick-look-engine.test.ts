@@ -490,3 +490,74 @@ test('upload links page without a filesystem path and close back to their headin
   look.engine.keydown(press('Escape'))
   expect(look.isOpen()).toBe(false)
 })
+
+test('gallery carries the requested zoom through arrows, rapid steps and reset', async () => {
+  const { look, chip } = setup()
+  const items = ['a', 'b', 'c'].map(label => ({
+    label,
+    caption: label,
+    path: '',
+    uploadUrl: `/uploads/2026-12-30/${label}.png`,
+  }))
+  look.look({ path: '', gallery: { items, index: 0, origin: 0 } }, chip)
+  const e = look.engine
+  e.grow()
+  await world.settle()
+  function load(w = 2000, h = 1000) {
+    const { img } = image({ w, h })
+    e.imageLoaded(img, shown(look))
+    return img
+  }
+  load()
+  e.adjustZoom(1)
+  await world.settle()
+  const width = e.zoom.get().now?.s
+  expect(width).toBeCloseTo(0.55)
+  e.keydown(press('ArrowRight'))
+  expect(shown(look).name).toBe('b')
+  const portrait = load(1000, 2000)
+  expect(Number.parseFloat(portrait.style.height)).toBeCloseTo(1100)
+  e.selectImage(2)
+  const small = load(800, 600)
+  expect(Number.parseFloat(small.style.width)).toBeCloseTo(440)
+  e.selectImage(1)
+  e.selectImage(0)
+  load()
+  expect(e.zoom.get().now?.s).toBeCloseTo(0.55)
+  e.adjustZoom(0)
+  e.selectImage(1)
+  load(1000, 2000)
+  expect(e.zoom.get().now?.fit).toBe(true)
+})
+
+test('a late forwarded upload cannot replace a later gallery selection or its scale', async () => {
+  const { look, chip } = setup()
+  let finish!: (url: string) => void
+  const pending = new Promise<string>(resolve => {
+    finish = resolve
+  })
+  const items = ['first', 'slow', 'last'].map(label => ({
+    label,
+    caption: label,
+    path: '',
+    uploadUrl: `/uploads/2026-12-30/${label}.png`,
+    ...(label === 'slow' ? { resolveUpload: () => pending } : {}),
+  }))
+  look.look({ path: '', gallery: { items, index: 0, origin: 0 } }, chip)
+  const e = look.engine
+  e.grow()
+  await world.settle()
+  const original = image({ w: 2000, h: 1000 })
+  e.imageLoaded(original.img, shown(look))
+  e.adjustZoom(1)
+  e.selectImage(1)
+  expect(e.nav.view().loading).toBe(true)
+  e.selectImage(2)
+  const current = image({ w: 2000, h: 1000 })
+  e.imageLoaded(current.img, shown(look))
+  finish('/uploads/2026-12-30/slow.png?key=%40desk%3As')
+  await world.settle()
+  expect(shown(look).name).toBe('last')
+  expect(e.zoom.get().now?.s).toBeCloseTo(0.55)
+  expect(items[1]?.uploadUrl).toBe('/uploads/2026-12-30/slow.png')
+})

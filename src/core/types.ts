@@ -313,6 +313,7 @@ export interface LaunchView {
 export interface Config {
   codexOnly?: import('./agent-policy.ts').CodexOnly
   language: string
+  laneParents?: import('./lane-tree.ts').LaneParent[]
   categories: Category[]
   placement: 'workspace' | 'tab' | 'overlay'
   workspace: string

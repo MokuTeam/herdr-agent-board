@@ -663,7 +663,7 @@ describe('the categories panel', () => {
     expect(calls).toEqual([])
     await page.click(`${row} .cat-del`)
     expect(sent(calls)).toEqual([['/api/categories', 'POST', '1', { op: 'sub-delete', id: 'acme', sub: 'web' }]])
-    expect(toasts).toEqual(['Part “Web” deleted'])
+    expect(toasts).toEqual(['Sub-lane “Web” deleted'])
     await act(async () => page.root.unmount())
   })
 
@@ -852,7 +852,7 @@ describe('the categories panel', () => {
     await enter(api, 'c:/work/ACME/')
     expect([note(), api.value]).toEqual(["Already the lane's folder", 'c:/work/ACME/'])
     await enter(api, 'C:\\WORK\\zevra')
-    expect([note(), api.value]).toEqual(['Already the folder of part “Web”', 'C:\\WORK\\zevra'])
+    expect([note(), api.value]).toEqual(['Already the folder of sub-lane “Web”', 'C:\\WORK\\zevra'])
     expect(calls).toEqual([])
     // A folder inside the lane's: the sub-lane's, as the server resolved it.
     await enter(api, 'c:\\work\\acme\\portal')
@@ -863,7 +863,7 @@ describe('the categories panel', () => {
     await leave(page)
   })
 
-  test('Add a part opens the draft with focus. No draft on a plain opening', async () => {
+  test('Add a sub-lane opens the draft with focus. No draft on a plain opening', async () => {
     const page = await mount(list({ id: 'acme', part: 'subs' }), on())
     await act(async () => {
       await Bun.sleep(45)
@@ -917,4 +917,151 @@ describe('Settings', () => {
       await act(async () => page.root.unmount())
     }
   })
+})
+
+test('paired browsers cannot read the other device’s sub-lane choices or folds', async () => {
+  const { laneStorageKey } = await import('../../web/src/state/storage.ts')
+  const root = document.documentElement
+  const keys = ['board.filter', 'board.laneChoices', 'board.parentChoices', 'board.subFolds']
+  try {
+    root.setAttribute('data-remote', '')
+    root.setAttribute('data-device', 'one')
+    for (const key of keys) dom.window.localStorage.setItem(laneStorageKey(key), 'first')
+    root.setAttribute('data-device', 'two')
+    for (const key of keys) expect(dom.window.localStorage.getItem(laneStorageKey(key))).toBeNull()
+    root.setAttribute('data-device', 'one')
+    for (const key of keys) expect(dom.window.localStorage.getItem(laneStorageKey(key))).toBe('first')
+  } finally {
+    root.removeAttribute('data-device')
+    root.removeAttribute('data-remote')
+  }
+})
+
+test('fresh grouped snapshot removes the final stale keys on disk and keeps empty and valid siblings', async () => {
+  const { spyOn } = await import('bun:test')
+  const live = await import('../../web/src/api/useBoard.ts')
+  const { BoardProvider } = await import('../../web/src/state/BoardProvider.tsx')
+  const spy = spyOn(live, 'useBoard')
+  const counts = ['board.laneChoices', 'board.parentChoices']
+  const stored = () => counts.map(k => JSON.parse(localStorage.getItem(k) ?? '{}'))
+  const active = { ...ACME, group: 'Garden', parentId: 'parent:green' }
+  const present = { ...OTHER, group: 'Lake', parentId: 'parent:blue', subLanes: [sub('api', 'API')] }
+  try {
+    for (const sibling of [null, [], ['api']]) {
+      const root = createRoot(document.createElement('div'))
+      const draw = async (categories: BoardCategory[] | null, stale = false) => {
+        spy.mockReturnValue(board({ data: categories ? payload({ categories, subLanes: true, stale }) : null }))
+        await act(async () =>
+          root.render(
+            <I18nProvider lang="en">
+              <BoardProvider>
+                <span />
+              </BoardProvider>
+            </I18nProvider>,
+          ),
+        )
+      }
+      const kept = sibling ? { [present.id]: sibling } : {}
+      const groups = sibling ? { 'parent:blue': sibling.length ? [present.id] : [] } : {}
+      const original = [
+        { ...kept, acme: ['web'] },
+        { ...groups, 'parent:green': ['acme'] },
+      ]
+      for (const [i, k] of counts.entries()) localStorage.setItem(k, JSON.stringify(original[i]))
+      await draw(null)
+      await draw([])
+      await draw([present], true)
+      // The first grouped snapshot starts a code split. Settle that same
+      // import before checking what the stale and fresh snapshots persisted.
+      await act(async () => {
+        await import('../../web/src/parts/lane-choices.ts')
+      })
+      expect(stored()).toEqual(original)
+      await draw([present])
+      expect(stored()).toEqual([kept, groups])
+      await draw([])
+      expect(stored()).toEqual([kept, groups])
+      await draw([active, present])
+      expect(stored()).toEqual([kept, groups])
+      await act(async () => root.unmount())
+    }
+  } finally {
+    spy.mockRestore()
+  }
+})
+test('the first group on a live board keeps its cards, input, terminal and intervening picks', async () => {
+  const { spyOn } = await import('bun:test')
+  const live = await import('../../web/src/api/useBoard.ts')
+  const { BoardProvider, useBoardContext } = await import('../../web/src/state/BoardProvider.tsx')
+  const { useLayoutEffect } = await import('react')
+  const spy = spyOn(live, 'useBoard')
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const ready: boolean[] = []
+  let opened = 0,
+    closed = 0,
+    changed = false
+  const grouped = { ...ACME, group: 'Garden', parentId: 'parent:one' }
+  const cats = [grouped, { ...OTHER, group: 'Garden', parentId: 'parent:one' }]
+  function Terminal() {
+    useLayoutEffect(() => {
+      opened++
+      return () => {
+        closed++
+      }
+    }, [])
+    return <input aria-label="terminal" />
+  }
+  function Probe() {
+    const { data, canEdit, canMutate, dispatch, ui } = useBoardContext()
+    useLayoutEffect(() => {
+      ready.push(!!data && canEdit && canMutate)
+      if (data?.categories[0]?.group && !changed) {
+        changed = true
+        dispatch({ type: 'query', text: 'draft' })
+        dispatch({ type: 'toggleLane', id: 'acme/web', categories: cats })
+      }
+    })
+    return (
+      <>
+        {data?.items.length ? <Terminal /> : null}
+        <output>
+          {ui.query} {ui.filter.join()}
+        </output>
+      </>
+    )
+  }
+  const draw = async (categories: BoardCategory[]) => {
+    spy.mockReturnValue(board({ data: { ...on(), categories } }))
+    await act(async () =>
+      root.render(
+        <I18nProvider lang="en">
+          <BoardProvider>
+            <Probe />
+          </BoardProvider>
+        </I18nProvider>,
+      ),
+    )
+  }
+  try {
+    await draw([ACME, OTHER])
+    const input = host.querySelector('input')
+    if (!input) throw Error('terminal missing')
+    input.value = 'draft in progress'
+    input.focus()
+    localStorage.setItem('board.laneChoices', JSON.stringify({ acme: ['api'] }))
+    await draw(cats)
+    await act(async () => {
+      await import('../../web/src/parts/lane-choices.ts')
+    })
+    expect(ready.every(Boolean)).toBe(true)
+    expect([opened, closed]).toEqual([1, 0])
+    expect(document.activeElement).toBe(input)
+    expect(input.value).toBe('draft in progress')
+    expect(host.querySelector('output')?.textContent).toBe('draft acme/web')
+    expect(JSON.parse(localStorage.getItem('board.laneChoices') ?? '{}').acme).toEqual(['web'])
+  } finally {
+    await act(async () => root.unmount())
+    spy.mockRestore()
+  }
 })

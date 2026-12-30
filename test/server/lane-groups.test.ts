@@ -206,3 +206,35 @@ test('category directory saves exact roles through a node and refuses a stale un
   expect(await stale.json()).toMatchObject({ error: 'stale' })
   expect((await post(node.url, { ...change, key: '', expected: at })).status).toBe(200)
 }, 30000)
+
+test('the parent travels with the lane, node edits still use the bare address', async () => {
+  const pair = await nodePair({
+    env: { BOARD_NODE_SLICES_MS: '200' },
+    masterCfg: {
+      laneParents: [{ id: 'parent:one', title: 'Garden', children: ['fern'] }],
+      categories: [{ id: 'fern', group: 'Garden', title: 'Fern' }],
+    },
+    nodeCfg: () => ({ categories: [{ id: 'fern', group: 'Local' }, { id: 'here' }] }),
+  })
+  const node = pair.nodes[0]
+  if (!node) throw Error('missing node')
+  await until(
+    async () =>
+      ((await (await fetch(`${node.url}/api/board`)).json()) as BoardPayload).categories.some(
+        c => c.id === 'fern' && c.parentId === 'parent:one' && c.group === 'Garden',
+      ),
+    15000,
+  )
+  const edit = async (url: string, body: unknown) =>
+    (
+      await fetch(`${url}/api/categories`, {
+        method: 'POST',
+        headers: { 'x-board': '1', 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+    ).status
+  expect(await edit(pair.master.url, { op: 'create', id: 'fern', group: 'Garden' })).toBe(200)
+  expect(await edit(node.url, { op: 'sub-create', id: 'fern', sub: 'bud' })).toBe(200)
+  expect(await edit(pair.master.url, { op: 'sub-update', id: 'fern', sub: 'bud', title: 'Bud' })).toBe(200)
+  expect(await edit(node.url, { op: 'sub-create', id: 'here', sub: 'bud' })).toBe(409)
+}, 30000)

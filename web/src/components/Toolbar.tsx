@@ -366,7 +366,7 @@ export function Toolbar({
               if (data && tab?.group) dispatch({ type: 'pickGroup', group: tab.title, categories: data.categories })
               else if (tab?.alwaysShow && !tab.parts && ui.filter.length && !pinOnly) visitPin(id, tab.title)
               else if (pinOnly) dispatch({ type: 'filter', id: ui.filter[0] === id ? 'all' : id })
-              else dispatch({ type: 'toggleLane', id })
+              else dispatch({ type: 'toggleLane', id, categories: data?.categories })
             }}
             picks={picks}
           />

@@ -15,6 +15,8 @@ export const askedOf = (item: Pick<Item, 'question' | 'lastText'>): Asked => ({
 
 export const askedKey = (a: Asked): string => JSON.stringify([a.question, a.last])
 
+export const replyTarget = (item: Item): string => JSON.stringify([item.device, item.key, item.session])
+
 /** Typed into a question's block and not sent, by session, with the question it was typed for. */
 export const typed = new Map<string, { of: string; text: string }>()
 

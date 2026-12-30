@@ -39,11 +39,11 @@ test('the stream names a session as { key }; anything else names none', () => {
   expect(revealedKey('null')).toBe(null)
 })
 
-test('showing a session: none off the board; its sheet opens unless it is the one open', () => {
+test('showing a session: none off the board; its sheet opens only when no chat is open', () => {
   const items = [{ key: 'a' }, { key: 'b' }]
   expect(revealStep('c', items, null)).toBe(null)
   expect(revealStep('a', items, null)).toEqual({ openSheet: true })
-  expect(revealStep('a', items, 'b')).toEqual({ openSheet: true })
+  expect(revealStep('a', items, 'b')).toEqual({ openSheet: false })
   expect(revealStep('a', items, 'a')).toEqual({ openSheet: false })
 })
 
