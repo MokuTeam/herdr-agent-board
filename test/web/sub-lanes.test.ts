@@ -467,6 +467,6 @@ describe("Settings' switch", () => {
         expect(t(key, { n: 2, title: 'x' })).not.toBe(key)
         expect(t(key, { n: 2, title: 'x' })).not.toMatch(/[\u2013\u2014]/)
       }
-    expect(ru('sub.confirmN', { n: 5 })).toBe('Удалить? 5 сессий вернутся в дорожку')
+    expect(ru('sub.confirmN', { n: 5 })).toBe('Удалить? 5 сессий вернутся в проект')
   })
 })

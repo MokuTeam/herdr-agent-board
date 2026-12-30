@@ -3,7 +3,7 @@ import { translator } from '../../src/core/i18n/translator.ts'
 import type { BoardCategory } from '../../src/core/payload.ts'
 import { Lanes } from '../../web/src/components/Lanes.tsx'
 import { lanesOf } from '../../web/src/models/board-view.ts'
-import { type LanePicks, lanesText, litLanes } from '../../web/src/models/lane-picks.ts'
+import { itemShown, type LanePicks, lanesText, litLanes } from '../../web/src/models/lane-picks.ts'
 import { formStart } from '../../web/src/models/launch-form.ts'
 import { attentionCount, columnHeads, laneOptions } from '../../web/src/models/toolbar.ts'
 import { boardUi, initialUi } from '../../web/src/state/board-ui.ts'
@@ -208,4 +208,167 @@ test('a first rename preserves old named picks, with native sub-lane addresses i
   expect(options.map(o => o.id)).toContain('fir/leaf')
   expect(options.every(o => o.id.split('/').length <= 2)).toBe(true)
   expect(lanesText(settle('fir/leaf', tree))).toBe('fir/leaf')
+})
+
+test('a reused parent name selects its current lanes while old picks follow the rename', () => {
+  const cats = [
+    { ...lane('a', 'Wood'), parentId: 'parent:legacy:Forest' },
+    { ...lane('b', 'Forest'), parentId: 'parent:11111111-2222-4333-8444-555555555555' },
+  ]
+  const sessions = cats.map(({ id }) => item({ key: id, category: id }))
+  const click = (group: string) => boardUi(initial(), { type: 'pickGroup', group, categories: cats }).filter
+  const check = (pick: LanePicks, title: string, id: string) => {
+    for (const filter of [pick, settle(lanesText(pick), cats)]) {
+      expect(filter.group).toBe(title)
+      expect([...filter]).toEqual([id])
+      expect(formStart({}, null, { items: sessions, filter })).toMatchObject({ category: id, lanes: [] })
+    }
+  }
+  check(click('Forest'), 'Forest', 'b')
+  check(click('Wood'), 'Wood', 'a')
+  check(settle('{"group":"Forest"}', cats), 'Wood', 'a')
+})
+
+test('each project restores its own selection including none after switching, reopening and pruning', () => {
+  const cats = ['a', 'b'].map(id => ({ ...lane(id, 'Team'), subLanes: [lane('same'), lane('extra')] }))
+  let ui = initial()
+  const snap = (categories = cats) => {
+    ui = boardUi(ui, { type: 'settle', items: [], categories, now: 1, subLanes: true })
+  }
+  const pick = (id: string) => {
+    ui = boardUi(ui, { type: 'toggleLane', id, categories: cats })
+  }
+  const enter = (id: string) => {
+    ui = boardUi(ui, { type: 'pickGroup', group: 'Team', categories: cats })
+    pick(id)
+  }
+  const reload = () => {
+    const values: Record<string, string> = {
+      'board.filter': lanesText(ui.filter),
+      'board.laneChoices': JSON.stringify(ui.laneChoices),
+    }
+    ui = initialUi((key, fallback) => values[key] ?? fallback)
+    snap()
+  }
+  snap()
+  enter('a')
+  pick('a/same')
+  pick('a/extra')
+  enter('b')
+  pick('b/same')
+  enter('a')
+  expect([...ui.filter]).toEqual(['a/same', 'a/extra'])
+  reload()
+  expect([...ui.filter]).toEqual(['a/same', 'a/extra'])
+  enter('b')
+  expect([...ui.filter]).toEqual(['b/same'])
+  pick('b/same')
+  expect(ui.laneChoices.b).toEqual([])
+  reload()
+  enter('a')
+  enter('b')
+  expect([...ui.filter]).toEqual(['b'])
+  expect(itemShown(ui.filter, 'b', 'same')).toBe(false)
+  expect(itemShown(ui.filter, 'b', '')).toBe(true)
+  expect(ui.laneChoices.b).toEqual([])
+  snap(cats.map(c => ({ ...c, title: 'Renamed', subLanes: [lane('extra')] })))
+  enter('a')
+  expect([...ui.filter]).toEqual(['a/extra'])
+  snap(cats.slice(1))
+  expect(ui.laneChoices.a).toBeUndefined()
+  snap()
+  enter('a')
+  expect([...ui.filter]).toEqual(['a'])
+})
+
+test('a replacement with the same title does not inherit a saved parent ID', () => {
+  const before = [{ ...lane('a', 'Same'), parentId: 'parent:first' }]
+  const after = [{ ...lane('b', 'Same'), parentId: 'parent:next' }]
+  const selected = boardUi(initial(), { type: 'pickGroup', group: 'Same', categories: before })
+  const waiting = settle(lanesText(selected.filter), after)
+  expect([...waiting]).toEqual([])
+  expect([...settle(lanesText(waiting), before)]).toEqual(['a'])
+  expect([...boardUi(selected, { type: 'pickGroup', group: 'Same', categories: after }).filter]).toEqual(['b'])
+})
+
+test('returning to a parent restores exactly its two picks and its own empty selection', () => {
+  const cats = [
+    lane('first', 'Work'),
+    lane('second', 'Work'),
+    lane('third', 'Work'),
+    lane('fourth', 'Work'),
+    lane('side', 'Away'),
+    lane('extra', 'Away'),
+  ].map(c => ({ ...c, parentId: `parent:${c.group}` }))
+  let ui = initial()
+  const enter = (group: string) => {
+    ui = boardUi(ui, { type: 'pickGroup', group, categories: cats })
+  }
+  const pick = (id: string) => {
+    ui = boardUi(ui, { type: 'toggleLane', id, categories: cats })
+  }
+  const reload = () => {
+    const store: Record<string, string> = {
+      'board.filter': lanesText(ui.filter),
+      'board.parentChoices': JSON.stringify(ui.parentChoices),
+    }
+    ui = initialUi((key, fallback) => store[key] ?? fallback)
+    ui = boardUi(ui, { type: 'settle', categories: cats, items: [], now: 1, subLanes: true })
+  }
+  enter('Work')
+  pick('first')
+  pick('second')
+  enter('Away')
+  pick('side')
+  enter('Work')
+  expect([...ui.filter]).toEqual(['first', 'second'])
+  expect(itemShown(ui.filter, 'third', '')).toBe(false)
+  enter('Away')
+  expect([...ui.filter]).toEqual(['side'])
+  reload()
+  enter('Work')
+  expect([...ui.filter]).toEqual(['first', 'second'])
+  pick('second')
+  pick('first')
+  expect(itemShown(ui.filter, 'first', '')).toBe(false)
+  reload()
+  enter('Away')
+  enter('Work')
+  expect([...ui.filter]).toEqual([])
+  expect(itemShown(ui.filter, 'other', '')).toBe(false)
+  expect(row(ui.filter, cats).map(o => o.id)).toContain('first')
+  pick('third')
+  enter('Away')
+  enter('Work')
+  expect([...ui.filter]).toEqual(['third'])
+})
+
+test('legacy manual picks survive a new parent key and rename, without transfer to a namesake or a revoked child', () => {
+  const cats = [lane('a', 'One'), lane('b', 'One'), lane('c', 'One'), lane('d', 'Two')]
+  let ui = initial('["a","b"]')
+  const refresh = (categories: BoardCategory[]) => {
+    ui = boardUi(ui, { type: 'settle', categories, subLanes: true, items: [], now: 1 })
+  }
+  const enter = (group: string, categories: BoardCategory[]) => {
+    ui = boardUi(ui, { type: 'pickGroup', group, categories })
+  }
+  refresh(cats)
+  enter('Two', cats)
+  const first = cats.map(c => ({ ...c, parentId: `parent:${c.group}` }))
+  refresh(first)
+  const renamed = [
+    ...first.map(c => (c.group === 'One' ? { ...c, group: 'Wood' } : c)),
+    { ...lane('e', 'One'), parentId: 'parent:new' },
+  ]
+  refresh(renamed)
+  enter('One', renamed)
+  expect([...ui.filter]).toEqual(['e'])
+  enter('Wood', renamed)
+  expect([...ui.filter]).toEqual(['a', 'b'])
+  enter('Two', renamed)
+  const revoked = renamed.slice(1)
+  refresh(revoked)
+  refresh(renamed)
+  enter('Wood', renamed)
+  expect([...ui.filter]).toEqual(['b'])
 })

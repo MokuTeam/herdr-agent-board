@@ -7,7 +7,19 @@ import type { ColumnId, Item, LaunchView } from '../../../src/core/types.ts'
 import { type AttentionItem, recordView, type Seen } from '../models/attention.ts'
 import { type BoardEdit, type BoardEdits, NO_EDITS, withEdit } from '../models/board-edits.ts'
 import { NO_MOVES, type PendingMoves, settleMoves, withMove, withoutMove } from '../models/board-view.ts'
-import { groupPicks, type LanePicks, onlyLane, parseLanes, toggledLane, withLane } from '../models/lane-picks.ts'
+import {
+  chooseLane,
+  groupPicks,
+  type LaneChoices,
+  type LanePicks,
+  openParent,
+  parseLanes,
+  readChoices,
+  reconcileChoices,
+  reconcileParents,
+  rememberParent,
+  withLane,
+} from '../models/lane-picks.ts'
 import { keepsLocal } from '../models/launch.ts'
 
 /** A toast's button (Return, after an archive), which also closes it. */
@@ -49,6 +61,8 @@ export interface BoardUi {
    * board.filter: models/lane-picks.ts).
    */
   filter: LanePicks
+  parentChoices: LaneChoices
+  laneChoices: LaneChoices
   /** Browser preference for showing the open group below the other tabs. */
   twoLaneRows: boolean
   /**
@@ -98,10 +112,10 @@ export interface BoardUi {
 
 export type BoardAction =
   /** That lane alone ('all': every lane): "Show only", a digit key. */
-  | { type: 'filter'; id: string }
+  | { type: 'filter'; id: string; categories?: BoardCategory[] | undefined }
   | { type: 'pickGroup'; group: string; categories: BoardCategory[] }
   /** Select a member alone from a group, otherwise toggle it ('all': every lane). */
-  | { type: 'toggleLane'; id: string }
+  | { type: 'toggleLane'; id: string; categories?: BoardCategory[] | undefined }
   /** The lane joins those on show unless it is on show already (a session started there). */
   | { type: 'showLane'; id: string }
   | { type: 'profile'; id: string }
@@ -119,7 +133,15 @@ export type BoardAction =
   | { type: 'toastHide'; token: number }
   | { type: 'move'; key: string; cat: string | null; column: ColumnId | null; sub?: string | null; at: number }
   | { type: 'unmove'; key: string }
-  | { type: 'settle'; categories?: BoardCategory[]; items: Item[]; launches?: LaunchView[]; now: number }
+  | {
+      type: 'settle'
+      fresh?: boolean
+      subLanes?: boolean
+      categories?: BoardCategory[]
+      items: Item[]
+      launches?: LaunchView[]
+      now: number
+    }
   | { type: 'busy'; key: string; label: string | null }
   | { type: 'edit'; edit: BoardEdit }
   | { type: 'launched'; launch: LaunchView }
@@ -143,6 +165,8 @@ export function parseSeen(text: string): Seen {
 export function initialUi(read: (key: string, fallback: string) => string): BoardUi {
   return {
     filter: parseLanes(read('board.filter', 'all')),
+    parentChoices: readChoices(read('board.parentChoices', '{}'), true),
+    laneChoices: readChoices(read('board.laneChoices', '{}')),
     twoLaneRows: read('board.laneRows', '1') === '2',
     profile: read('board.profile', 'all'),
     query: '',
@@ -174,12 +198,20 @@ function withBusy(busy: ReadonlyMap<string, string>, key: string, label: string 
 
 export function boardUi(state: BoardUi, action: BoardAction): BoardUi {
   switch (action.type) {
-    case 'filter':
-      return { ...state, filter: onlyLane(action.id) }
     case 'pickGroup':
-      return { ...state, filter: groupPicks(action.group, action.categories) }
-    case 'toggleLane':
-      return { ...state, filter: toggledLane(state.filter, action.id) }
+      return {
+        ...state,
+        filter: openParent(action.group, action.categories, state.filter, state.parentChoices, state.laneChoices),
+      }
+    case 'filter':
+    case 'toggleLane': {
+      const picked = chooseLane(state.filter, state.laneChoices, action.id, action.type === 'toggleLane')
+      return {
+        ...state,
+        ...picked,
+        ...rememberParent(state.parentChoices, picked.filter, action.id, action.categories),
+      }
+    }
     case 'showLane': {
       const filter = withLane(state.filter, action.id)
       return filter === state.filter ? state : { ...state, filter }
@@ -242,22 +274,32 @@ export function boardUi(state: BoardUi, action: BoardAction): BoardUi {
       // its own launches once the board has them (or they waited too long for it); a session gone
       // from the board (in the archive), or there still long after (the server said no), and a
       // card back from the archive that never came.
-      const filter =
+      const selected =
         state.filter.group && action.categories
           ? groupPicks(state.filter.group, action.categories, state.filter)
           : state.filter
+      const { filter: manual, laneChoices } =
+        action.subLanes && action.categories
+          ? reconcileChoices(state.laneChoices, selected, action.categories)
+          : { filter: selected, laneChoices: state.laneChoices }
+      const { filter, parentChoices } =
+        action.categories && action.fresh !== false
+          ? reconcileParents(state.parentChoices, manual, action.categories)
+          : { filter: manual, parentChoices: state.parentChoices }
       const moves = settleMoves(state.moves, action.items, action.now)
       const launched = settledLaunches(state.launched, action.launches, action.now)
       const archiving = settledArchiving(state.archiving, action.items, action.now)
       const flyBack = keptSince(state.flyBack, action.now, FLY_BACK_MS)
-      return filter === state.filter &&
+      return parentChoices === state.parentChoices &&
+        laneChoices === state.laneChoices &&
+        filter === state.filter &&
         moves === state.moves &&
         state.edits === NO_EDITS &&
         launched === state.launched &&
         archiving === state.archiving &&
         flyBack === state.flyBack
         ? state
-        : { ...state, filter, moves, edits: NO_EDITS, launched, archiving, flyBack }
+        : { ...state, filter, parentChoices, laneChoices, moves, edits: NO_EDITS, launched, archiving, flyBack }
     }
     case 'busy':
       return { ...state, busy: withBusy(state.busy, action.key, action.label) }

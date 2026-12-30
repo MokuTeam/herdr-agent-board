@@ -19,7 +19,7 @@ import { knowDevices } from '../models/devices.ts'
 import { lanesText } from '../models/lane-picks.ts'
 import { sayMissing } from '../parts.ts'
 import { type BoardAction, type BoardUi, boardUi, initialUi, type ToastOptions } from './board-ui.ts'
-import { storage } from './storage.ts'
+import { laneStorageKey, storage } from './storage.ts'
 import { usePersisted } from './usePersisted.ts'
 
 export interface Board extends LiveBoard {
@@ -50,7 +50,16 @@ function useTick(ms: number): number {
 
 export function BoardProvider({ children }: { children: ReactNode }) {
   const live = useBoard()
-  const [ui, dispatch] = useReducer(boardUi, storage.get, initialUi)
+  const [ui, dispatch] = useReducer(boardUi, storage.get, read =>
+    initialUi((key, fallback) =>
+      read(
+        key === 'board.filter' || key === 'board.laneChoices' || key === 'board.parentChoices'
+          ? laneStorageKey(key)
+          : key,
+        fallback,
+      ),
+    ),
+  )
   const { t, follow, missing } = useLanguage()
   const tick = useTick(TICK_MS)
 
@@ -61,6 +70,8 @@ export function BoardProvider({ children }: { children: ReactNode }) {
     if (live.data)
       dispatch({
         type: 'settle',
+        fresh: !live.data.stale,
+        subLanes: live.data.subLanes === true && !live.data.stale,
         categories: live.data.categories,
         items: live.data.items,
         launches: live.data.launches,
@@ -74,7 +85,9 @@ export function BoardProvider({ children }: { children: ReactNode }) {
   useLayoutEffect(() => {
     if (live.data) follow(live.data.lang)
   }, [live.data, follow])
-  usePersisted('board.filter', lanesText(ui.filter))
+  usePersisted(laneStorageKey('board.filter'), lanesText(ui.filter))
+  usePersisted(laneStorageKey('board.parentChoices'), JSON.stringify(ui.parentChoices))
+  usePersisted(laneStorageKey('board.laneChoices'), JSON.stringify(ui.laneChoices))
   usePersisted('board.laneRows', ui.twoLaneRows ? '2' : '1')
   usePersisted('board.profile', ui.profile)
   usePersisted('board.sleepers', ui.sleepers ? '1' : '0')

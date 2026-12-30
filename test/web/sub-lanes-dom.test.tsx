@@ -918,3 +918,21 @@ describe('Settings', () => {
     }
   })
 })
+
+test('paired browsers cannot read the other device’s sub-lane choices or folds', async () => {
+  const { laneStorageKey } = await import('../../web/src/state/storage.ts')
+  const root = document.documentElement
+  const keys = ['board.filter', 'board.laneChoices', 'board.parentChoices', 'board.subFolds']
+  try {
+    root.setAttribute('data-remote', '')
+    root.setAttribute('data-device', 'one')
+    for (const key of keys) dom.window.localStorage.setItem(laneStorageKey(key), 'first')
+    root.setAttribute('data-device', 'two')
+    for (const key of keys) expect(dom.window.localStorage.getItem(laneStorageKey(key))).toBeNull()
+    root.setAttribute('data-device', 'one')
+    for (const key of keys) expect(dom.window.localStorage.getItem(laneStorageKey(key))).toBe('first')
+  } finally {
+    root.removeAttribute('data-device')
+    root.removeAttribute('data-remote')
+  }
+})
