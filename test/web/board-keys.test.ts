@@ -58,6 +58,7 @@ describe('Escape', () => {
 
 describe('N', () => {
   test('N (Т on a Russian layout) opens the next card that needs you', () => {
+    expect(boardKey(press('т'), scene({ sessionOpen: true }))).toBeNull()
     for (const key of ['n', 'N', 'т', 'Т']) expect(boardKey(press(key), scene())).toBe('next')
   })
 

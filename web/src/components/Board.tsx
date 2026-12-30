@@ -119,7 +119,7 @@ export function Board({
 
   function open(key: string, compose = false): void {
     if (onOpen) onOpen(key, { compose })
-    else dispatch({ type: 'open', key, compose })
+    else dispatch({ type: 'open', key, compose, selected: itemOf(key) })
   }
 
   function onCardClick(e: MouseEvent<HTMLElement>, key: string): void {

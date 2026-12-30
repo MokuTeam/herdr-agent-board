@@ -38,7 +38,9 @@ import {
   detailNotice,
   headButtons,
   itemAgyFork,
+  matchesDetail,
   NO_HEAD_BUTTONS,
+  sameTarget,
   sessionMissing,
   sheetAvailability,
   threadPlaceholder,
@@ -150,8 +152,26 @@ export function Sheet(slots: SheetSlots) {
   const newSession = onNewSession ?? fallbackNewSession
   const open = ui.open
   const itemOf = (key: string | null) => (key ? data?.items.find(i => i.key === key) : undefined)
-  const shown = useShown(open, itemOf(open))
-  const detail = useSessionDetail(shown.key)
+  const live = itemOf(open)
+  const [selection, setSelection] = useState({ open, opened: ui.opened, item: ui.selected ?? live })
+  if (selection.open !== open || selection.opened !== ui.opened)
+    setSelection({ open, opened: ui.opened, item: ui.selected ?? live })
+  const target = selection.item
+  const valid = target && live && sameTarget(target, live)
+  const shown = useShown(open, valid ? live : target?.key === open ? target : undefined)
+  const loaded = useSessionDetail(shown.key)
+  const conflict = open && (!valid || (loaded.value.data && !matchesDetail(target, loaded.value.data.item)))
+  const detail = conflict
+    ? {
+        ...loaded,
+        value: {
+          ...loaded.value,
+          status: 'missing' as const,
+          data: null,
+          error: live ? t('detail.targetChanged') : '',
+        },
+      }
+    : loaded
   const composer = useComposer(detail.load, detail.value)
   const drop = useFileDrop(composer.addFiles)
   const body = useRef<HTMLDivElement>(null)
@@ -199,7 +219,7 @@ export function Sheet(slots: SheetSlots) {
   useLayoutEffect(() => {
     if (body.current && drawn) upgradeFiles?.(body.current, cwd, shown.key)
   }, [detail.value.data, drawn, shown.key, cwd, t, upgradeFiles])
-  const form = shown.item ? question?.(shown.item, detail.value.data) : null
+  const form = !conflict && shown.item ? question?.(shown.item, detail.value.data) : null
   const hasForm = form !== null && form !== undefined && form !== false
   // Once its paths are chips: a conversation drawn anew (what upstream's renderSheetBody draws it
   // from) stays at the bottom if it was there; any other render leaves its scroll alone.
@@ -415,7 +435,9 @@ export function SheetView(props: SheetViewProps) {
           <>
             <div className="detail-status" id="sheet-detail-state" role="status" hidden={!notice.text}>
               <span>
-                {notice.text}
+                {shownMissing && detail.error && detail.status === 'missing' && onBoard(open)
+                  ? detail.error
+                  : notice.text}
                 {notice.stamp && <small>{notice.stamp}</small>}
               </span>
               <button
