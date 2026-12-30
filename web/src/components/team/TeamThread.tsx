@@ -81,6 +81,7 @@ export interface TeamThreadProps {
   onDraft(text: string): void
   onTopic(topic: NewTopic | null): void
   onSend(): void
+  onMentionsOnly?: ((key: string, on: boolean) => void) | undefined
   onMute(key: string, muted: boolean): void
   onReply(id: string | null): void
   onReact?: ((id: string, emoji: string, remove: boolean) => void) | undefined
@@ -278,6 +279,7 @@ function ThreadHead({
   onBack,
   onTrust,
   onTopic,
+  onMentionsOnly,
   onMute,
   onAddMembers,
   onDeleteChannel,
@@ -384,6 +386,18 @@ function ThreadHead({
           />
         )}
       </div>
+      {team && thread?.handler && !archived && onMentionsOnly && (
+        <div className="team-switch-row team-wake-row">
+          <span>{t('team.mentionsOnly')}</span>
+          <Switch
+            name="mentionsOnly"
+            on={!!thread.mentionsOnly}
+            label={t('team.mentionsOnly')}
+            disabled={disabled}
+            onFlip={on => onMentionsOnly(selected, on)}
+          />
+        </div>
+      )}
       {confirming && thread && (
         <div className="team-channel-confirm" role="alertdialog" data-channel-confirm={confirming}>
           <p>

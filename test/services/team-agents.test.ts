@@ -3,7 +3,7 @@
 // session's post may do without a person, and which session hears of what comes in. The router
 // reaches a session only through the schedule it is handed here; with any switch off it adds
 // nothing there.
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
@@ -351,6 +351,7 @@ describe('the router, on (#216)', () => {
     const key = `${w.P.pub}/${id}`
     expect(w.router.assign(key, { key: 'sess-acme', name: 'acme-work' })).toEqual({ ok: true })
     w.schedule.entries.length = 0
+    expect(w.s.svc.setThread(key, { mentionsOnly: true })).toBe(false)
     await deliver(w, w.P, 'more', { thread: { id, title: 'Acme task' } })
     expect(w.schedule.entries[0]).toMatchObject({ key: 'sess-acme' })
     expect(w.schedule.entries[0]?.text).toContain('which you handle')
@@ -359,6 +360,21 @@ describe('the router, on (#216)', () => {
     await deliver(w, w.P, 'still there?', { thread: { id, title: 'Acme task' } })
     expect(w.schedule.entries[0]).toMatchObject({ key: 'sess-listener' })
     expect(readThreads()[key]?.handler).toBeNull()
+  })
+
+  test('a shared topic keeps mentions only when the handler changes', async () => {
+    const w = await world()
+    agentsOn('team')
+    const thread = { id: crypto.randomUUID(), title: 'Plans', group: true as const }
+    const key = `team/${thread.id}`
+    await deliver(w, w.P, 'start', { thread })
+    w.schedule.entries.length = 0
+    w.s.svc.setThread(key, { mentionsOnly: true, handler: { key: 'sess-acme' } })
+    w.s.svc.setThread(key, { handler: { key: 'sess-globex' } })
+    await deliver(w, w.P, 'for Anna', { thread })
+    expect(w.schedule.entries).toHaveLength(0)
+    await deliver(w, w.P, 'hello @me', { thread })
+    expect(w.schedule.entries[0]).toMatchObject({ key: 'sess-globex', teamCount: 1 })
   })
 
   test('a thread goes only to a session in a lane shared with that peer, or the listener', async () => {
@@ -423,6 +439,74 @@ describe('the router, on (#216)', () => {
       return { w, ch, said }
     }
     const ON = { agentLimits: { channelGapMin: 60 } }
+
+    test('mentions only keeps chatter unread without adding to a pending notice (#1772)', async () => {
+      const { w, ch, said } = await channel(ON)
+      const key = `team/${ch.id}`
+      expect(w.s.svc.setThread(key, { mentionsOnly: true })).toBe(true)
+      expect(readThreads()[key]?.mentionsOnly).toBe(true)
+      expect(await said('for Ben')).toBeUndefined()
+      expect(w.router.handlerUnread(w.s.svc.threads()).has(key)).toBe(false)
+      expect(await said('thanks @Me')).toEqual({ key: 'sess-acme', count: 1, inMin: 0 })
+      expect(w.router.handlerUnread(w.s.svc.threads()).has(key)).toBe(true)
+      w.shift.ms = MIN
+      expect(await said('for Ben again')).toEqual({ key: 'sess-acme', count: 1, inMin: -1 })
+      w.schedule.entries.length = 0
+      w.s.svc.setThread(key, { handler: null })
+      expect(await said('anyone?')).toMatchObject({ key: 'sess-listener' })
+      expect(readThreads()[key]?.mentionsOnly).toBe(true)
+    })
+
+    test('mentions only: an address from a writer with Agents off wakes the handler, with a notice and in wait', async () => {
+      const { w, ch, said } = await channel({})
+      const key = `team/${ch.id}`
+      w.s.svc.setThread(key, { mentionsOnly: true })
+      changeAgents(x => {
+        delete x.peers[w.P.pub]
+      })
+      expect(await said('for Ben')).toBeUndefined()
+      expect(w.router.handlerUnread(w.s.svc.threads()).has(key)).toBe(false)
+      expect(await said('look', { at: 'acme-work' })).toEqual({ key: 'sess-acme', count: 1, inMin: 0 })
+      expect(w.router.handlerUnread(w.s.svc.threads()).has(key)).toBe(true)
+    })
+
+    test('mentions only wakes on a reply to the handler with no channel gap configured', async () => {
+      const { w, ch, said } = await channel({})
+      const key = `team/${ch.id}`
+      w.s.svc.setThread(key, { mentionsOnly: true })
+      await w.router.agentPost({ to: 'team', thread: { id: ch.id }, text: 'ready?', session: { key: 'sess-acme' } })
+      const o = readOutbox(w.P.pub).at(-1)
+      expect(JSON.stringify(sent(w.ws))).not.toContain('mentionsOnly')
+      expect(await said('elsewhere')).toBeUndefined()
+      expect(await said('yes', { replyTo: o?.post ?? o?.msg.id ?? '' })).toEqual({
+        key: 'sess-acme',
+        count: 1,
+        inMin: 0,
+      })
+    })
+
+    test('mentions only: the unread list reads its files once, however many replies wait (#1772)', async () => {
+      const { w, ch, said } = await channel({})
+      const key = `team/${ch.id}`
+      w.s.svc.setThread(key, { mentionsOnly: true })
+      await w.router.agentPost({ to: 'team', thread: { id: ch.id }, text: 'ready?', session: { key: 'sess-acme' } })
+      // Every state file read is parsed: the parses count the reads.
+      const reads = () => {
+        const threads = w.s.svc.threads()
+        const spy = spyOn(JSON, 'parse')
+        try {
+          expect(w.router.handlerUnread(threads).has(key)).toBe(false)
+          return spy.mock.calls.length
+        } finally {
+          spy.mockRestore()
+        }
+      }
+      await said('@ben.x look', { replyTo: crypto.randomUUID() })
+      const one = reads()
+      expect(one).toBeGreaterThan(0)
+      for (let i = 0; i < 20; i++) await said(`@ben.x ${i}`, { replyTo: crypto.randomUUID() })
+      expect(reads()).toBe(one)
+    })
 
     test('one notice in an hour for what is said to others; a mention of this board takes it along at once', async () => {
       const { w, said } = await channel(ON)

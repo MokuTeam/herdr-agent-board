@@ -42,6 +42,7 @@ interface Ctx {
 
 interface ThreadRow {
   thread: InboxThread
+  handlerUnread: boolean
   addressed: Map<string, { message: string; own: boolean }>
 }
 
@@ -87,6 +88,7 @@ async function readInbox(ctx: Ctx): Promise<ThreadRow[]> {
           muted: t.muted === true,
           handler: isRecord(t.handler) && typeof t.handler.key === 'string' ? t.handler.key : null,
         },
+        handlerUnread: t.handlerUnread !== false,
         addressed: addressedMap(t.addressed),
       }),
     )
@@ -279,11 +281,11 @@ export async function teamWait(ctx: Ctx, o: WaitOptions): Promise<string> {
     const agents = await call(ctx.webPort, '/api/team/agents')
     const listener =
       isRecord(agents.reply) && isRecord(agents.reply.listener) ? agents.reply.listener.key === self : false
-    const mine = (await readInbox(ctx)).flatMap(({ thread: t, addressed }) => {
+    const mine = (await readInbox(ctx)).flatMap(({ thread: t, addressed, handlerUnread }) => {
       const hit = addressed.get(self)
       if (t.muted || (t.unread <= 0 && !hit?.own)) return []
       const msg = hit?.message
-      if (t.handler !== self && !(listener && t.handler === null) && msg === undefined) return []
+      if ((t.handler !== self || !handlerUnread) && !(listener && t.handler === null) && msg === undefined) return []
       return [{ thread: t, ...(msg !== undefined && { addressed: msg }) }]
     })
     if (mine.length) {

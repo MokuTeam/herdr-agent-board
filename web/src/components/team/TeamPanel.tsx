@@ -190,6 +190,7 @@ export function TeamPanel({ open, onClose, back, focus, onFocused, menu }: TeamP
         files={files.of(key)}
         onAddFiles={given => files.add(key, given)}
         onRemoveFile={id => files.remove(key, id)}
+        onMentionsOnly={(k, on) => void team.mentionsOnly(k, on)}
         onMute={(k, muted) => void team.mute(k, muted)}
         onHide={(k, hidden) => void hide(k, hidden)}
         menu={menu}
@@ -272,6 +273,7 @@ export interface TeamBodyProps {
   onReact?(id: string, emoji: string, remove: boolean): void
   onTopic(topic: NewTopic | null): void
   onSend(): void
+  onMentionsOnly?: ((key: string, on: boolean) => void) | undefined
   onMute(key: string, muted: boolean): void
   onHide?(key: string, hidden: boolean): void
   menu?: Pick<MenuEngine, 'open'> | undefined
@@ -370,6 +372,7 @@ function TeamSides(props: TeamBodyProps) {
             onDraft={props.onDraft}
             onTopic={props.onTopic}
             onSend={props.onSend}
+            onMentionsOnly={props.onMentionsOnly}
             onMute={props.onMute}
             onReply={id => props.onReply?.(id)}
             {...(props.onReact && { onReact: props.onReact })}

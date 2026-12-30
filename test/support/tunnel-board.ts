@@ -169,7 +169,7 @@ export const SAMPLES: Record<string, string> = Object.fromEntries(
       [/^\/api\/team\/draft\/([^/]+)\/(send|discard)$/, '/api/team/draft/d1/send'],
       [/^\/api\/team\/threads\/([^/]+)\/([^/]+)$/, '/api/team/threads/team/general'],
       [
-        /^\/api\/team\/threads\/([^/]+)\/([^/]+)\/(assign|release|mute|unmute|hide|unhide)$/,
+        /^\/api\/team\/threads\/([^/]+)\/([^/]+)\/(assign|release|mute|unmute|hide|unhide|mentions|all)$/,
         '/api/team/threads/team/general/mute',
       ],
       [/^\/api\/team\/threads\/team\/([^/]+)\/members$/, '/api/team/threads/team/general/members'],
