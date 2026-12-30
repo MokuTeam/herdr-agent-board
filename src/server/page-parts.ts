@@ -112,8 +112,8 @@ async function reactDom(root: string): Promise<{ path: string; js: string } | nu
  */
 const RULE = 1
 
-/** The parts asked for only where a season is on (#1460, web/src/components/SeasonLayer.tsx). */
-const WHEN_ON = ['winter', 'seasons']
+/** Loaded only for active seasons or boards with groups. Never prefetch these with the shell. */
+const WHEN_ON = ['winter', 'seasons', 'lane-choices']
 
 /** part-settings.js?v=… is the part "settings". */
 const partName = (address: string): string => address.replace(/^part-|\.js\?.*$/g, '')

@@ -48,13 +48,24 @@ function useTick(ms: number): number {
   return tick
 }
 
+// Retain only committed lane picks, never drafts or arbitrary actions.
+function pendingUi(state: BoardUi, action: BoardAction): BoardUi {
+  const next = boardUi(state, action)
+  return next.filter !== state.filter && 'id' in action && typeof action.id === 'string' && action.id !== 'all'
+    ? { ...next, interim: [...(state.interim ?? []), [action.id, next.filter]] }
+    : next
+}
+
 export function BoardProvider({ children }: { children: ReactNode }) {
   const source = useBoard()
   const [memory, setMemory] = useState<typeof import('../parts/lane-choices.ts') | null>()
   const grouped = source.data?.categories.some(c => c.group && !c.nodeOnly)
   const waiting = grouped && memory === undefined
-  const live = waiting ? { ...source, data: null, canMutate: false, canEdit: false } : source
-  const [ui, dispatch] = useReducer(memory?.boardUi ?? boardUi, storage.get, read =>
+  // A cold start waits for its saved filter. Once drawn, a board stays
+  // interactive as groups appear. Never unmount its cards or terminal.
+  const [settled, setSettled] = useState<typeof source.data>(null)
+  const live = waiting && !settled ? { ...source, data: null, canMutate: false, canEdit: false } : source
+  const [ui, dispatch] = useReducer(memory?.boardUi ?? (waiting ? pendingUi : boardUi), storage.get, read =>
     initialUi((key, fallback) => read(key === 'board.filter' ? laneStorageKey(key) : key, fallback)),
   )
   const [loaded, setLoaded] = useState(false)
@@ -78,12 +89,11 @@ export function BoardProvider({ children }: { children: ReactNode }) {
   const tick = useTick(TICK_MS)
 
   // Every board settles the user's moves the server now shows, before it is drawn.
-  const [settled, setSettled] = useState(live.data)
-  if (settled !== live.data) {
+  const restore = memory && !loaded && grouped && live.data && !live.data.stale
+  if (settled !== live.data || restore) {
     setSettled(live.data)
     if (live.data) {
       const fresh = !live.data.stale && live.data.categories.length > 0
-      const restore = memory && !loaded && fresh && grouped
       if (restore) setLoaded(true)
       dispatch({
         ...(restore && { saved: memory.savedChoices() }),

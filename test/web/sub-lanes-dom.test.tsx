@@ -989,3 +989,79 @@ test('fresh grouped snapshot removes the final stale keys on disk and keeps empt
     spy.mockRestore()
   }
 })
+test('the first group on a live board keeps its cards, input, terminal and intervening picks', async () => {
+  const { spyOn } = await import('bun:test')
+  const live = await import('../../web/src/api/useBoard.ts')
+  const { BoardProvider, useBoardContext } = await import('../../web/src/state/BoardProvider.tsx')
+  const { useLayoutEffect } = await import('react')
+  const spy = spyOn(live, 'useBoard')
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const ready: boolean[] = []
+  let opened = 0,
+    closed = 0,
+    changed = false
+  const grouped = { ...ACME, group: 'Garden', parentId: 'parent:one' }
+  const cats = [grouped, { ...OTHER, group: 'Garden', parentId: 'parent:one' }]
+  function Terminal() {
+    useLayoutEffect(() => {
+      opened++
+      return () => {
+        closed++
+      }
+    }, [])
+    return <input aria-label="terminal" />
+  }
+  function Probe() {
+    const { data, canEdit, canMutate, dispatch, ui } = useBoardContext()
+    useLayoutEffect(() => {
+      ready.push(!!data && canEdit && canMutate)
+      if (data?.categories[0]?.group && !changed) {
+        changed = true
+        dispatch({ type: 'query', text: 'draft' })
+        dispatch({ type: 'toggleLane', id: 'acme/web', categories: cats })
+      }
+    })
+    return (
+      <>
+        {data?.items.length ? <Terminal /> : null}
+        <output>
+          {ui.query} {ui.filter.join()}
+        </output>
+      </>
+    )
+  }
+  const draw = async (categories: BoardCategory[]) => {
+    spy.mockReturnValue(board({ data: { ...on(), categories } }))
+    await act(async () =>
+      root.render(
+        <I18nProvider lang="en">
+          <BoardProvider>
+            <Probe />
+          </BoardProvider>
+        </I18nProvider>,
+      ),
+    )
+  }
+  try {
+    await draw([ACME, OTHER])
+    const input = host.querySelector('input')
+    if (!input) throw Error('terminal missing')
+    input.value = 'draft in progress'
+    input.focus()
+    localStorage.setItem('board.laneChoices', JSON.stringify({ acme: ['api'] }))
+    await draw(cats)
+    await act(async () => {
+      await import('../../web/src/parts/lane-choices.ts')
+    })
+    expect(ready.every(Boolean)).toBe(true)
+    expect([opened, closed]).toEqual([1, 0])
+    expect(document.activeElement).toBe(input)
+    expect(input.value).toBe('draft in progress')
+    expect(host.querySelector('output')?.textContent).toBe('draft acme/web')
+    expect(JSON.parse(localStorage.getItem('board.laneChoices') ?? '{}').acme).toEqual(['web'])
+  } finally {
+    await act(async () => root.unmount())
+    spy.mockRestore()
+  }
+})

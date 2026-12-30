@@ -57,6 +57,7 @@ export interface BoardUi {
    * board.filter: models/lane-picks.ts).
    */
   filter: LanePicks
+  interim?: [string, LanePicks][] | undefined
   parentChoices: LaneChoices
   laneChoices: LaneChoices
   /** Browser preference for showing the open group below the other tabs. */

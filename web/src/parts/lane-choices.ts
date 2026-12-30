@@ -245,7 +245,21 @@ export function boardUi(state: BoardUi, action: BoardAction): BoardUi {
     case 'settle': {
       const next = plain(state, action)
       const selected = next.filter
-      const saved = action.saved ?? state
+      let saved = action.saved ?? state
+      // The plain reducer has already applied these clicks. Update only
+      // memory from their actual results, without replaying any UI action.
+      if (action.saved && state.interim) {
+        const choices = { ...saved.laneChoices }
+        let parents = saved.parentChoices
+        for (const [id, picks] of state.interim) {
+          const { lane, sub } = splitLane(id)
+          if (!action.categories?.some(c => c.id === lane && c.group && !c.nodeOnly)) continue
+          if (sub) choices[lane] = picks.filter(p => p.startsWith(`${lane}/`)).map(p => splitLane(p).sub ?? '')
+          else delete choices[lane]
+          parents = rememberParent(parents, picks, id, action.categories).parentChoices
+        }
+        saved = { parentChoices: parents, laneChoices: choices }
+      }
       const { filter: manual, laneChoices } =
         action.subLanes && action.categories
           ? reconcileChoices(saved.laneChoices, selected, action.categories)
@@ -255,9 +269,12 @@ export function boardUi(state: BoardUi, action: BoardAction): BoardUi {
           ? reconcileParents(saved.parentChoices, manual, action.categories)
           : { filter: manual, parentChoices: state.parentChoices }
 
-      return next.filter === filter && next.parentChoices === parentChoices && next.laneChoices === laneChoices
+      return !next.interim &&
+        next.filter === filter &&
+        next.parentChoices === parentChoices &&
+        next.laneChoices === laneChoices
         ? next
-        : { ...next, filter, parentChoices, laneChoices }
+        : { ...next, filter, parentChoices, laneChoices, interim: action.saved ? undefined : next.interim }
     }
     default:
       return plain(state, action)

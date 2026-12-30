@@ -170,6 +170,14 @@ describe('the board’s own page', () => {
     expect(source[from.originalLine]?.slice(from.originalColumn)).toStartWith(`"${words}"`)
   })
 
+  test('no page prefetches the grouped lane preferences, in either language', () => {
+    for (lang of LANGS) {
+      const address = named('part-lane-choices')
+      expect(address).toBeTruthy()
+      expect(page.later()).not.toContain(address)
+    }
+  })
+
   test('app.js knows the files of each part, the one two parts share too', () => {
     const parts = partsOf()
     expect(Object.keys(parts).sort()).toEqual(['lane-choices', 'panels', 'seasons', 'settings', 'winter'])
