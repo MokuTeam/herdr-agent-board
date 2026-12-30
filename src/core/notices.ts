@@ -3,6 +3,8 @@
 // the board's own reminders and MokuPilot call results (core/schedule-rules.ts promptOf). The
 // detail view shows them as a line of their own, and they never count as the user answering.
 
+import { fromFirstWords } from './paste.ts'
+
 const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n - 1)}…` : s)
 
 // Claude Code escapes <, > and & inside the tags; &amp; last, so "&amp;lt;" stays "&lt;".
@@ -314,5 +316,11 @@ export function nobodyTyped(prompt: string): boolean {
   )
 }
 
-/** True for a prompt the user did not type: a task notification, a board reminder or a call's results. */
-export const isNotice = (text: unknown): boolean => !!(taskNotice(text) || boardNotice(text))
+/**
+ * True for a prompt the user did not type: a task notification, a board reminder or a call's results, also a
+ * long one that Claude Code put between paste tags or one with an image before it (#1754).
+ */
+export const isNotice = (text: unknown): boolean => {
+  const said = fromFirstWords(text)
+  return !!(taskNotice(said) || boardNotice(said))
+}

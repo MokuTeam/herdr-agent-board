@@ -17,6 +17,7 @@ import {
   type TaskNotice,
   taskNotice,
 } from './notices.ts'
+import { withoutPasteTags } from './paste.ts'
 import { DEFAULT_PROMPT_FILTERS, type PromptFilter } from './prompt-filters.ts'
 import {
   type CallLinks,
@@ -69,10 +70,6 @@ function withImages(text: string, ids: readonly number[], sources: readonly stri
   const rest = text.replace(/\[Image #(\d+)\] ?/g, (mark, n) => (named.has(Number(n)) ? '' : mark))
   return `${rest}\n${sources.join('\n')}`
 }
-
-/** Pasted text comes between <pasted_content id="…"> and </pasted_content id="…">: the text only. */
-export const withoutPasteTags = (text: string): string =>
-  text.replace(/<pasted_content id="[^"]*">\n?|\n?<\/pasted_content id="[^"]*">/g, '')
 
 /** Text the user typed, without the envelopes Claude Code and the hooks wrap around it. */
 export function userText(content: unknown, filters: readonly PromptFilter[] = DEFAULT_PROMPT_FILTERS): string {
