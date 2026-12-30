@@ -433,7 +433,8 @@ export function newThread(ctx: ThreadsCtx, input: NewThreadInput): Written {
   )
   const { id, ref, lane } = done.head
   const same = ref ? sameRefOpen(ctx, ref, lane, id) : undefined
-  const direct = notifySessions(ctx, done.head, done.entry, targets)
+  // Who is told of the thread at once reads its text there too.
+  const direct = notifySessions(ctx, done.head, text ? { ...done.entry, text } : done.entry, targets)
   const entry: ThreadEntry = direct.delivered.length ? { ...done.entry, notified: direct.delivered } : done.entry
   if (direct.covered.length) setNotified(ctx.db, done.entry.id, direct.covered)
   const watched = tellWatchers(ctx, [done.head])

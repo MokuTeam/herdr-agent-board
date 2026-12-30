@@ -1369,6 +1369,17 @@ test('#1192 --notify delivers a plain note immediately with waking, records on e
       e => e.key === anna.key && e.by === NOTIFY_BY && e.text.includes('atlas-2 #1: created (next): Follow-up thread'),
     ),
   ).toBe(true)
+  // The one told at once reads the thread's text there too (#1755).
+  await run(master, ['new', '--notify', 'anna', '--text', 'Sandbox only', 'Map the prices'], {
+    findSession: find,
+    findNotify,
+    now: NOW + 4000,
+  })
+  expect(
+    listEntries().some(
+      e => e.key === anna.key && e.text.includes('atlas-3 #1: created (next): Map the prices · Sandbox only'),
+    ),
+  ).toBe(true)
   // Help mentions --notify.
   expect((await run(master, ['--help'])).out).toContain('--notify')
 })

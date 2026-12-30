@@ -221,10 +221,16 @@ describe('board mcp', () => {
       'Task',
     ])
     expect(writeArgv({ op: 'new', title: 'Task', text: ' ' })).toEqual(['new', '--', 'Task'])
-    expect(() => writeArgv({ op: 'new', title: 'Task', summary: 'half done' })).toThrow(
-      'give summary and files with post',
+    expect(() => writeArgv({ op: 'new', title: 'Task', summary: 'half done' })).toThrow('summary: only with post')
+    expect(() => writeArgv({ op: 'new', title: 'Task', files: ['a.md'] })).toThrow('files: only with post')
+    expect(() => writeArgv({ op: 'set', key: 'atlas-2', to: 'anna', text: 'start now' })).toThrow(
+      'text: only with post, not with set',
     )
-    expect(() => writeArgv({ op: 'new', title: 'Task', files: ['a.md'] })).toThrow('give summary and files with post')
+    expect(() => writeArgv({ op: 'ask', key: 'atlas-2', text: 'which?', summary: 's', files: ['a.md'] })).toThrow(
+      'summary and files: only with post, not with ask',
+    )
+    // Fields some agents always send, left blank: as if they were not there.
+    expect(writeArgv({ op: 'new', title: 'Task', text: '', summary: '', files: [] })).toEqual(['new', '--', 'Task'])
     expect(writeArgv({ op: 'set', key: 'atlas-2', to: 'Atlas Worker' })).toEqual([
       'set',
       'atlas-2',

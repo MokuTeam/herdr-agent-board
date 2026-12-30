@@ -255,10 +255,17 @@ export function writeArgv(a: Record<string, unknown>): string[] {
       })
     : []
   if (notify.length && op !== 'post' && op !== 'new') throw new Bad('notify goes with post or new')
+  // What an op does not take is refused, never dropped (#1755); a blank one says nothing and passes.
+  if (op !== 'post') {
+    const extra = [
+      ...(text?.trim() && op !== 'new' && op !== 'ask' ? ['text'] : []),
+      ...(summary?.trim() ? ['summary'] : []),
+      ...(files.length ? ['files'] : []),
+    ]
+    if (extra.length) throw new Bad(`${extra.join(' and ')}: only with post, not with ${String(op)}`)
+  }
   if (op === 'new') {
     if (!title?.trim()) throw new Bad('new needs a title')
-    if (summary !== undefined || files.length)
-      throw new Bad('new takes a title and text: give summary and files with post, once the thread is there')
     return [
       'new',
       ...(parent ? ['--parent', parent] : []),
