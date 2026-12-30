@@ -971,6 +971,11 @@ test('fresh grouped snapshot removes the final stale keys on disk and keeps empt
       await draw(null)
       await draw([])
       await draw([present], true)
+      // The first grouped snapshot starts a code split. Settle that same
+      // import before checking what the stale and fresh snapshots persisted.
+      await act(async () => {
+        await import('../../web/src/parts/lane-choices.ts')
+      })
       expect(stored()).toEqual(original)
       await draw([present])
       expect(stored()).toEqual([kept, groups])
