@@ -200,10 +200,10 @@ export const defaultLine = (ms: number, label: string): string =>
 /** The tag the default goes with: `[board reminder from decisions]`. */
 export const DECISIONS_FROM = { key: 'decisions', name: 'decisions' } as const
 
-// Another session's message (with Claude Code's line before it or without), a teammate's, an agent's. A Telegram
-// message (<channel>) is the owner's.
+// Another session's message (with Claude Code's line before it or without), its notice on one sent, a teammate's,
+// an agent's. A Telegram message (<channel>) is the owner's.
 const PEER_TAG =
-  /^\s*(?:Another Claude session sent a message:\s*)?<(?:task-notification|cross-session-message|agent-message|teammate-message)\b/
+  /^\s*(?:\[Cross-session |(?:Another Claude session sent a message:\s*)?<(?:task-notification|cross-session-message|agent-message|teammate-message)\b)/
 // A slash command (such as /compact or /clear) typed into the session; it never
 // answers a question (an option never starts with /, core/decisions.ts askSpec).
 const SLASH = /^\s*\//
@@ -222,12 +222,12 @@ export const notFromOwner = (text: unknown): boolean =>
  */
 export const ownerPrompt = (text: unknown): boolean => !notFromOwner(text) && !SLASH.test(String(text ?? ''))
 
-/** An answer as the record keeps it: the prompt's first line, clipped, without the tags around a pasted one. */
+/** An answer as the record keeps it: the prompt's first line, clipped, without paste tags or a line of image marks. */
 export const answerText = (text: unknown): string =>
   oneLine(
     withoutPasteTags(String(text ?? ''))
       .split(/\r?\n/)
-      .find(l => l.trim()) ?? '',
+      .find(l => l.replace(/\[Image #\d+\]/g, '').trim()) ?? String(text ?? ''),
     200,
   )
 

@@ -177,6 +177,7 @@ test('a long paste or an image before it changes nothing in whose prompt it is (
     '[mokupilot call report]\n# Тест 50% done',
     '<cross-session-message from="x" from-name="ben">done</cross-session-message>',
     'Another Claude session sent a message:\n<cross-session-message from="x">done</cross-session-message>',
+    '[Cross-session delivery notice] Your message to another session was held by that session.',
     notification('Background command "x" completed (exit code 0)'),
   ]
   for (const text of others)
@@ -190,6 +191,9 @@ test('a long paste or an image before it changes nothing in whose prompt it is (
   for (const text of ['go with the second one', '/srv/log/day.txt says yes', 'you wrote: [board reminder] check CI'])
     for (const p of [paste(text), `[Image #1]\n\n${paste(text)}`]) expect(ownerPrompt(p)).toBe(true)
   expect(answerText(paste('after the review\nthanks'))).toBe('after the review')
+  expect(answerText(`[Image #1]\n\n${paste('no, wait')}`)).toBe('no, wait')
+  expect(answerText('[Image #1] like this')).toBe('[Image #1] like this')
+  expect(answerText('[Image #1]')).toBe('[Image #1]')
   expect(answerText('yes <pasted_content> is a tag')).toBe('yes <pasted_content> is a tag')
   // An owner service's answer names its question from between the tags too; another session's line never does.
   expect(answeredQuestions(paste('[board reminder: owner service] answer to question d1,d2: yes'))).toEqual([
