@@ -103,6 +103,7 @@ function composer() {
     later() {},
     now: () => 1_000_000,
   })
+  box.opened(it.key, false)
   return { box, it, posts, storage, answer: (r: SendResult) => answer(r) }
 }
 
