@@ -82,9 +82,9 @@ interface World {
 const CAPS = ['threads', 'replies', 'reactions']
 
 /** A board online with anna (P) and ben (Q), both reading threads. */
-async function world(): Promise<World> {
+async function world(actionOnly?: string[]): Promise<World> {
   let route: (e: Parameters<ReturnType<typeof createTeamRouter>['inbound']>[0]) => void = () => {}
-  const cfg = { team: { hub: 'ws://127.0.0.1:7443', name: 'me' }, categories: LANES }
+  const cfg = { threads: { actionOnly }, team: { hub: 'ws://127.0.0.1:7443', name: 'me' }, categories: LANES }
   const s = setup(cfg.team, { onInbound: e => route(e) })
   const [P, Q] = [await generateKey(), await generateKey()]
   s.svc.start()
@@ -500,6 +500,17 @@ describe('the router and an addressed message', () => {
     shareWithAnna(w)
     await w.router.syncDirectory()
   }
+
+  test('#1775 an exact address still reaches a quiet handler once, subsequent chat does not', async () => {
+    const w = await world(['sess-acme', 'sess-listener'])
+    await ready(w)
+    const thread = topic()
+    await deliver(w, w.P, { text: '@me.acme-work task', via: 'agent', thread, at: 'acme-work' })
+    expect(w.schedule.entries.map(e => e.key)).toEqual(['sess-acme'])
+    w.schedule.entries.length = 0
+    await deliver(w, w.P, { text: 'ordinary', thread })
+    expect(w.schedule.entries).toEqual([])
+  })
 
   test('a handle she reaches: the session handles the topic and hears of it by its handle; its answer goes back there', async () => {
     const w = await world()

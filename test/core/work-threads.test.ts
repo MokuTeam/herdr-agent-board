@@ -2,6 +2,7 @@
 import { expect, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import {
+  actionOnly,
   applyEntry,
   BRIEF_MAX,
   type DigestItem,
@@ -202,4 +203,16 @@ test('notifyLine formats direct notifications within MAX_TEXT and entryWords lis
   )
   const clipped = showText(h, [entry({ n: 4, text: 'x'.repeat(400), notified: [master, mapper] })], { now: NOW })
   expect(clipped).toContain('notified: master, atlas-mapper')
+})
+
+test('#1775 exact keys do not match other nodes, display names, malformed lists or paths', () => {
+  const id = 'b14f59a8-7e85-4880-a93b-27c5149980b2'
+  const cfg = threadsConfig({ actionOnly: [`@mac:${id}`, 'pane-wP:p2', null, 23] })
+  for (const key of [id, `@other:${id}`, 'pane-wP:p20', 'Анна 100%', String.raw`C:\Agent Data\tests`]) {
+    expect(actionOnly(cfg, key)).toBe(false)
+  }
+  expect(actionOnly(cfg, id, `@mac:${id}`)).toBe(true)
+  expect(actionOnly(cfg, 'pane-wP:p2')).toBe(true)
+  expect(actionOnly(threadsConfig({ actionOnly: id }), id)).toBe(false)
+  expect(actionOnly(threadsConfig(true), id)).toBe(false)
 })

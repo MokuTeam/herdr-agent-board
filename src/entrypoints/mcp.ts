@@ -144,8 +144,7 @@ export const TOOLS = [
   },
   {
     name: 'thread',
-    description:
-      "Write to the board's threads: new (a thread), post (progress, status, summary, files, notify), ask (a question for the owner), set (title, assignee, parent), watch. Returns the one line `board thread` prints.",
+    description: 'Board threads: new, post progress or results, ask the owner, set title/assignee/parent, or watch.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -167,10 +166,14 @@ export const TOOLS = [
         to: { type: 'string', description: 'new, set: the session it goes to (none to clear, set)' },
         parent: { type: 'string', description: 'new, set: the parent thread key' },
         files: { type: 'array', items: { type: 'string' }, maxItems: 5, description: 'post: paths of reports' },
+        action: {
+          type: 'boolean',
+          description: 'post with notify: explicit request for action or decision, never a receipt',
+        },
         notify: {
           type: 'array',
           items: { type: 'string' },
-          description: 'post, new: sessions to notify at once (name or key)',
+          description: 'post, new: notify sessions by name or key',
         },
       },
       required: ['op'],
@@ -254,6 +257,8 @@ export function writeArgv(a: Record<string, unknown>): string[] {
         return s
       })
     : []
+  if (a.action !== undefined && (typeof a.action !== 'boolean' || (a.action && (op !== 'post' || !notify.length))))
+    throw new Bad('action requires post with notify')
   if (notify.length && op !== 'post' && op !== 'new') throw new Bad('notify goes with post or new')
   // What an op does not take is refused, never dropped (#1755); a blank one says nothing and passes.
   if (op !== 'post') {
@@ -281,6 +286,7 @@ export function writeArgv(a: Record<string, unknown>): string[] {
     return [
       'post',
       need(key, 'key', 'post'),
+      ...(a.action === true ? ['--action'] : []),
       ...(status ? ['--status', status] : []),
       ...(summary !== undefined ? ['--summary', summary] : []),
       ...files.flatMap(f => ['--file', f as string]),

@@ -910,6 +910,7 @@ export function giveVerdict(ctx: ThreadsCtx, head: ThreadHead, input: VerdictInp
         ? {
             status: 'waiting' as const,
             waitingOn: oneLine(`${creator.name}: ${why}`, WAITING_MAX),
+            action: true,
             notify: [creator],
           }
         : asks

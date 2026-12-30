@@ -85,6 +85,7 @@ import { isServiceKey } from '../core/team-services.ts'
 import type { Reads } from '../core/team-unread.ts'
 import type { DirectoryEntry } from '../core/team-wire.ts'
 import type { Config } from '../core/types.ts'
+import { actionOnly, threadsConfig } from '../core/work-threads.ts'
 import type { InboundEvent, PostResult, PostTarget, ReactResult, TeamService } from './team-hub.ts'
 
 /** A session as the router needs it: its card key, name and lane. */
@@ -284,7 +285,7 @@ export interface TeamRouter {
 
 interface Options {
   team: TeamService
-  cfg: Pick<Config, 'team' | 'categories'>
+  cfg: Pick<Config, 'team' | 'categories' | 'threads'>
   /** The board's sessions as it last saw them; no herdr call is made for this. */
   items: () => RouterItem[]
   schedule: NoticeSchedule
@@ -884,6 +885,8 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
       const who = safeName(team.nameOf(e.from), e.from)
       const known = items()
       const listener = resolveListener(s, known)
+      const policy = threadsConfig(cfg.threads)
+      const quietHandler = rec?.handler && actionOnly(policy, rec.handler.key)
       // Every message counts, marked or not: the mark is the sender's own word.
       const recent = (readAllInbox()[e.from] ?? []).filter(i => i.receivedAt >= t - HOUR)
       if (recent.length > limits().inboundHour) {
@@ -892,7 +895,7 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
         })
         audit('routing_paused', e.from, { minutes: 60 })
         log(`team: routing paused for an hour, too many messages from ${who}`)
-        if (listener) notify(listener, `paused:${e.from}`, pausedText(who, 60), t)
+        if (listener && !actionOnly(policy, listener.key)) notify(listener, `paused:${e.from}`, pausedText(who, 60), t)
         return
       }
       // A handler that left the board gives the thread back to the listener. An empty board (the
@@ -904,7 +907,7 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
           team.setThread(e.thread, { handler: resolved })
           handler = resolved
         }
-        if (!known.some(i => i.key === handler?.key)) {
+        if (!quietHandler && !actionOnly(policy, handler.key) && !known.some(i => i.key === handler?.key)) {
           team.setThread(e.thread, { handler: null })
           audit('released', isTeam ? null : e.from, { thread: e.thread, why: 'gone' })
           handler = null
@@ -935,11 +938,13 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
           return
         }
         audit('unreachable', isTeam ? null : e.from, { thread: e.thread, code: said.word })
-        if (listener) notify(listener, e.thread, (count: number) => unreachableText({ ...addr, count }), t, true)
+        if (listener && !actionOnly(policy, listener.key))
+          notify(listener, e.thread, (count: number) => unreachableText({ ...addr, count }), t, true)
         return
       }
       const target = handler ?? listener
-      if (!target) return
+      // A quiet topic stays with its handler. Falling back would merely move the noise.
+      if (!target || quietHandler || actionOnly(policy, target.key)) return
       // A service agent (#819) has no pane to type a notice into: it asks for its threads through
       // the MCP (`team` wait), which finds them by their unread count. Nothing goes in the schedule.
       if (known.some(i => i.key === target.key && i.service)) return

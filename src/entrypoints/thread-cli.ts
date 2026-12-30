@@ -120,7 +120,7 @@ export { callBoard }
 
 export const THREAD_USAGE = `board thread new [--lane <id>] [--parent <key>] [--to <session>] [--doing] [--text "<what the work is>"] [--notify <session>]... "<title>"
 board thread post <key> [--status next|doing|waiting|owner|done|dropped] [--summary "<line>"] [--waiting "<on what>"]
-                        [--file <path>]... [--link <url>]... [--reply <entry>] [--notify <session>]... [--private] [--settle] ["<text>"]
+                        [--file <path>]... [--link <url>]... [--reply <entry>] [--notify <session>]... [--action] [--private] [--settle] ["<text>"]
 board thread done <key> ["<summary>"] [--file <path>]... [--link <url>]... [--notify <session>]...
 board thread ask <key> "<question for the owner>" [--option "<label>"]... [--recommend <n>] [--default-after <30m|2h>] (the flags: decisions on)
 board thread set <key> [--title "<t>"] [--assignee <session|none>] [--lane <id>] [--parent <key|none>]
@@ -138,7 +138,8 @@ board thread share <key> <name|team|channel> [--history]
   command takes --json. A thread's creator hears of its status changes; its assignee that it was handed
   over, then what the creator and the owner write in it: one line, "[board reminder from threads]
   atlas-13 done: <summary>", never its own changes.
-  --notify <session>: delivers the entry to that session at once, waking it if it sleeps (repeatable; name or key, as board send takes).
+  --action with post --notify: a request for action, including for sessions filtering routine notices.
+  --notify <session>: request immediate delivery subject to the session filter (repeatable; name or key, as board send takes).
   watch --owner: whatever starts or stops waiting on the owner, any lane, a card's board ask too, as
   "[board reminder from asks] anna asks the owner: <question> · ben: settled"; not your own.
   share asks the owner to share the thread with a teammate's board; on a shared thread every entry
@@ -189,7 +190,7 @@ const FLAGS: Record<string, { values: readonly string[]; bare: readonly string[]
   new: { values: ['--lane', '--parent', '--to', '--notify', '--text'], bare: ['--doing'] },
   post: {
     values: ['--status', '--summary', '--waiting', '--file', '--link', '--reply', '--notify'],
-    bare: ['--private', '--settle'],
+    bare: ['--private', '--settle', '--action'],
   },
   done: { values: ['--summary', '--file', '--link', '--reply', '--notify'], bare: ['--private'] },
   // --option, --recommend, --default-after: decisions (#487), only while they are on (parseArgs).
@@ -853,6 +854,7 @@ class Run {
           thread: w.head,
           entry: w.entry,
           told: w.told.length,
+          ...(w.filtered && { filtered: w.filtered }),
           untold: w.untold,
           ...(sent !== undefined && { out: sent?.out ?? 'queued', ...(sent && { sent }) }),
           ...(w.sameRef && { sameRef: w.sameRef }),
@@ -863,6 +865,7 @@ class Run {
     this.out(
       writeLine(w.head, [
         ...extra,
+        ...(w.filtered ? [`board only: ${w.filtered.map(partyName).join(', ')}`] : []),
         ...(sent !== undefined ? [sentWords(sent)] : []),
         ...(w.untold ? [`${w.untold} watching not told: they read board thread changes`] : []),
         ...sameRefNote(w.sameRef),
@@ -960,7 +963,9 @@ class Run {
           if (before.status === 'waiting' && before.waitingOn) effectiveWaiting = before.waitingOn
         }
         const notify = await this.notifyTargets(a.all('--notify'), a.has('--private'))
+        if (a.has('--action') && !notify.length) throw new Usage('--action requires --notify')
         const w = postEntry(this.write, head, {
+          ...(a.has('--action') && { action: true }),
           ...(state !== undefined && { state }),
           text: note,
           ...(effectiveStatus && { status: effectiveStatus }),

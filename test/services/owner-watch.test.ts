@@ -63,14 +63,14 @@ function setUp(nodes?: OwnerWatchCtx['nodes']) {
   }
   const tick = (
     now = NOW,
-    over: { stale?: boolean; schedule?: EventSchedule; resolveKey?: (k: string) => string } = {},
+    over: { actionOnly?: string[]; stale?: boolean; schedule?: EventSchedule; resolveKey?: (k: string) => string } = {},
   ) => {
     const db = openDb({ create: true })
     assert.ok(db)
     try {
       return tellOwnerWatchers({
         db,
-        cfg: { gapSec: 60 },
+        cfg: { gapSec: 60, ...(over.actionOnly && { actionOnly: over.actionOnly }) },
         items: over.stale ? null : items,
         ...(nodes && { nodes }),
         cards: () => cards,
@@ -502,4 +502,16 @@ test('resolveKey schedules owner-watch asks under @<node>:<key> and takes them b
   await run(day, ['unwatch', '--owner'])
   tick(NOW + 2000, { resolveKey })
   assert.deepEqual(lines(nodeDayKey), [])
+})
+
+test('#1775 routine foreign questions and settlement stay on the board', async () => {
+  const { run, tick, ask } = setUp()
+  await run(day, ['watch', '--owner', '--wake'])
+  const policy = { actionOnly: [day.key] }
+  tick(NOW, policy)
+  ask(anna, 'question')
+  assert.deepEqual(tick(NOW + 1, policy), [])
+  ask(anna, '')
+  assert.deepEqual(tick(NOW + 2, policy), [])
+  assert.deepEqual(lines(day.key), [])
 })

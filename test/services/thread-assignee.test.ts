@@ -648,3 +648,38 @@ test("a shared thread handed over: the line leaves its title out, which may be a
   const scope = { kind: 'peer', peer: 'p', topic: 't', key: 'atlas-1', by: 'p', at: START } as ThreadHead['scope']
   expect(digestLine([item({ scope })])).toBe(`atlas-1 (handed to you)${MORE}`)
 })
+
+test('#1775 one final event for a bare alias, its resolved address and the creator watch', () => {
+  const h = give(ben)
+  const alias = session(`@mac:${lead.key}`, 'lead on node')
+  const cfg = { ...CFG, actionOnly: [alias.key] }
+  const resolveKey = (key: string) => (key === lead.key ? alias.key : key)
+  postEntry(by(ben, { cfg, resolveKey }), live(h), { status: 'done', notify: [lead, alias] })
+  expect(listEntries().filter(e => e.key === alias.key)).toHaveLength(1)
+  expect(listEntries().filter(e => e.key === lead.key)).toHaveLength(0)
+})
+
+test('#1775 an owner answer goes through the asker route without a second watch turn', () => {
+  const h = give(ben)
+  deliver(ben)
+  explicit(cleo, h.id, 'all')
+  const cfg = { ...CFG, actionOnly: [lead.key, ben.key, cleo.key] }
+  askOwner(by(ben, { cfg }), live(h), 'decide')
+  const answer = answerAsk(by(owner, { cfg }), live(h), 'yes')
+  expect(answer.asker?.key).toBe(ben.key)
+  expect(listEntries()).toHaveLength(0)
+})
+
+test('#1775 pending explicit schedule survives receipts, independent actions stay separate', () => {
+  const h = give(ben)
+  deliver(ben)
+  const cfg = { ...CFG, actionOnly: [lead.key] }
+  const reminder = addEntry({ key: lead.key, text: 'scheduled', next: START + 1000 })
+  const write = (input: PostInput) => postEntry(by(ben, { cfg }), live(h), input)
+  write({ status: 'waiting', text: 'ordinary wait' })
+  write({ text: 'receipt', notify: [lead] })
+  expect(listEntries().map(e => e.id)).toEqual([reminder.id])
+  for (const text of ['first', 'second']) write({ action: true, notify: [lead, lead], text })
+  expect(listEntries().filter(e => e.key === lead.key && e.by === NOTIFY_BY)).toHaveLength(2)
+  expect(listEntries().some(e => e.id === reminder.id)).toBe(true)
+})

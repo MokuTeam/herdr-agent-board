@@ -3608,6 +3608,21 @@ its result to a thread the board keeps, and the session that handed the work out
 [board reminder from threads] atlas-13 done: 217 rows mapped, 3 flagged in the report. More: board thread changes
 ```
 
+To limit automatic turns for specific sessions (#1775), set `threads.actionOnly` in the
+board's config.json to an array of exact session keys, for example `["@mac:session-id"]`.
+Include old and current keys when both still receive events. Remove the setting to restore
+ordinary routing. The default is unchanged. Existing queued events are left alone.
+
+For these sessions, ordinary Team traffic stays in the panel even after a reply assigns
+a topic. Use an exact Team address or `board send` for a request. Owner-watch summaries,
+including settled questions, and routine thread updates stay on the board. Assignments,
+direct owner posts, answers to the asker and verification decisions keep their own routes.
+The creator's status watch still hears completion and a transition to waiting with a reason.
+For a decision, blocker or manual task in a note use `board thread post KEY --notify NAME
+--action "request"` (MCP post with `notify` and `action: true`). Plain `--notify` on a routine
+post no longer starts these sessions. The board does not infer intent from free text.
+Explicit schedules and the owner's own notifications are unchanged.
+
 A thread has a key (`atlas-13`: the lane and a number), a title, a one-line summary, a status
 (next, doing, waiting, owner, done, dropped), an assignee and a feed of entries with text, links
 and files. It lives in the board's database, and a file posted to it is copied into the board's

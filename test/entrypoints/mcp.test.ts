@@ -253,6 +253,14 @@ describe('board mcp', () => {
     expect(() => writeArgv({ op: 'set', key: 'atlas-2', notify: ['Agent-board Master'] })).toThrow(
       'notify goes with post or new',
     )
+    expect(writeArgv({ op: 'post', key: 'atlas-2', notify: ['a'], action: true })).toEqual([
+      'post',
+      'atlas-2',
+      '--action',
+      '--notify',
+      'a',
+    ])
+    expect(() => writeArgv({ op: 'post', key: 'atlas-2', action: true })).toThrow()
     expect(() => writeArgv({ op: 'post', key: 'atlas-2', notify: 'Agent-board Master' })).toThrow()
     expect(() => writeArgv({ op: 'post', key: 'atlas-2', notify: ['--bad'] })).toThrow()
   })
