@@ -128,7 +128,8 @@ export function laneOptions(
     if (!members || members[0] !== c) continue
     const cards = visible.filter(i => members.some(m => m.id === categoryOf(i)))
     options.push({ id: groupId(c.group), title: c.group, group: true, n: cards.length, waiting: waiting(cards) })
-    if (members.some(m => picked(m.id))) options.push(...members.filter(m => !m.alwaysShow).flatMap(tabs))
+    if (filter.emptyParent === c.group || members.some(m => picked(m.id)))
+      options.push(...members.filter(m => !m.alwaysShow).flatMap(tabs))
   }
   return options
 }
