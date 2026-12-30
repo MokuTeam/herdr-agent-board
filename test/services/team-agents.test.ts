@@ -3,7 +3,7 @@
 // session's post may do without a person, and which session hears of what comes in. The router
 // reaches a session only through the schedule it is handed here; with any switch off it adds
 // nothing there.
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
@@ -483,6 +483,29 @@ describe('the router, on (#216)', () => {
         count: 1,
         inMin: 0,
       })
+    })
+
+    test('mentions only: the unread list reads its files once, however many replies wait (#1772)', async () => {
+      const { w, ch, said } = await channel({})
+      const key = `team/${ch.id}`
+      w.s.svc.setThread(key, { mentionsOnly: true })
+      await w.router.agentPost({ to: 'team', thread: { id: ch.id }, text: 'ready?', session: { key: 'sess-acme' } })
+      // Every state file read is parsed: the parses count the reads.
+      const reads = () => {
+        const threads = w.s.svc.threads()
+        const spy = spyOn(JSON, 'parse')
+        try {
+          expect(w.router.handlerUnread(threads).has(key)).toBe(false)
+          return spy.mock.calls.length
+        } finally {
+          spy.mockRestore()
+        }
+      }
+      await said('@ben.x look', { replyTo: crypto.randomUUID() })
+      const one = reads()
+      expect(one).toBeGreaterThan(0)
+      for (let i = 0; i < 20; i++) await said(`@ben.x ${i}`, { replyTo: crypto.randomUUID() })
+      expect(reads()).toBe(one)
     })
 
     test('one notice in an hour for what is said to others; a mention of this board takes it along at once', async () => {

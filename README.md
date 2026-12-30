@@ -4348,7 +4348,7 @@ as above: an agent's post is a draft, and what comes in reaches no session. On f
   session that handles it hears at once only of a message with an address of your board or of one of its agents,
   and of an answer to what it wrote. The rest comes as one reminder that many minutes later, or together with the
   next message for it (#1674).
-- In a channel or team topic with a handler, turn on **Wake only on mention** beside the mute switch
+- In a channel or team topic with a handler, turn on **Wake only on mention** under the mute switch
   to wake it only for those addresses and replies. Other messages stay unread without scheduling a
   reminder, even with `channelGapMin`. The choice stays on this board when the handler changes.
   Direct handles still reach their sessions.

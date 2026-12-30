@@ -312,6 +312,15 @@ const DAY = 24 * HOUR
 const teamCfg = (cfg: Pick<Config, 'team'>): Record<string, unknown> =>
   typeof cfg.team === 'object' && cfg.team !== null ? (cfg.team as Record<string, unknown>) : {}
 
+/** `make`, called at the first use and never again. */
+function once<T>(make: () => T): () => T {
+  let made: { value: T } | undefined
+  return () => {
+    made ??= { value: make() }
+    return made.value
+  }
+}
+
 export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, log = () => {} }: Options): TeamRouter {
   const limits = (): AgentLimits => agentLimits(teamCfg(cfg).agentLimits)
   const globalOff = (off: boolean): boolean => off || teamCfg(cfg).agents === false
@@ -406,10 +415,10 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
   }
 
   /** A leading short address (#1656) this board has, or had, a word for; else null. */
-  function shortOf(text: string): ReturnType<typeof shortMention> {
+  function shortOf(text: string, directory = readDirectoryState): ReturnType<typeof shortMention> {
     const m = shortMention(text)
     if (!m) return null
-    const state = readDirectoryState()
+    const state = directory()
     const ours =
       Object.values(state.aliases).some(a => a.toLowerCase() === m.head) || Object.hasOwn(state.former ?? {}, m.head)
     // `@name.code` is a member's agent, even where the name was made an alias too.
@@ -475,17 +484,36 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
    * Whether a channel's message is for `session`, which handles it (#1674): it has an address of this board or of
    * an agent of it anywhere in it, or answers what that session wrote. True when its text is not to be found.
    */
-  function meantFor(session: string, said: InboxItem | undefined): boolean {
+  function meantFor(session: string, said: InboxItem | undefined, look = meantLook()): boolean {
     if (said?.at || !said) return true
-    const words = [mentionWord(team.view()?.me.name ?? ''), ...Object.values(readDirectoryState().aliases)]
-    if (addressesIn(said.text).some(a => words.some(w => w.toLowerCase() === a.who))) return true
-    const { replyTo } = said
-    return (
-      !!replyTo &&
-      Object.values(readAllOutbox())
-        .flat()
-        .some(o => (o.post ?? o.msg.id) === replyTo && !!o.session && resolveRef(o.session).key === session)
-    )
+    if (addressesIn(said.text).some(a => look.words().has(a.who))) return true
+    return !!said.replyTo && !!look.authors().get(said.replyTo)?.has(session)
+  }
+
+  /** What `meantFor` looks up, each file read at most once: one look serves a whole list of messages. */
+  function meantLook() {
+    const directory = once(readDirectoryState)
+    return {
+      directory,
+      words: once(
+        () =>
+          new Set(
+            [mentionWord(team.view()?.me.name ?? ''), ...Object.values(directory().aliases)].map(w => w.toLowerCase()),
+          ),
+      ),
+      /** The sessions that wrote each post, by its id. */
+      authors: once(() => {
+        const known = items()
+        const by = new Map<string, Set<string>>()
+        for (const o of Object.values(readAllOutbox()).flat()) {
+          if (!o.session) continue
+          const id = o.post ?? o.msg.id
+          const keys = by.get(id) ?? new Set<string>()
+          by.set(id, keys.add(resolveRef(o.session, known).key))
+        }
+        return by
+      }),
+    }
   }
 
   function tellAddressed(
@@ -1123,6 +1151,7 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
       if (!handlers.size) return hits
       const reads = peekReads()
       const { peers } = readAgents()
+      const look = meantLook()
       for (const [from, list] of Object.entries(readAllInbox())) {
         for (const i of list) {
           const key = i.thread
@@ -1130,8 +1159,8 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
           const session = handlers.get(key)
           if (!session || i.receivedAt <= (reads ? Math.max(reads.since, reads.threads[key] ?? 0) : 0)) continue
           // As in `inbound`: an address at the start is a session's own only for a writer with Agents on.
-          const direct = !!peers[from]?.on && (!!i.at || !!shortOf(i.text))
-          if (!direct && meantFor(session, i)) hits.add(key)
+          const direct = !!peers[from]?.on && (!!i.at || !!shortOf(i.text, look.directory))
+          if (!direct && meantFor(session, i, look)) hits.add(key)
         }
       }
       return hits

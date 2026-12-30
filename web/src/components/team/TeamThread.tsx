@@ -376,15 +376,6 @@ function ThreadHead({
             {t('team.leaveChannel')}
           </button>
         )}
-        {team && thread?.handler && !archived && onMentionsOnly && (
-          <Switch
-            name="mentionsOnly"
-            on={!!thread.mentionsOnly}
-            label={t('team.mentionsOnly')}
-            disabled={disabled}
-            onFlip={on => onMentionsOnly(selected, on)}
-          />
-        )}
         {thread && !archived && (
           <Switch
             name="mute"
@@ -395,6 +386,18 @@ function ThreadHead({
           />
         )}
       </div>
+      {team && thread?.handler && !archived && onMentionsOnly && (
+        <div className="team-switch-row team-wake-row">
+          <span>{t('team.mentionsOnly')}</span>
+          <Switch
+            name="mentionsOnly"
+            on={!!thread.mentionsOnly}
+            label={t('team.mentionsOnly')}
+            disabled={disabled}
+            onFlip={on => onMentionsOnly(selected, on)}
+          />
+        </div>
+      )}
       {confirming && thread && (
         <div className="team-channel-confirm" role="alertdialog" data-channel-confirm={confirming}>
           <p>

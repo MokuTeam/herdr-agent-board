@@ -389,6 +389,19 @@ describe('a thread on show', () => {
     expect(muted).toEqual([[`${ANA}/${TOPIC}`, true]])
   })
 
+  test('a team topic with a handler has a wake switch with its name in sight; without a handler it has none (#1772)', () => {
+    const flips: [string, boolean][] = []
+    const key = `team/${DEPLOY}`
+    const base = THREADS.find(x => x.key === key) as ThreadView
+    const row = (thread: ThreadView) =>
+      props({ selected: key, thread, onMentionsOnly: (k, on) => void flips.push([k, on]) })
+    const p = row({ ...base, handler: { key: 'sess-acme' } })
+    expect(text(render(p))).toContain('Wake only on mention')
+    press(hostsOf(p), h => h.props['data-switch'] === 'mentionsOnly')
+    expect(flips).toEqual([[key, true]])
+    expect(text(render(row({ ...base, handler: null })))).not.toContain('Wake only on mention')
+  })
+
   test('a muted thread says what that means; a thread nothing was written in has no mute yet', () => {
     const deploy = text(render(props(on(`team/${DEPLOY}`))))
     expect(deploy).toContain('muted: no notifications, not counted as unread')

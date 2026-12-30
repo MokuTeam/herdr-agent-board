@@ -497,8 +497,8 @@ test('a service agent addressed in the team chat, a channel, or general is woken
   const claire = (await generateKey()) as KeyPair
   const david = (await generateKey()) as KeyPair
   ;(await localHub.join(me, 'owner4', undefined, ['threads', 'replies'])).close()
-  const claireClient = await localHub.join(claire, 'claire', undefined, ['threads', 'replies'])
-  const davidClient = await localHub.join(david, 'david', undefined, ['threads', 'replies'])
+  const claireClient = await localHub.join(claire, 'claire', undefined, ['threads', 'replies', 'reactions'])
+  const davidClient = await localHub.join(david, 'david', undefined, ['threads', 'replies', 'reactions'])
   try {
     const state = join(box.env.LOCALAPPDATA as string, 'herdr', 'plugins', 'agent-board')
     mkdirSync(state, { recursive: true })
