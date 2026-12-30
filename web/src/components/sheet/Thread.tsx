@@ -9,6 +9,7 @@
 // user's messages Claude has not taken in yet, and the board's own on their way or not sent.
 import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { attachedText, channelLabel } from '../../../../src/core/channel-message.ts'
+import { parseNodeKey } from '../../../../src/core/node-key.ts'
 import { isCall, isReminder, isTask } from '../../../../src/core/notices.ts'
 import type { QueuedPrompt } from '../../../../src/core/queue.ts'
 import type { ConversationTurn, NoticeTurn, UserTurn } from '../../../../src/core/transcript.ts'
@@ -166,7 +167,7 @@ function ThreadTurn({ uploadHints, part, item, links, helper }: TurnProps) {
     const pinned = turn.role === 'assistant' && links.onPin ? pinnedCount(links.todos, turn) : 0
     return (
       <div
-        data-upload-key={item.key}
+        data-upload-key={text?.includes('/uploads/') && item.key && parseNodeKey(item.key) ? item.key : undefined}
         data-upload-hints={uploadHints}
         ref={settle}
         className={classNames('msg', role, turn.role === 'user' && turn.via && 'via')}
