@@ -5,6 +5,7 @@
 // message the thread's budget cut says so under it (core/transcript.ts fitThread). `plain` keeps
 // the text as it came, for an answer to a question form (#187).
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { showUploadPictures } from '../../hooks/useFileLinks.ts'
 import { useThreadsContext } from '../../hooks/useThreads.tsx'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import { markdown } from '../../models/markdown.ts'
@@ -42,10 +43,10 @@ export function MessageText({
   const [open, setOpen] = useState(false)
   // Threads (#392): the known keys in the text become links to them; off, the text is left alone.
   const known = useThreadsContext()?.known
-  // biome-ignore lint/correctness/useExhaustiveDependencies: new text is drawn afresh and linked again
   useLayoutEffect(() => {
+    if (!plain && text.includes('/uploads/') && body.current) showUploadPictures(body.current)
     if (known?.size && body.current) linkKeys(body.current, known)
-  }, [text, known])
+  }, [text, known, plain])
   // Measured when drawn, when its text or the window's height changes, and when its box does (a
   // narrower panel).
   // biome-ignore lint/correctness/useExhaustiveDependencies: new text is when to measure, not what it reads

@@ -585,3 +585,56 @@ test('a forwarded upload requires a local miss and the exact accessible thread l
     expect(requests).toEqual(status === 404 ? [url, '/api/threads/demo-1?full=1'] : [url])
   }
 })
+
+test('one thumbnail per distinct upload in a reply, with or without repeated image markup', async () => {
+  const { MessageText } = await import('../../web/src/components/sheet/MessageText.tsx')
+  const urls = ['a', 'b', 'c'].map(key => `http://localhost/uploads/2026-12-29/same.png?key=@${key}:1`)
+  const calls: unknown[] = []
+  for (const repeat of [true, false]) {
+    const text = urls
+      .map((url, i) => `### [Title ${i}](${url})${repeat ? `\n\n![Detail ${i}](${url})` : ''}`)
+      .join('\n\n')
+    const host = await mountLinks(
+      <div className="msg assistant">
+        <MessageText text={text} />
+      </div>,
+      { look: target => calls.push(target) },
+    )
+    const thumbnails = host.querySelectorAll<HTMLImageElement>('.md a img')
+    expect(thumbnails.length).toBe(3)
+    if (repeat) expect(thumbnails[1]?.alt).toBe('Detail 1')
+    expect(host.querySelectorAll('.md a').length).toBe(3)
+    expect(host.textContent).not.toContain('!')
+    expect(host.textContent).toContain('Title 1')
+    thumbnails[1]?.click()
+    expect(calls.pop()).toMatchObject({ gallery: { index: 1, items: urls.map(uploadUrl => ({ uploadUrl })) } })
+  }
+})
+
+test('a lazy thumbnail retries on the verified author only after a local 404, never on permission denial', async () => {
+  const { MessageText } = await import('../../web/src/components/sheet/MessageText.tsx')
+  const urls = ['missing', 'denied'].map(name => `http://localhost/uploads/2026-12-30/${name}.webp`)
+  const calls: string[] = []
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input)
+    calls.push(url)
+    if (url === urls[0]) return new Response(null, { status: 404 })
+    if (url === urls[1]) return new Response(null, { status: 403 })
+    return Response.json({
+      entries: [{ n: 3, author: { kind: 'session', key: '@desk:pane-42' }, links: urls.map(url => ({ url })) }],
+    })
+  }) as typeof fetch
+  const host = await mountLinks(
+    <div className="msg assistant" data-upload-hints={JSON.stringify(urls.map(url => [url, 'demo-1#3']))}>
+      <MessageText text={urls.map((url, i) => `${i + 1}. [Image ${i}](${url})`).join('\n')} />
+    </div>,
+    { look: () => {} },
+  )
+  const images = host.querySelectorAll<HTMLImageElement>('.md img')
+  expect(images.length).toBe(2)
+  for (const img of images) img.dispatchEvent(new dom.window.Event('error'))
+  await flush()
+  expect(images[0]?.src).toBe(`${urls[0]}?key=%40desk%3Apane-42`)
+  expect(images[1]?.hidden).toBe(true)
+  expect(calls.filter(url => url.includes('/api/threads/'))).toEqual(['/api/threads/demo-1?full=1'])
+})
