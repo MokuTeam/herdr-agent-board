@@ -379,7 +379,11 @@ export const NODE_REVEAL_PATH = '/api/node-reveal'
 export const NODE_VIEWER_PATH = '/api/node-viewer'
 
 /** What a node asks its master to show (#841): its own session by the key it knows, or a thread. */
-export type NodeReveal = { key: string } | { thread: string }
+export interface NotificationClick {
+  clickedAt: number
+  session: string | null
+}
+export type NodeReveal = { key: string; click?: NotificationClick } | { thread: string }
 
 /**
  * A node's reveal as it came, or null: one of its own sessions by its bare key (the master puts
@@ -388,8 +392,18 @@ export type NodeReveal = { key: string } | { thread: string }
 export function nodeRevealOf(raw: unknown): NodeReveal | null {
   if (!isObject(raw)) return null
   const { key, thread } = raw
-  if (typeof key === 'string' && thread === undefined)
-    return key && key.length <= 1024 && !key.startsWith('@') && !hasUnprintable(key) ? { key } : null
+  if (typeof key === 'string' && thread === undefined) {
+    if (!key || key.length > 1024 || key.startsWith('@') || hasUnprintable(key)) return null
+    if (!isObject(raw.click)) return { key }
+    const { clickedAt, session } = raw.click
+    if (
+      typeof clickedAt !== 'number' ||
+      !Number.isSafeInteger(clickedAt) ||
+      (session !== null && (typeof session !== 'string' || session.length > 1024 || hasUnprintable(session)))
+    )
+      return null
+    return { key, click: { clickedAt, session } }
+  }
   if (typeof thread === 'string' && key === undefined)
     return thread && thread.length <= 128 && !hasUnprintable(thread) ? { thread } : null
   return null

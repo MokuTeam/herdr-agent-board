@@ -154,7 +154,7 @@ export function Sheet(slots: SheetSlots) {
   const itemOf = (key: string | null) => (key ? data?.items.find(i => i.key === key) : undefined)
   const live = itemOf(open)
   const [selection, setSelection] = useState({ open, opened: ui.opened, item: ui.selected ?? live })
-  if (selection.open !== open || selection.opened !== ui.opened)
+  if (selection.open !== open || selection.opened !== ui.opened || (!selection.item && live))
     setSelection({ open, opened: ui.opened, item: ui.selected ?? live })
   const target = selection.item
   const valid = target && live && sameTarget(target, live)
@@ -172,7 +172,7 @@ export function Sheet(slots: SheetSlots) {
         },
       }
     : loaded
-  const composer = useComposer(detail.load, detail.value)
+  const composer = useComposer(detail.load, detail.value, target)
   const drop = useFileDrop(composer.addFiles)
   const body = useRef<HTMLDivElement>(null)
 

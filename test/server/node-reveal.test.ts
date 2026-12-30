@@ -121,6 +121,10 @@ describe('what a node may ask its master to show (#841)', () => {
 
     expect(nodeRevealAnswer({ thread: 'bb-19' }, 'server-1', deps).status).toBe(200)
     expect(threads).toEqual(['bb-19'])
+    const click = { clickedAt: 123, session: S }
+    nodeRevealAnswer({ key: S, click: { ...click, device: 'other' } }, 'server-1', deps)
+    expect(sent.at(-1)).toEqual(['reveal', { key: `@server-1:${S}`, ...click, device: 'server-1' }])
+    expect(nodeRevealOf({ key: S, click: { clickedAt: 'invalid', session: S } })).toBeNull()
   })
 })
 
@@ -381,9 +385,11 @@ test("a click on the node with the board's window open on the master: that windo
     const r = await openWeb(cfg, { pane: 'p1', window: clicked.win })
     expect(r).toEqual({ ok: true, url: `${node.url}/`, key: S })
     expect(clicked.did).toEqual(['raise'])
-    await until("the master's page in it opens the session", async () =>
-      onMaster.heard().includes(told('reveal', { key: remote })),
+    const event = await until(
+      "the master's page in it opens the session",
+      async () => onMaster.heard().match(/event: reveal\ndata: ([^\n]+)/)?.[1] ?? null,
     )
+    expect(JSON.parse(event)).toEqual({ key: remote, device: node.id, session: S, clickedAt: expect.any(Number) })
 
     const opened = fakeWindow(true)
     expect(await openWeb(cfg, { thread, window: opened.win })).toEqual({ ok: true, url: `${node.url}/`, key: thread })

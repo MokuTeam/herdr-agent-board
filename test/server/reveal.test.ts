@@ -100,6 +100,9 @@ test('a notification clicked: open pages are told the session in that pane; no s
     assert.equal((await post({ key })).status, 200)
     await until(() => reveals(page) >= 3)
     assert.equal(reveals(page), 3)
+    await post({ pane: 'w1:p1', clickedAt: 123 })
+    await until(() => reveals(page) >= 4)
+    assert.ok(page.heard.includes(JSON.stringify({ key, clickedAt: 123, session: 's1' })))
   } finally {
     for (const p of pages) p.close()
   }
@@ -115,5 +118,14 @@ test('a page connecting is told the session asked for in the last 15 s, once', (
   expect(state.greet()).toBe('')
   state.asked('s2')
   now += REVEAL_MS
+  expect(state.greet()).toBe('')
+})
+
+test('a reconnect repeats the original click without giving it a new time (#1774)', () => {
+  let now = 100
+  const state = revealState(() => now)
+  state.asked('a', { session: 's', clickedAt: now })
+  now += 1000
+  expect(state.greet()).toContain(JSON.stringify({ key: 'a', session: 's', clickedAt: 100 }))
   expect(state.greet()).toBe('')
 })

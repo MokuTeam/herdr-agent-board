@@ -9,7 +9,6 @@ import { type ClipboardEvent, type KeyboardEvent, useLayoutEffect, useRef, useSt
 import { changesMeter } from '../../../../src/core/effort.ts'
 import { canStop } from '../../../../src/core/turn-keys.ts'
 import type { Item } from '../../../../src/core/types.ts'
-import { pageLog } from '../../api/client.ts'
 import { useActionRow } from '../../hooks/useActionRow.ts'
 import { useCollapse } from '../../hooks/useCollapse.ts'
 import type { ComposerControls } from '../../hooks/useComposer.ts'
@@ -18,18 +17,12 @@ import { useSlash } from '../../hooks/useSlash.ts'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import type { BrowserButtonView } from '../../models/browser.ts'
 import { inMokupilot } from '../../models/call.ts'
-import {
-  canReadClipboard,
-  keepPasteHintSeen,
-  pasteHintSeen,
-  pickInstead,
-  readClipboardImages,
-} from '../../models/clipboard-image.ts'
 import { COARSE_POINTER_QUERY, composerView, isUploading, sendIsStop, sendsOnKey } from '../../models/composer.ts'
 import { focusHere, remotePage } from '../../models/remote-page.ts'
 import type { HeadButtons, SheetAvailability } from '../../models/sheet.ts'
 import { heldFor } from '../../models/switch.ts'
 import type { termButton } from '../../models/terminal.ts'
+import { pastePicturePart, sayMissing, usePart } from '../../parts.ts'
 import { useBoardContext } from '../../state/BoardProvider.tsx'
 import { BrowserIcon } from '../browser/BrowserView.tsx'
 import { classNames } from '../class-names.ts'
@@ -43,9 +36,7 @@ import {
   HistoryIcon,
   MoonIcon,
   MoreIcon,
-  PastePictureIcon,
   PhoneIcon,
-  PhotoIcon,
   PlusIcon,
   RestartIcon,
   SunIcon,
@@ -142,7 +133,8 @@ export function Composer({
   // The slash command list over the box (#191): only for a message that starts with a slash.
   const slash = useSlash(item, text, composer.input)
 
-  const { ui } = useBoardContext()
+  const { ui, toast } = useBoardContext()
+  const picture = usePart(pastePicturePart, remotePage(), why => sayMissing(why, t, toast))
   const dictationTarget = JSON.stringify([ui.open, ui.opened, item?.key, item?.session, item?.device, item?.pane])
   const dictation = useDictationBox({
     target: dictationTarget,
@@ -407,8 +399,8 @@ export function Composer({
           <ClipIcon />
         </button>
         <SlashMenu slash={slash} text={text} box={messageRef} />
-        {remotePage() && (pickInstead(navigator.userAgent) || canReadClipboard(navigator.clipboard)) && (
-          <PastePicture
+        {remotePage() && picture && (
+          <picture.PastePicture
             disabled={av.edit}
             onFiles={files => {
               if (!files.length) return
@@ -491,75 +483,5 @@ export function Composer({
       </form>
       {item && <SessionMeter key={item.key} item={item} asked={asked} fold={fold} />}
     </footer>
-  )
-}
-
-/**
- * In a phone's browser only (models/clipboard-image.ts): the picture on the clipboard into the
- * message, as Ctrl+V does on the computer. What went wrong says so, with the paperclip as the way round.
- * A phone's keyboard cannot paste a picture here, so the button says what it is for once, in a small
- * bubble, until it is used or the bubble is tapped away. On Android Chrome hands a page no copied
- * screenshot (#105): there the button opens the picture picker instead, whose newest come first.
- */
-function PastePicture({ disabled, onFiles }: { disabled: boolean; onFiles: (files: File[]) => void }) {
-  const t = useT()
-  const { toast } = useBoardContext()
-  const [pick] = useState(() => pickInstead(navigator.userAgent))
-  const kind = pick ? 'pick' : 'paste'
-  const [hint, setHint] = useState(() => !pasteHintSeen(kind))
-  const picker = useRef<HTMLInputElement>(null)
-  const seen = () => {
-    setHint(false)
-    keepPasteHintSeen(kind)
-  }
-  const label = t(pick ? 'compose.pickPicture' : 'compose.pastePicture')
-  async function paste() {
-    if (!canReadClipboard(navigator.clipboard)) return
-    const got = await readClipboardImages(navigator.clipboard).catch((err: unknown) => {
-      const why = err instanceof Error ? err.message : String(err)
-      return { error: 'failed', why, seen: why } as const
-    })
-    if ('files' in got) return onFiles(got.files)
-    // What the clipboard held, for the board's log: a phone's Chrome may hand over no picture though
-    // one was copied (#102), and only the page can see it.
-    pageLog(`paste: ${got.error}; the clipboard held ${got.seen}`)
-    if (got.error === 'empty') return toast(t('compose.pasteNone', { seen: got.seen }), true)
-    toast(got.error === 'denied' ? t('compose.pasteDenied') : t('compose.pasteFailed', { why: got.why ?? '' }), true)
-  }
-  return (
-    <span className="paste-picture">
-      <button
-        type="button"
-        className="attach"
-        title={label}
-        aria-label={label}
-        disabled={disabled}
-        onClick={() => {
-          seen()
-          if (pick) picker.current?.click()
-          else void paste()
-        }}
-      >
-        {pick ? <PhotoIcon /> : <PastePictureIcon />}
-      </button>
-      {pick && (
-        <input
-          type="file"
-          accept="image/*"
-          multiple
-          hidden
-          ref={picker}
-          onChange={e => {
-            onFiles([...(e.currentTarget.files ?? [])])
-            e.currentTarget.value = ''
-          }}
-        />
-      )}
-      {hint && !disabled && (
-        <button type="button" className="paste-hint" onClick={seen}>
-          {t(pick ? 'compose.pickHint' : 'compose.pasteHint')}
-        </button>
-      )}
-    </span>
   )
 }

@@ -24,6 +24,7 @@ export interface KeyScene {
   /** A session's question is on show in the sheet, and the sheet or its card has the focus. */
   digits: boolean
   /** The sheet shows a session: Ctrl+` opens its terminal. */
+  editing?: boolean
   sessionOpen?: boolean | undefined
   /** An archive's toast still offers Return: Ctrl+Z brings it back (hooks/useArchive.ts). */
   undo?: boolean | undefined
@@ -56,7 +57,7 @@ export function boardKey(e: KeyPress, s: KeyScene): BoardKey {
   // Shift+N: a new session, in the lane on show.
   if (isN(e.key) && e.shiftKey && plainKey) return 'newSession'
   if (e.key === 'F2' && !s.typing && !s.quickLook) return 'rename'
-  if (isN(e.key) && plainKey && !s.sessionOpen) return 'next'
+  if (isN(e.key) && plainKey && (!s.sessionOpen || (!s.editing && e.key.toLowerCase() === 'n'))) return 'next'
   // Digits pick an option of the question the session waits on, as in the terminal.
   if (/^[1-9]$/.test(e.key) && s.digits && !s.quickLook) return 'digit'
   // Undo the archive whose toast still shows, as its Return does.

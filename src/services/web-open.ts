@@ -72,7 +72,7 @@ async function reveal(url: string, pane: string): Promise<Revealed> {
     const res = await fetch(`${url}api/reveal`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-board': '1' },
-      body: JSON.stringify({ pane }),
+      body: JSON.stringify({ pane, clickedAt: Date.now() }),
       signal: AbortSignal.timeout(3000),
     })
     return revealedOf(await res.json())

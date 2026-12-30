@@ -22,6 +22,9 @@ export function revealedKey(data: unknown): string | null {
  * same session apart.
  */
 export interface Reveal {
+  clickedAt?: number
+  device?: string
+  session?: string | null
   key: string
   n: number
 }
@@ -42,21 +45,35 @@ export function listenForReveals(
 ): void {
   stream.addEventListener('reveal', event => {
     const key = revealedKey(event.data)
-    if (key && board()?.items.some(i => i.key === key)) set(prev => ({ key, n: (prev?.n ?? 0) + 1 }))
+    if (!key) return
+    const { clickedAt, session, device } = JSON.parse(String(event.data))
+    if (
+      Number.isSafeInteger(clickedAt) &&
+      (typeof session === 'string' || session === null) &&
+      (device === undefined || typeof device === 'string')
+    ) {
+      set(prev =>
+        prev?.clickedAt && prev.clickedAt >= clickedAt
+          ? prev
+          : { key, clickedAt, session, ...(device && { device }), n: (prev?.n ?? 0) + 1 },
+      )
+    } else if (board()?.items.some(i => i.key === key)) set(prev => ({ key, n: (prev?.n ?? 0) + 1 }))
   })
 }
 
 /**
  * What showing `key` takes: null when the board has no such session; else its card is brought in
- * view, and its sheet opens only if no conversation is open.
+ * view. Only a fresh click may replace an idle conversation.
  */
 export function revealStep(
   key: string,
   items: readonly { key: string }[],
   open: string | null,
+  freshClick = false,
+  editing = false,
 ): { openSheet: boolean } | null {
   if (!items.some(i => i.key === key)) return null
-  return { openSheet: open === null }
+  return { openSheet: open === null || (open !== key && freshClick && !editing) }
 }
 
 /** A calendar event a reminder's Open on the desktop asked the board to show (#335); `n` tells two asks apart. */

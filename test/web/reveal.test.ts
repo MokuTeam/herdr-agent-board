@@ -43,6 +43,8 @@ test('showing a session: none off the board; its sheet opens only when no chat i
   const items = [{ key: 'a' }, { key: 'b' }]
   expect(revealStep('c', items, null)).toBe(null)
   expect(revealStep('a', items, null)).toEqual({ openSheet: true })
+  expect(revealStep('a', items, 'b', true, false)).toEqual({ openSheet: true })
+  expect(revealStep('a', items, 'b', true, true)).toEqual({ openSheet: false })
   expect(revealStep('a', items, 'b')).toEqual({ openSheet: false })
   expect(revealStep('a', items, 'a')).toEqual({ openSheet: false })
 })
@@ -82,4 +84,21 @@ test('the stream tells an open page a session: one on the board as it came last,
   stream.say('reveal', '{"key":"a"}')
   expect(page.reveal).toEqual({ key: 'b', n: 3 })
   expect(asks).toBe(3)
+})
+
+test('a notification retains its click and SID before the board arrives, replay cannot move a newer selection (#1774)', () => {
+  const stream = new FakeStream()
+  const page: { reveal: Reveal | null } = { reveal: null }
+  listenForReveals(
+    stream,
+    () => null,
+    next => {
+      page.reveal = next(page.reveal)
+    },
+  )
+  const click = { key: '@node:a', device: 'node', session: 'a', clickedAt: 123 }
+  stream.say('reveal', JSON.stringify(click))
+  expect(page.reveal).toEqual({ ...click, n: 1 })
+  stream.say('reveal', JSON.stringify(click))
+  expect(page.reveal?.n).toBe(1)
 })

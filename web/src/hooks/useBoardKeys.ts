@@ -40,6 +40,19 @@ export interface BoardKeysOptions {
 
 const cardOf = (el: Element | null): HTMLElement | null => el?.closest<HTMLElement>('.card[data-key]') ?? null
 
+export function chatEditing(): boolean {
+  const sheet = document.getElementById('sheet')
+  if (!sheet) return false
+  return (
+    (sheet.contains(document.activeElement) &&
+      !!document.activeElement?.matches('input, textarea, [contenteditable=true]')) ||
+    !!sheet.querySelector(
+      '#attachments.has, .dictation:is([data-state="permission"],[data-state="recording"],[data-state="recognizing"])',
+    ) ||
+    [...sheet.querySelectorAll<HTMLTextAreaElement>('textarea')].some(box => !!box.value)
+  )
+}
+
 export function useBoardKeys(opts: BoardKeysOptions): void {
   const board = useBoardContext()
   const latest = useLatest({ opts, board })
@@ -58,6 +71,7 @@ export function useBoardKeys(opts: BoardKeysOptions): void {
         (sheetFocus || active?.closest('.card')?.getAttribute('data-key') === open)
       const scene: KeyScene = {
         typing,
+        editing: !!open && e.key.toLowerCase() === 'n' && chatEditing(),
         inSearch: active instanceof HTMLInputElement && active.type === 'search',
         panelOpen: o.panelOpen?.() ?? false,
         query: b.ui.query,
