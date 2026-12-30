@@ -113,3 +113,38 @@ test('review: confirmed archival or removal uses the backup without a grace peri
   expect(send().out[0]).toContain('backup')
   expect(listEntries().map(e => e.key)).toEqual(['b', 'b'])
 })
+
+for (const subLanes of [true, { on: true }, false, undefined]) {
+  test(`visual moves keep queued destinations and role boundaries with subLanes=${JSON.stringify(subLanes)}`, () => {
+    isolatedHome()
+    mkdirSync(configDir(), { recursive: true })
+    const role = (master: string) => ({ master, by: 'owner', at: 1 })
+    const categories = [
+      {
+        id: 'oak',
+        color: 'blue',
+        paths: [],
+        group: 'A',
+        laneMaster: { ...role('first'), backup: 'second' },
+        subLanes: [{ id: 'leaf', laneMaster: role('third') }],
+      },
+      { id: 'elm', color: 'blue', paths: [], group: 'B', laneMaster: role('fourth') },
+    ]
+    writeFileSync(configFile(), JSON.stringify({ categories, subLanes }))
+    const all = ['first', 'second', 'third', 'fourth', 'author'].map(
+      key => ({ key, name: key, session: key, agent: 'codex', pane: `p${key}`, status: 'idle' }) as Item,
+    )
+    const send = (lane: string) => queueLane(lane, `sent ${lane}`, 'author', all, '', new Set(), false).code
+    expect(send('oak')).toBe(0)
+    expect(send('oak/leaf')).toBe(subLanes ? 0 : 1)
+    const pending = listEntries()
+    expect(pending.map(e => e.key).sort()).toEqual(subLanes ? ['first', 'third'] : ['first'])
+    expect(editCategories({ op: 'move', id: 'oak', group: 'B', before: null }).ok).toBe(true)
+    expect(listEntries()).toEqual(pending)
+    expect(runLaneMaster(['oak'], 'author', all).code).toBe(0)
+    expect(runLaneMaster(['oak/leaf'], 'author', all).code).toBe(subLanes ? 0 : 1)
+    expect(runLaneMaster(['B/oak/leaf'], 'author', all).code).toBe(1)
+    expect(send('B')).toBe(1)
+    expect(loadConfig().categories.find(c => c.id === 'oak')).toMatchObject({ ...categories[0], group: 'B' })
+  })
+}
