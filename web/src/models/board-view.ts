@@ -256,7 +256,7 @@ export function lanesOf(
     }
     // Only the sub-lanes picked that it has: a pick of one it no longer has shows it whole.
     const known = on ? pickedSubs(filter, id)?.filter(p => subs.some(s => s.id === p)) : undefined
-    const picked = known?.length ? known : null
+    const picked = on && filter.ownOnly?.includes(id) ? [''] : known?.length ? known : null
     const inLane = visible.filter(it => catOf(moves, it) === id)
     const items = picked ? inLane.filter(it => picked.includes(partOf(it))) : inLane
     return {

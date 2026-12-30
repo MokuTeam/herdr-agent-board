@@ -7,7 +7,7 @@ import type { ColumnId, Item, Translator } from '../../../src/core/types.ts'
 import { type Seen, unseenResult } from './attention.ts'
 import { colOf, type PendingMoves } from './board-view.ts'
 import { liveCount } from './helper-model.ts'
-import { groupId, itemShown, type LanePicks, pinnedLanes } from './lane-picks.ts'
+import { groupId, itemShown, type LanePicks, laneTree, pinnedLanes } from './lane-picks.ts'
 
 type CategoryOf = (item: Item) => string
 /** A card's sub-lane (#1251), given only while sub-lanes are on. */
@@ -91,7 +91,7 @@ export function laneOptions(
     const own = visible.filter(i => categoryOf(i) === c.id)
     const lane: LaneOption = { id: c.id, title: c.title, n: own.length, ...(c.color && { color: c.color }) }
     if (c.alwaysShow) lane.alwaysShow = true
-    else if (c.group) {
+    else if (!c.nodeOnly && c.group) {
       lane.memberOf = groupId(c.group)
       lane.waiting = waiting(own)
     }
@@ -100,7 +100,7 @@ export function laneOptions(
     // own frame, including empty parts so the first addition is visible.
     if (!filter.group && filter.at(-1)?.split('/')[0] === c.id) {
       lane.parts = true
-      if (c.group) lane.parentGroup = groupId(c.group)
+      if (!c.nodeOnly && c.group) lane.parentGroup = groupId(c.group)
       delete lane.memberOf
     }
     const parent = lane.parts ? c.id : lane.memberOf
@@ -118,15 +118,9 @@ export function laneOptions(
   const pins = categories.filter(c => c.alwaysShow).flatMap(tabs)
   options.push(...pins.filter(o => !o.sub), ...pins.filter(o => o.sub))
   // One tab at the first member, with the others beside it when any member is picked.
-  const groups = new Map<string, BoardCategory[]>()
+  const groups = laneTree(categories)
   for (const c of categories) {
-    if (!c.group) continue
-    const members = groups.get(c.group) ?? []
-    members.push(c)
-    groups.set(c.group, members)
-  }
-  for (const c of categories) {
-    if (!c.group) {
+    if (c.nodeOnly || !c.group) {
       if (!c.alwaysShow && (visible.some(i => categoryOf(i) === c.id) || picked(c.id))) options.push(...tabs(c))
       continue
     }
@@ -134,7 +128,8 @@ export function laneOptions(
     if (!members || members[0] !== c) continue
     const cards = visible.filter(i => members.some(m => m.id === categoryOf(i)))
     options.push({ id: groupId(c.group), title: c.group, group: true, n: cards.length, waiting: waiting(cards) })
-    if (members.some(m => picked(m.id))) options.push(...members.filter(m => !m.alwaysShow).flatMap(tabs))
+    if (filter.emptyParent === c.group || members.some(m => picked(m.id)))
+      options.push(...members.filter(m => !m.alwaysShow).flatMap(tabs))
   }
   return options
 }

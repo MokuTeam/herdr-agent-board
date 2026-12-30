@@ -10,6 +10,8 @@ const stored = (values: Record<string, string>) => (key: string, fallback: strin
 test('the page state starts from localStorage: lane, sleepers and view receipts, with defaults', () => {
   expect(initialUi(stored({}))).toEqual({
     filter: [],
+    laneChoices: {},
+    parentChoices: {},
     twoLaneRows: false,
     profile: 'all',
     query: '',
