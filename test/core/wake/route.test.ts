@@ -1,6 +1,6 @@
 // Ported from herdr-wake/test/route.test.mjs: the Telegram router's choice of pane and its prompt.
-import { expect, test } from 'bun:test'
-import { formatPrompt, localPane, resolve } from '../../../src/core/wake/route.ts'
+import { describe, expect, test } from 'bun:test'
+import { formatPrompt, localPane, resolve, resolveAll } from '../../../src/core/wake/route.ts'
 import { asciiKey, tabKeys } from '../../../src/core/wake/topics.ts'
 
 type Snapshot = Parameters<typeof resolve>[1]
@@ -62,6 +62,102 @@ test('a key that is a working directory finds the pane in it', () => {
   }
   expect(resolve({ key: 'C:/Work/Acme' }, s, {}, 'PC')?.pane).toBe('w2:p2')
   expect(resolve({ key: '/home/me/proj' }, s, {}, 'PC')).toBeNull()
+})
+
+describe('#158: a topic key that fits several workspaces', () => {
+  const two: Snapshot = {
+    workspaces: [
+      { workspace_id: 'w1', label: 'Счета 2' },
+      { workspace_id: 'w2', label: 'Расчёты 2' },
+    ],
+    tabs: [
+      { tab_id: 'w1:t1', workspace_id: 'w1', label: '1', number: 1 },
+      { tab_id: 'w2:t1', workspace_id: 'w2', label: '1', number: 1 },
+    ],
+    panes: [
+      { pane_id: 'w1:p1', tab_id: 'w1:t1', agent: 'claude', terminal_title_stripped: 'Bills', cwd: '/work/a' },
+      { pane_id: 'w2:p1', tab_id: 'w2:t1', agent: 'claude', terminal_title_stripped: 'Payroll', cwd: '/work/a' },
+    ],
+    agents: [
+      { pane_id: 'w1:p1', state_change_seq: 10 },
+      { pane_id: 'w2:p1', state_change_seq: 20 },
+    ],
+  }
+  const key = 'topic: 2'
+  const nobody = { target: null, shared: ['Счета 2', 'Расчёты 2'] }
+  const without = (pane: string, agent?: string): Snapshot => ({
+    ...two,
+    panes: (two.panes as { pane_id: string; agent?: string }[]).map(({ agent: was, ...p }) => {
+      const now = p.pane_id === pane ? agent : was
+      return { ...p, ...(now && { agent: now }) }
+    }),
+  })
+  const asleep = { session: 'abc', title: 'Bills' }
+
+  test('running in both, or asleep in one: neither is picked, connected or not', () => {
+    expect(resolveAll([{ key }], two, {}, 'PC')).toEqual(nobody)
+    expect(resolveAll([{ key, live_panes: ['PC:w2:p1'] }], two, {}, 'PC')).toEqual(nobody)
+    expect(resolveAll([{ key }], without('w1:p1'), { 'w1:p1': asleep }, 'PC')).toEqual(nobody)
+  })
+
+  test('a sleeper whose pane was closed counts, its workspace open or gone', () => {
+    const freed = { pane: 'w1:p9', topic: key, workspace: 'w1', workspaceLabel: 'Счета 2' }
+    const known = { abc: { ...asleep, freed } }
+    expect(resolveAll([{ key }], without('w1:p1'), known, 'PC').shared).toEqual(['Расчёты 2', 'Счета 2'])
+    const gone: Snapshot = {
+      ...two,
+      workspaces: two.workspaces.slice(1),
+      tabs: two.tabs.slice(1),
+      panes: two.panes.slice(1),
+    }
+    expect(resolveAll([{ key }], gone, known, 'PC').shared).toEqual(['Расчёты 2', 'Счета 2'])
+  })
+
+  test('two workspaces of one name share a key too', () => {
+    const same: Snapshot = { ...two, workspaces: two.workspaces.map(w => ({ ...w, label: 'Billing' })) }
+    expect(resolveAll([{ key: 'topic:Billing' }], same, {}, 'PC')).toEqual({
+      target: null,
+      shared: ['Billing', 'Billing'],
+    })
+  })
+
+  test('a reply goes to the session it answers, running or asleep', () => {
+    const reply = { key, pane: 'PC:w1:p1', live_panes: ['PC:w2:p1'] }
+    expect(resolveAll([reply, reply], two, {}, 'PC')).toEqual({ target: { pane: 'w1:p1', title: 'Bills' }, shared: [] })
+    expect(resolveAll([reply], without('w1:p1'), { 'w1:p1': asleep }, 'PC')).toEqual({
+      target: { pane: 'w1:p1', session: 'abc', title: 'Bills' },
+      shared: [],
+    })
+  })
+
+  test('replies to two sessions handed out together, or to a pane with no session: nobody', () => {
+    expect(
+      resolveAll(
+        [
+          { key, pane: 'PC:w1:p1' },
+          { key, pane: 'PC:w2:p1' },
+        ],
+        two,
+        {},
+        'PC',
+      ),
+    ).toEqual(nobody)
+    expect(resolveAll([{ key, pane: 'PC:w1:p1' }, { key }], two, {}, 'PC')).toEqual(nobody)
+    expect(resolveAll([{ key, pane: 'PC:w9:p9' }], two, {}, 'PC')).toEqual(nobody)
+  })
+
+  test('only sessions a message can go to count: a shell or a Codex in the other workspace does not', () => {
+    const payroll = { target: { pane: 'w2:p1', title: 'Payroll' }, shared: [] }
+    expect(resolveAll([{ key }], without('w1:p1'), {}, 'PC')).toEqual(payroll)
+    expect(resolveAll([{ key }], without('w1:p1', 'codex'), { 'w1:p1': asleep }, 'PC')).toEqual(payroll)
+  })
+
+  test('a folder key is the folder in any workspace: the last active one, as before', () => {
+    expect(resolveAll([{ key: '/work/a' }], two, {}, 'PC')).toEqual({
+      target: { pane: 'w2:p1', title: 'Payroll' },
+      shared: [],
+    })
+  })
 })
 
 test('nothing to deliver to', () => {

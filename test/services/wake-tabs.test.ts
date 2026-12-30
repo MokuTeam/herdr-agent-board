@@ -2,7 +2,8 @@
 // was, else one of its label, else a new one; herdr gives a workspace's id out again after it starts
 // over, so an id whose label changed is another workspace.
 import { expect, test } from 'bun:test'
-import { openTab, type TabOps, type TabPlace, workspaceFor } from '../../src/services/wake/tabs.ts'
+import { workspaceFor } from '../../src/core/wake/topics.ts'
+import { openTab, type TabOps, type TabPlace } from '../../src/services/wake/tabs.ts'
 
 const snap = {
   workspaces: [
