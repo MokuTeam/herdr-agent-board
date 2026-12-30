@@ -16,7 +16,7 @@ import { type LiveBoard, useBoard } from '../api/useBoard.ts'
 import { useLanguage } from '../i18n/I18nProvider.tsx'
 import { withEdits } from '../models/board-edits.ts'
 import { knowDevices } from '../models/devices.ts'
-import { lanesText } from '../models/lane-picks.ts'
+import { type LaneChoices, lanesText } from '../models/lane-picks.ts'
 import { sayMissing } from '../parts.ts'
 import { type BoardAction, type BoardUi, boardUi, initialUi, savedChoices, type ToastOptions } from './board-ui.ts'
 import { laneStorageKey, storage } from './storage.ts'
@@ -48,6 +48,15 @@ function useTick(ms: number): number {
   return tick
 }
 
+// Preferences load after the first render. Pruning the last missing lane
+// can yield the initial {} again, so compare with storage, not that render.
+function useChoiceStorage(key: string, choices: LaneChoices, loaded: boolean) {
+  const value = JSON.stringify(choices)
+  useEffect(() => {
+    if (loaded && storage.get(key, '{}') !== value) storage.set(key, value)
+  }, [key, value, loaded])
+}
+
 export function BoardProvider({ children }: { children: ReactNode }) {
   const live = useBoard()
   const [ui, dispatch] = useReducer(boardUi, storage.get, read =>
@@ -63,13 +72,14 @@ export function BoardProvider({ children }: { children: ReactNode }) {
   if (settled !== live.data) {
     setSettled(live.data)
     if (live.data) {
-      const restore = !loaded && !live.data.stale && live.data.categories.some(c => c.group && !c.nodeOnly)
+      const fresh = !live.data.stale && live.data.categories.length > 0
+      const restore = !loaded && fresh && live.data.categories.some(c => c.group && !c.nodeOnly)
       if (restore) setLoaded(true)
       dispatch({
         ...(restore && { saved: savedChoices((key, fallback) => storage.get(laneStorageKey(key), fallback)) }),
         type: 'settle',
-        fresh: !live.data.stale,
-        subLanes: live.data.subLanes === true && !live.data.stale,
+        fresh,
+        subLanes: live.data.subLanes === true && fresh,
         categories: live.data.categories,
         items: live.data.items,
         launches: live.data.launches,
@@ -85,8 +95,8 @@ export function BoardProvider({ children }: { children: ReactNode }) {
     if (live.data) follow(live.data.lang)
   }, [live.data, follow])
   usePersisted(laneStorageKey('board.filter'), lanesText(ui.filter))
-  usePersisted(laneStorageKey('board.parentChoices'), JSON.stringify(ui.parentChoices))
-  usePersisted(laneStorageKey('board.laneChoices'), JSON.stringify(ui.laneChoices))
+  useChoiceStorage(laneStorageKey('board.parentChoices'), ui.parentChoices, loaded)
+  useChoiceStorage(laneStorageKey('board.laneChoices'), ui.laneChoices, loaded)
   usePersisted('board.laneRows', ui.twoLaneRows ? '2' : '1')
   usePersisted('board.profile', ui.profile)
   usePersisted('board.sleepers', ui.sleepers ? '1' : '0')

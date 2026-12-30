@@ -936,3 +936,51 @@ test('paired browsers cannot read the other device’s sub-lane choices or folds
     root.removeAttribute('data-remote')
   }
 })
+
+test('fresh grouped snapshot removes the final stale keys on disk and keeps empty and valid siblings', async () => {
+  const { spyOn } = await import('bun:test')
+  const live = await import('../../web/src/api/useBoard.ts')
+  const { BoardProvider } = await import('../../web/src/state/BoardProvider.tsx')
+  const spy = spyOn(live, 'useBoard')
+  const counts = ['board.laneChoices', 'board.parentChoices']
+  const stored = () => counts.map(k => JSON.parse(localStorage.getItem(k) ?? '{}'))
+  const active = { ...ACME, group: 'Garden', parentId: 'parent:green' }
+  const present = { ...OTHER, group: 'Lake', parentId: 'parent:blue', subLanes: [sub('api', 'API')] }
+  try {
+    for (const sibling of [null, [], ['api']]) {
+      const root = createRoot(document.createElement('div'))
+      const draw = async (categories: BoardCategory[] | null, stale = false) => {
+        spy.mockReturnValue(board({ data: categories ? payload({ categories, subLanes: true, stale }) : null }))
+        await act(async () =>
+          root.render(
+            <I18nProvider lang="en">
+              <BoardProvider>
+                <span />
+              </BoardProvider>
+            </I18nProvider>,
+          ),
+        )
+      }
+      const kept = sibling ? { [present.id]: sibling } : {}
+      const groups = sibling ? { 'parent:blue': sibling.length ? [present.id] : [] } : {}
+      const original = [
+        { ...kept, acme: ['web'] },
+        { ...groups, 'parent:green': ['acme'] },
+      ]
+      for (const [i, k] of counts.entries()) localStorage.setItem(k, JSON.stringify(original[i]))
+      await draw(null)
+      await draw([])
+      await draw([present], true)
+      expect(stored()).toEqual(original)
+      await draw([present])
+      expect(stored()).toEqual([kept, groups])
+      await draw([])
+      expect(stored()).toEqual([kept, groups])
+      await draw([active, present])
+      expect(stored()).toEqual([kept, groups])
+      await act(async () => root.unmount())
+    }
+  } finally {
+    spy.mockRestore()
+  }
+})

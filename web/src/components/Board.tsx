@@ -199,7 +199,7 @@ function useSubFolds(
   const [own, setOwn] = useState<ReadonlySet<string> | null>(null)
   const source = on ? (own ?? saved) : NO_SUB_FOLDS
   const folded = useMemo(() => {
-    if (!categories || !source.size) return source
+    if (!categories?.length || !source.size) return source
     const known = new Set(categories.flatMap(c => c.subLanes?.map(s => foldKey(c.id, s.id)) ?? []))
     const current = new Set([...source].filter(key => known.has(key)))
     return current.size === source.size ? source : current
