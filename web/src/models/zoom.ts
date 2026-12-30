@@ -113,9 +113,16 @@ export function zoomAt(v: ZoomView, s: number, p: ZoomPoint): ZoomView {
 }
 
 /** Zoom to `s` (kept within the limits) around `p`, then back within the edges. */
-export function zoomTo(v: ZoomView, s: number, p: ZoomPoint, size: ImageBox, stage: ZoomStage): ZoomView {
+export function zoomTo(
+  v: ZoomView,
+  s: number,
+  p: ZoomPoint,
+  size: ImageBox,
+  stage: ZoomStage,
+  inherited?: number,
+): ZoomView {
   const { fit, max } = zoomLimits(size, stage)
-  return clampView(zoomAt(v, clamp(s, fit, max), p), size, stage)
+  return clampView(zoomAt(v, clamp(s, Math.min(inherited ?? fit, fit), max), p), size, stage)
 }
 
 /** Where a click or double-tap zooms in to: 100%, or twice fit when 100% is hardly bigger. */
