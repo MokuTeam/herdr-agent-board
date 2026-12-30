@@ -34,6 +34,32 @@ export function CaseHead({ head, sessions }: { head: ThreadRow; sessions: readon
   // The author by the name the board knows for that session now (an archived one's record keeps it).
   const stateBy = (p: NonNullable<ThreadRow['state']>['by']): string =>
     (p.kind === 'session' && sessions.find(s => s.key === p.key)?.name) || partyLabel(p, t('wt.you'))
+  const current: CaseSessionView[] = []
+  const history: CaseSessionView[] = []
+  for (const session of sessions) {
+    if (session.state === 'archived' || session.state === 'unknown') history.push(session)
+    else current.push(session)
+  }
+  const sessionRow = (s: CaseSessionView) => (
+    <li key={s.key} data-state={s.state}>
+      <WhoChip party={{ kind: 'session', key: s.key, name: s.name || s.key.slice(0, 8) }} />
+      <code title={s.key}>{shortKey(s.key)}</code>
+      <span className="wt-case-live">
+        {!s.device
+          ? t(`wt.case.live.${s.state}`)
+          : s.state === 'unknown'
+            ? t('wt.case.onDevice', { device: s.device })
+            : s.seenAt !== undefined
+              ? t('wt.case.lastSeen', {
+                  state: t(`wt.case.live.${s.state}`),
+                  device: s.device,
+                  when: when(s.seenAt),
+                })
+              : t('wt.case.liveOn', { state: t(`wt.case.live.${s.state}`), device: s.device })}
+      </span>
+      {s.holds && <span className="wt-case-holds">{t('wt.case.holds')}</span>}
+    </li>
+  )
   return (
     <section className="wt-case" aria-label={t('wt.case.title')}>
       {head.ref && (
@@ -57,31 +83,22 @@ export function CaseHead({ head, sessions }: { head: ThreadRow; sessions: readon
         </div>
       )}
       {sessions.length > 0 && (
-        <div className="wt-case-sessions">
-          <span className="wt-case-label">{t('wt.case.sessions')}</span>
-          <ul>
-            {sessions.map(s => (
-              <li key={s.key} data-state={s.state}>
-                <WhoChip party={{ kind: 'session', key: s.key, name: s.name || s.key.slice(0, 8) }} />
-                <code title={s.key}>{shortKey(s.key)}</code>
-                <span className="wt-case-live">
-                  {!s.device
-                    ? t(`wt.case.live.${s.state}`)
-                    : s.state === 'unknown'
-                      ? t('wt.case.onDevice', { device: s.device })
-                      : s.seenAt !== undefined
-                        ? t('wt.case.lastSeen', {
-                            state: t(`wt.case.live.${s.state}`),
-                            device: s.device,
-                            when: when(s.seenAt),
-                          })
-                        : t('wt.case.liveOn', { state: t(`wt.case.live.${s.state}`), device: s.device })}
-                </span>
-                {s.holds && <span className="wt-case-holds">{t('wt.case.holds')}</span>}
-              </li>
-            ))}
-          </ul>
-        </div>
+        <details className="wt-case-sessions">
+          <summary>
+            {t('wt.case.sessions')} ({sessions.length})
+          </summary>
+          <div>
+            {current.length > 0 && <ul>{current.map(sessionRow)}</ul>}
+            {history.length > 0 && (
+              <details>
+                <summary>
+                  {t('wt.case.history')} ({history.length})
+                </summary>
+                <ul>{history.map(sessionRow)}</ul>
+              </details>
+            )}
+          </div>
+        </details>
       )}
     </section>
   )

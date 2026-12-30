@@ -120,3 +120,25 @@ test('no case: nothing drawn, also while case files are off (no sessions sent)',
   expect(render(<CaseHead head={row()} sessions={[]} />)).toBe('')
   expect(render(<CaseHead head={row({ ref: 'ABC-12' })} sessions={undefined} />)).toBe('')
 })
+
+test('sessions start folded, with archived and unknown states distinct in folded history', () => {
+  const html = render(
+    <CaseHead
+      head={row()}
+      sessions={[
+        ...sessions,
+        { ...sessions[1], key: 'offline', state: 'unknown' } as CaseSessionView,
+        { ...sessions[1], key: 'sleeping', state: 'asleep' } as CaseSessionView,
+      ]}
+    />,
+  )
+  expect(html).toContain('<details class="wt-case-sessions"><summary>Sessions (4)</summary>')
+  const [current, history] = html.split('<details><summary>History (2)</summary>')
+  expect(current).toContain('data-state="up"')
+  expect(current).toContain('data-state="asleep"')
+  expect(current).not.toMatch(/data-state="(unknown|archived)"/)
+  expect(history).toContain('data-state="archived"')
+  expect(history).toContain('data-state="unknown"')
+  expect(history).toContain(ANNA)
+  expect(render(<CaseHead head={row()} sessions={sessions.slice(1)} />)).not.toContain('History')
+})

@@ -16,3 +16,7 @@
 .wt-case-sessions li[data-state="up"] .wt-case-live { color: var(--green, var(--label-2)); }
 .wt-case-sessions li[data-state="asleep"] .wt-case-live { color: var(--purple, var(--label-2)); }
 .wt-case-holds { padding: 1px 6px; border-radius: 6px; background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); font-size: 11px; font-weight: 600; }
+.wt-case-sessions { min-width: 0; }
+.wt-case-sessions summary { cursor: pointer; padding: 5px 0; font-weight: 600; color: var(--label); }
+.wt-case-sessions > div { max-height: min(28vh, 260px); overflow-y: auto; overflow-wrap: anywhere; }
+.wt-case-sessions ul { grid-template-columns: minmax(0, 1fr); }
