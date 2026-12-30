@@ -8,6 +8,13 @@
 
 export const BRIDGE_PROTOCOL = 1
 
+/**
+ * What this bridge can do beyond the first version's `send` and `inbox`, said in its `welcome`. The
+ * frames grow by names, never by the number above: a side that does not know a name leaves it alone,
+ * so an old module works with a new bridge and the other way round.
+ */
+export const BRIDGE_FEATURES = ['bind', 'threads']
+
 /** The longest line either side reads; a longer one is dropped and the connection closed. */
 export const MAX_LINE = 64 * 1024
 
@@ -44,12 +51,24 @@ export interface InboxArgs {
   full?: boolean
 }
 
+/** `hub_bind`'s arguments. */
+export interface BindArgs {
+  /** The hub thread's ref, as in `hub_send`. */
+  thread: string
+  /** `inbox`, a published alias, a topic of the owner's chat (its name or id), or a location. */
+  to: string
+  /** Wake the assistant in the new place at once instead of leaving it a line of context. */
+  now?: boolean
+}
+
 /** What the module sends. `from` of a call is the session that wrote it, never the agent's words. */
 export type ModuleFrame =
   | { t: 'hello'; v: number; topics: Topic[] }
   | { t: 'confirm'; id: string }
   | { t: 'call'; req: string; from: Location; op: 'send'; args: SendArgs }
   | { t: 'call'; req: string; from: Location; op: 'inbox'; args: InboxArgs }
+  | { t: 'call'; req: string; from: Location; op: 'bind'; args: BindArgs }
+  | { t: 'call'; req: string; from: Location; op: 'threads'; args: Record<string, never> }
 
 /**
  * What the bridge sends. `deliver`, `schedule` and `notice` each carry an id the module confirms
@@ -61,7 +80,7 @@ export type ModuleFrame =
  * - `result`: the answer to a `call`, one line for the agent.
  */
 export type BridgeFrame =
-  | { t: 'welcome'; v: number }
+  | { t: 'welcome'; v: number; features?: string[] }
   | { t: 'deliver'; id: string; at: Location; trigger: 0 | 1; text: string }
   | { t: 'schedule'; id: string; at: Location; when: string; text: string }
   | { t: 'notice'; id: string; at: Location; text: string }
@@ -116,6 +135,12 @@ function readInboxArgs(v: unknown): InboxArgs | null {
   return out
 }
 
+function readBindArgs(v: unknown): BindArgs | null {
+  if (!isRecord(v) || !isStr(v.thread) || !isStr(v.to)) return null
+  if (v.now !== undefined && typeof v.now !== 'boolean') return null
+  return v.now === undefined ? { thread: v.thread, to: v.to } : { thread: v.thread, to: v.to, now: v.now }
+}
+
 /** A module frame's shape, or null. */
 export function parseModuleFrame(line: string): ModuleFrame | null {
   const v = readJson(line)
@@ -142,6 +167,11 @@ export function parseModuleFrame(line: string): ModuleFrame | null {
         const args = readInboxArgs(v.args)
         return args ? { t: 'call', req: v.req, from: v.from, op: 'inbox', args } : null
       }
+      if (v.op === 'bind') {
+        const args = readBindArgs(v.args)
+        return args ? { t: 'call', req: v.req, from: v.from, op: 'bind', args } : null
+      }
+      if (v.op === 'threads') return { t: 'call', req: v.req, from: v.from, op: 'threads', args: {} }
       return null
     }
     default:
@@ -155,7 +185,10 @@ export function parseBridgeFrame(line: string): BridgeFrame | null {
   if (!v) return null
   switch (v.t) {
     case 'welcome':
-      return typeof v.v === 'number' ? { t: 'welcome', v: v.v } : null
+      if (typeof v.v !== 'number') return null
+      return Array.isArray(v.features)
+        ? { t: 'welcome', v: v.v, features: v.features.filter(isStr) }
+        : { t: 'welcome', v: v.v }
     case 'deliver':
       return isId(v.id) && isLocation(v.at) && (v.trigger === 0 || v.trigger === 1) && isStr(v.text)
         ? { t: 'deliver', id: v.id, at: v.at, trigger: v.trigger, text: v.text }

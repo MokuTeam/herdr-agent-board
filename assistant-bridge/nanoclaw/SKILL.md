@@ -5,7 +5,7 @@ description: Connect this NanoClaw to an agent-board team hub through the assist
 
 # Add the hub bridge (the host assistant's topics, and group chats)
 
-The assistant bridge (agent-board repository, `assistant-bridge/`) holds the hub key and connection. This skill adds the NanoClaw half: a module that writes hub messages into the host assistant's topic sessions, and two agent tools, `hub_send` and `hub_inbox`. Containers never see the hub key or the bridge socket.
+The assistant bridge (agent-board repository, `assistant-bridge/`) holds the hub key and connection. This skill adds the NanoClaw half: a module that writes hub messages into the host assistant's topic sessions, and four agent tools, `hub_send`, `hub_inbox`, `hub_bind` and `hub_threads`. Containers never see the hub key or the bridge socket.
 
 Written for NanoClaw 2.0.x (the v2 architecture, 2.0.64). Check that `src/channels/adapter.ts`, `src/delivery.ts` (`registerDeliveryAction`), `src/session-manager.ts` (`resolveSession`, `writeSessionMessage`) and `container/agent-runner/src/mcp-tools/server.ts` (`registerTools`) exist before you start.
 
@@ -26,7 +26,7 @@ Copy from this folder into the NanoClaw checkout, same paths:
 
 `protocol.ts` must stay the same code as the bridge's own `assistant-bridge/src/protocol.ts`; NanoClaw's prettier formats it its own way (the pre-commit hook does), and a test in the agent-board repository compares the two without the formatting.
 
-Checked against NanoClaw 2.0.64: `pnpm run typecheck`, eslint (no errors in these files), prettier, `pnpm exec vitest run` (the core's 14 tests; the rest as without the module) and, in `container/agent-runner`, `tsc --noEmit` and `bun test` (as without the module). On Windows the core test uses a named pipe, since Node takes a socket path only on Linux and macOS.
+Checked against NanoClaw 2.0.64: `pnpm run typecheck`, eslint (no errors in these files), prettier, `pnpm exec vitest run` (the core's 16 tests; the rest as without the module) and, in `container/agent-runner`, `tsc --noEmit` and `bun test` (as without the module). On Windows the core test uses a named pipe, since Node takes a socket path only on Linux and macOS.
 
 ## Three small edits
 
@@ -64,11 +64,15 @@ For each group in `HUB_BRIDGE_GROUPS`, add a publish entry to the bridge's confi
 
 The owner then opens a topic titled `[crew] ...` on the board; it lands in that chat's main session and its answers come back to the same topic. Add `"members": true` to let teammates open such topics too. A running group container gets the hub tools only after it restarts (`ncl groups restart --id <agent group id>`, or the idle reaper).
 
+## Update it
+
+Copy the files again and rebuild. The module and the bridge may be updated in either order: an older half never sees what it does not know, and a tool the bridge is too old for answers `not done: the hub bridge is older than this tool`.
+
 ## Check it is on
 
 - The log has `hub: module started` and `hub: connected to the bridge`.
 - `assistant-bridge status` on the bridge's side shows the module connected.
-- In a topic of the host assistant, ask the assistant which hub tools it has: `hub_send` and `hub_inbox`.
+- In a topic of the host assistant, ask the assistant which hub tools it has: `hub_send`, `hub_inbox`, `hub_bind` and `hub_threads`.
 - A message from the owner's board lands in the inbox topic's session; the bridge writes one title line into that topic for a new hub topic.
 
 ## Check it is off
@@ -78,6 +82,6 @@ Remove `HUB_BRIDGE_SOCKET`, restart: no `hub:` lines in the log, no `hub` channe
 ## What it touches
 
 - The host assistant's agent group (`HUB_BRIDGE_HOST_GROUP`) and its Telegram chat, and each `HUB_BRIDGE_GROUPS` group's oldest Telegram chat. A hub tool called from any other session is answered `not sent`.
-- Host-runtime agents inherit `NANOCLAW_HUB=1` from NanoClaw's environment, so every host-runtime group gets the two tools; the host side refuses all but the chats above. Container agents get the tools only for the `HUB_BRIDGE_GROUPS` groups (`src/container-env.ts`).
-- A group answers only in the hub threads bound to its chat, opens new topics only with the owner, and its `hub_inbox` shows only its threads (the bridge enforces it). Notices never go to a group chat.
+- Host-runtime agents inherit `NANOCLAW_HUB=1` from NanoClaw's environment, so every host-runtime group gets the four tools; the host side refuses all but the chats above. Container agents get the tools only for the `HUB_BRIDGE_GROUPS` groups (`src/container-env.ts`).
+- A group answers only in the hub threads bound to its chat, opens new topics only with the owner, its `hub_inbox` and `hub_threads` show only its threads, and its `hub_bind` can only give a thread back to the inbox (the bridge enforces it). Notices never go to a group chat.
 - Hub messages are written as inbound rows (`sender: "Hub"`), never posted to a chat. Only the bridge's title notices are posted, into the inbox topic.

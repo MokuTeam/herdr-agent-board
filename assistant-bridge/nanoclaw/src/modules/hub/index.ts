@@ -6,8 +6,8 @@
  * Registers, only when HUB_BRIDGE_SOCKET is set (in .env or the process environment):
  *   - a `hub` channel adapter, for its lifecycle only: setup() starts the bridge connection once
  *     the central DB is up, teardown() stops it. Nothing is ever routed to channel type `hub`.
- *   - the `hub_request` delivery action, which the agents' hub_send and hub_inbox tools
- *     (container/agent-runner/src/mcp-tools/hub.ts) write as system rows.
+ *   - the `hub_request` delivery action, which the agents' hub_send, hub_inbox, hub_bind and
+ *     hub_threads tools (container/agent-runner/src/mcp-tools/hub.ts) write as system rows.
  *   - NANOCLAW_HUB=1 in this process's environment. Host-runtime agents inherit it, so their MCP
  *     server registers the hub tools. Containers get it only for the HUB_BRIDGE_GROUPS groups
  *     (container-env.ts); other container agents never see the hub tools.
@@ -38,7 +38,7 @@ import { effectiveSessionModeFor } from '../../router.js';
 import { openInboundDb, resolveSession, writeSessionMessage } from '../../session-manager.js';
 import type { MessagingGroup, Session } from '../../types.js';
 import { type CallAnswer, type HubCore, type HubHost, type HubRow, startHubCore, type WriteOutcome } from './core.js';
-import type { InboxArgs, Location, SendArgs, Topic } from './protocol.js';
+import type { BindArgs, InboxArgs, Location, SendArgs, Topic } from './protocol.js';
 
 const ENV_KEYS = ['HUB_BRIDGE_SOCKET', 'HUB_BRIDGE_HOST_GROUP', 'HUB_BRIDGE_HOST_CHAT', 'HUB_BRIDGE_GROUPS'];
 const fileEnv = readEnvFile(ENV_KEYS);
@@ -214,6 +214,8 @@ async function answer(content: Record<string, unknown>, session: Session): Promi
   const args = content.args && typeof content.args === 'object' ? (content.args as Record<string, unknown>) : {};
   if (content.op === 'send') return core.call(at, 'send', args as unknown as SendArgs);
   if (content.op === 'inbox') return core.call(at, 'inbox', args as InboxArgs);
+  if (content.op === 'bind') return core.call(at, 'bind', args as unknown as BindArgs);
+  if (content.op === 'threads') return core.call(at, 'threads', {});
   return { ok: false, text: 'not sent: an unknown hub request' };
 }
 

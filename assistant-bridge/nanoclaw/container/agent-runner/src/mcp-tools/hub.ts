@@ -1,5 +1,5 @@
 /**
- * Hub tools: hub_send, hub_inbox (the assistant bridge, agent-board #384, phase 1).
+ * Hub tools: hub_send, hub_inbox, hub_bind, hub_threads (the assistant bridge, agent-board #384).
  *
  * Registered only when NANOCLAW_HUB=1 is in the environment: the host's hub module sets it when
  * the bridge is configured, and host-runtime agents inherit it. Without it this module registers
@@ -50,7 +50,7 @@ function findResponse(requestId: string): { id: string; content: string } | unde
   }
 }
 
-async function request(op: 'send' | 'inbox', args: Record<string, unknown>) {
+async function request(op: 'send' | 'inbox' | 'bind' | 'threads', args: Record<string, unknown>) {
   const requestId = generateId();
   writeMessageOut({
     id: requestId,
@@ -139,4 +139,48 @@ export const hubInbox: McpToolDefinition = {
   },
 };
 
-if (process.env.NANOCLAW_HUB === '1') registerTools([hubSend, hubInbox]);
+export const hubBind: McpToolDefinition = {
+  tool: {
+    name: 'hub_bind',
+    description:
+      'Move a hub thread to the topic it belongs to. Later messages of the thread go straight there, and that topic ' +
+      'gets one line saying so. Use it from the hub inbox topic when a thread is about work another topic holds, or ' +
+      'with to="inbox" to give a thread back.',
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        thread: {
+          type: 'string',
+          description: 'The hub thread to move, as the hub message header names it (e.g. 1a2b3c4d)',
+        },
+        to: { type: 'string', description: 'Where to: a published alias, the name of a topic, or "inbox"' },
+        now: {
+          type: 'boolean',
+          description: 'Wake the other topic at once. Without it the line waits there until something else wakes it.',
+        },
+      },
+      required: ['thread', 'to'],
+    },
+  },
+  async handler(args) {
+    const thread = str(args.thread);
+    const to = str(args.to);
+    if (!thread || !to) return line('thread and to are required', true);
+    return request('bind', { thread, to, ...(args.now === true && { now: true }) });
+  },
+};
+
+export const hubThreads: McpToolDefinition = {
+  tool: {
+    name: 'hub_threads',
+    description:
+      'List the hub threads this topic holds, one line each: the ref, the title, the board, the last message, and how ' +
+      'many messages wait.',
+    inputSchema: { type: 'object' as const, properties: {} },
+  },
+  async handler() {
+    return request('threads', {});
+  },
+};
+
+if (process.env.NANOCLAW_HUB === '1') registerTools([hubSend, hubInbox, hubBind, hubThreads]);
