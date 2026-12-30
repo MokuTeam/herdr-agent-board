@@ -618,6 +618,21 @@ for (const [name, next, refusal] of [
   })
 }
 
+for (const command of ['ls -la', '']) {
+  test(`a scheduled message waits behind Codex's shell mode, ${command ? 'a command typed' : 'nothing typed yet'} (#1769)`, async () => {
+    const box = await sandbox()
+    box.state(codexResumed(`• Done.\n\n\x1b[1;31m!\x1b[0m ${command}\n\n  GPT-6.1-Sol low · /work/Acme\n  Shell mode`))
+    const out = await box.run('send', {
+      item: codexItem,
+      cfg: { language: 'en' },
+      text: 'hello',
+      opts: { draft: true },
+    }).exited
+    expect(JSON.parse(out.stdout)).toMatchObject({ ok: false, busy: true, draft: true })
+    expect(typed(box)).toEqual([])
+  })
+}
+
 test('a Codex screen that cannot be read refuses without typing (#1367)', async () => {
   const box = await sandbox()
   box.state({ ...codexResumed(''), 'agent read': { error: 'capture unavailable' } })

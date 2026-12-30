@@ -28,6 +28,22 @@ test('the last composer on the screen counts; one above a newer line does not hi
   expect(codexDraft(`${screen('› typed')}\r\nmore output`)).toBe('typed')
 })
 
+// Codex 0.180's shell mode as herdr reads it: a bold red "!" where "›" stands, on the composer's own background.
+test('#1769: a "!" in place of "›" is a draft, with a command or with none yet', () => {
+  const shell = (typed: string): string =>
+    `\x1b[0;1;38;5;9;48;2;57;57;57m!\x1b[0;38;2;212;212;212;48;2;57;57;57m ${typed}       \x1b[0m\n\n  GPT-6.1-Sol low · ~/work\n  \x1b[0;38;5;9mShell mode\x1b[0m`
+  expect(codexDraft(shell('ls -la'))).toBe('! ls -la')
+  expect(codexDraft(shell(''))).toBe('!')
+  expect(codexDraft('!')).toBe('!')
+  // An older message above does not hide it, and one with "!" in it is no shell mode.
+  expect(codexDraft(`› said before\n\n${shell('rm x')}`)).toBe('! rm x')
+  expect(codexDraft(screen('› !important in css'))).toBe('!important in css')
+  expect(codexDraft('  ! a line of output\n!!! another')).toBeNull()
+  expect(
+    codexDraft(`! typed in a shell before Codex\n${screen('\x1b[1m›\x1b[22m \x1b[2mAsk Codex to do anything\x1b[0m')}`),
+  ).toBe('')
+})
+
 test('no composer, or the highlighted option of a dialog, is null', () => {
   expect(codexDraft('')).toBeNull()
   expect(codexDraft(undefined)).toBeNull()

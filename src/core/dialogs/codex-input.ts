@@ -100,17 +100,16 @@ export function codexComposerUp(ansiScreen: unknown): boolean {
  * What the user has typed into Codex's composer: '' when it is empty or shows only the dim
  * placeholder, null when the screen has no composer (nothing with "›" in front, or a dialog's
  * highlighted option). A draft over several lines gives its first line: that is enough to know one is there.
+ * In shell mode a "!" at the line's very start stands in place of "›" (#1769): a draft with no command
+ * typed yet too, as anything typed after it runs.
  */
 export function codexDraft(ansiScreen: unknown): string | null {
   if (codexChoiceDialog(ansiScreen)) return null
   const lines = String(ansiScreen ?? '').split(/\r?\n/)
   for (let i = lines.length - 1; i >= 0; i--) {
-    if (
-      !stripAnsi(lines[i] ?? '')
-        .trimStart()
-        .startsWith('›')
-    )
-      continue
+    const plain = stripAnsi(lines[i] ?? '')
+    if (/^!(?:\s|$)/.test(plain)) return plain.trim()
+    if (!plain.trimStart().startsWith('›')) continue
     const text = nonDimText(lines[i] ?? '')
       .replace(/^\s*›\s?/, '')
       .trim()
