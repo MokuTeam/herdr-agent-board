@@ -763,7 +763,7 @@ goes to the board as `POST /api/reveal` with `{ "pane": "<id>" }` or `{ "key": "
   session's folder, or the session's own terminal, to type into from the board. See
   [Terminal](#terminal).
 - Click the Idle heading on any web board to replace idle cards with counts, with or without
-  sub-lanes. Click it again or click a count to expand. On a phone, use any Idle heading.
+  parts. Click it again or click a count to expand. On a phone, use any Idle heading.
   This browser remembers your choice. Opening a session keeps the column narrow. Search and
   the Terminal style's Idle-only view temporarily show matching cards at full width.
 - "Archive" (a card's menu, the sheet; "More actions" on a phone) takes a session of Claude
@@ -998,6 +998,12 @@ a name used in two profiles never wakes the other one. With more than one profil
 also lists the sessions of the other shown ones, and a SendMessage to a name only they have is
 delivered by the board. The board shows and wakes all of them. See
 [Sleep and wake](#sleep-and-wake).
+
+**A profile that is logged out** can keep its sessions from waking: Claude Code gives up before the
+session is there. When a wake fails that way, wake asks `claude auth status` in that profile, and if
+nobody is logged in there, the sleeping card moves to "Needs me" and says which profile to log in to
+(`/login` in a session of it, or `claude auth login` with its `CLAUDE_CONFIG_DIR`). The line goes within
+a minute or so of the login; then wake the session again. A Telegram message for it is tried again by itself.
 
 **Moving a session to another profile** (a client's work runs in `~/.claude-work` from now on,
 say), with its session id and conversation:
@@ -1375,6 +1381,26 @@ refuses the start before anything runs when
 herdr that does not take `--env` fails the start, saying so: no Claude was started. The card of a
 session the board started says the profile it was meant to run in, so a session whose hooks report
 another one shows the "wrong profile" warning; it is not stopped.
+
+### Restrict starts and deliveries to Codex
+
+Set `"codexOnly": {}` in each participating board's config.json, including every node.
+Leave it out to keep the existing launcher and routing. New sessions default to
+`gpt-6.3-astra` with low reasoning effort. Explicit starts of other agents are refused.
+An optional `isolatedProfile` names a closed Claude profile with its own matching lane.
+Set `isolatedDevice` to the ID of the node hosting it. Missing identity blocks the exception.
+Only use this exception on the computer that hosts that profile. For example,
+
+```json
+{ "codexOnly": { "isolatedDevice": "mac", "isolatedProfile": "private", "resume": ["aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"] } }
+```
+
+The optional `resume` list applies the same model and effort to those Codex conversation IDs
+on their next resume. Other conversations keep their settings. Messages for blocked sessions
+stay pending for their original recipient, including past the usual timeout. Check pending
+messages before lifting the restriction. Lane delivery does not switch to a backup in this mode.
+The policy governs Board operations. It does not stop already running processes or prevent
+manual terminal commands.
 
 ### spawn-agent
 
@@ -2513,18 +2539,28 @@ choose **Show only**. From All, the tab works like any other category. Choose **
 to remove the pin. Pins are saved with the category on the main board (`"alwaysShow": true`).
 They do not change the saved filter, the group’s count or where a new session starts.
 
-## Sub-lanes
+## Parts inside a project
 
-Off unless you turn them on (#1251), in Settings → Sub-lanes on the computer's own page, or with
-`"subLanes": true` in config.json. A sub-lane is a group inside a lane, say a project of a client's
-lane. The lane stays the lane everywhere: time, billing, threads and Team see the lane alone.
+In **Categories**, open a project's **…** menu and choose **Add a part**. Give it a title and
+check the suggested id. The first successful addition sets `"subLanes": true` in the main board's
+`config.json`, including when you use a node's page. Deleting the last part leaves that setting
+in place. Before the first addition, an absent key keeps the old behavior, including
+`board cat a/b` selecting lane `ab`. An explicit `"subLanes": false` or `"subLanes": { "on": false }`
+hides the menu item and leaves stored parts inactive. Existing enabled boards need no changes.
 
-On the web board, the lane's own cards come first. Each sub-lane below them spans all the status
-columns. Click its name to fold the whole row. This browser remembers which rows you fold.
-Search results and the open session stay visible even when folded.
+In **One row**, pick a group and then a project. The group tab stays just before the project's
+frame as extra parts move into **More**. Pick the group tab to return to its projects, or the
+left arrow on a phone to show all categories. With **Two rows** the
+parts appear below the project. **All** in the lower row shows the whole project. The main
+**All** keeps the usual tabs for parts with sessions. The project's own cards come first,
+followed by a band for each part across all status columns. Click a band's name to fold it.
+This browser remembers the folds. Search results and the open session stay visible.
 
-A lane lists its sub-lanes in config.json, each with an id (letters, digits, `-` and `_`) and, if
-you like, a title, a color and folders:
+Projects and parts share the same **…** menu for renaming, folders, order and master assignments.
+Drag a project between groups or a part within its project. A group is a label on projects.
+A part stays inside its project, which keeps the same lane for time, billing, threads and Team.
+
+Each part has an id (letters, digits, `-` and `_`) and can have a title, color and folders.
 
 ```json
 "subLanes": true,
@@ -2534,16 +2570,12 @@ you like, a title, a color and folders:
 ]
 ```
 
-A sub-lane's folders put a session in it as a lane's folders put it in the lane (the longest folder
-wins, and a sub-lane's folder puts it in the lane too). An agent picks one with `board cat acme/web`
-(with a title, `board cat acme/web "Web"` adds it to config.json; a bare `board cat acme` is the lane
-itself), a start with `spawn-agent --lane acme/web`; on the page, a card's lane menu, a drop on the
-group, the lane's menu (Sub-lanes…) and the lanes control, which can show a sub-lane alone.
-Sub-lanes… opens the Categories panel at the lane's sub-lanes, where each one's folders are added
-with "+ folder" and taken off with ×, as a lane's are (#1315). A sub-lane only a card names shows
-too. Deleting one puts its cards back in the lane itself. A card that goes to another lane leaves
-its sub-lane behind, with the switch on or off; off, the lists in config.json and the cards'
-sub-lanes are kept and not read, and the board is as it was before them.
+The longest matching folder wins. A part's folder also puts the session in its project.
+Use `board cat acme/web` or `spawn-agent --lane acme/web` to pick the part. With parts enabled,
+`board cat acme/web "Web"` saves it in the configuration. A part named only by a card appears
+in the tree too. Select `board cat acme` for the project itself, or use the card menu or drag
+a card to a band. Deleting a part returns its cards to the project. Moving a card to another
+project clears its previous part.
 
 ## Watches
 
@@ -3182,6 +3214,14 @@ it); the agent keeps the conversation on disk, so it can come back.
   it back, Move (to a session on the board; it asks "Move to …?" first) and Unschedule (two clicks).
 - The card file stays as it was (name, lane, notes), so a session with an id comes back with them,
   also when you resume it by hand elsewhere.
+- A session that leaves the board by itself (its tab closed from outside, its agent gone) is not
+  dropped (#1743): off the board for 5 minutes and running nowhere, it goes to the archive with "left
+  the board by itself" on its row and a toast, and Return brings it back. Its reminders wait
+  in the archive with it, as above. Shown on the board again, it leaves the archive with them. Only
+  while the board's own [sleep and wake](#sleep-and-wake) is on and answers, for Claude, Codex and
+  Antigravity sessions with a conversation; not for one that was archived, moved, handed over or
+  replaced at once in its terminal (`/clear`). What was on the board is kept in `on-board.json` in the state folder, so a restart of
+  the board or the computer in between loses nobody.
 - Pane-only sessions (`pane-<pane>`, no session id) work differently: closing the pane cannot be
   undone afterward because there is no session id to resume. During the undo window Return still
   cancels; once the pane closes, the archive record, card file, and context files are removed and

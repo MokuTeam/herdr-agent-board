@@ -1,5 +1,5 @@
 // Document-level http(s) link interception in useFileLinks (#1246): any web link (including
-// calendar JoinButton with stopPropagation, PlainWebLinks, and desktop TeamFile images) goes through
+// calendar JoinButton with stopPropagation, PlainWebLinks, excluding Team pictures) goes through
 // POST /api/open-url on left or middle click, while board-handled links stay in-page and refused
 // /api/open-url responses preserve the new-tab and 409 toast fallbacks.
 import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test'
@@ -200,7 +200,7 @@ test('calendar JoinButton (no ext class, stopPropagation) and description links 
   expect(openCalls.length).toBe(3)
 })
 
-test('plain links, PlainWebLinks, Reminder-style onClick side effects, and desktop TeamFile images route via /api/open-url', async () => {
+test('plain links, PlainWebLinks, Reminder-style onClick side effects route via /api/open-url while desktop Team pictures stay in the board', async () => {
   const openCalls: string[] = []
   const reminderSideEffects: string[] = []
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -242,12 +242,10 @@ test('plain links, PlainWebLinks, Reminder-style onClick side effects, and deskt
   }
 
   expect(reminderSideEffects).toEqual(['joined'])
-  expect(openCalls).toEqual([
-    'https://example.com/ask?x=1&y=2',
-    ZOOM,
-    'https://example.com/plain',
-    'http://localhost/uploads/2026-12-11/shot.png',
-  ])
+  expect(openCalls).toEqual(['https://example.com/ask?x=1&y=2', ZOOM, 'https://example.com/plain'])
+  const { pictureLook } = await import('../../web/src/state/picture-look.ts')
+  expect(pictureLook.get()?.picture.name).toBe('shot.png')
+  pictureLook.set(null)
 })
 
 test('board-handled links stay untouched: chips, fs-inline, downloads, in-page anchors, board deep links, mailto, and remote TeamFile', async () => {
@@ -331,7 +329,10 @@ test('board-handled links stay untouched: chips, fs-inline, downloads, in-page a
     remoteImgLink.dispatchEvent(remoteEv)
     await flush()
   })
-  expect(remoteEv.defaultPrevented).toBe(false)
+  expect(remoteEv.defaultPrevented).toBe(true)
+  const { pictureLook } = await import('../../web/src/state/picture-look.ts')
+  expect(pictureLook.get()?.picture.name).toBe('shot.png')
+  pictureLook.set(null)
   expect(openCalls).toEqual([])
 })
 
@@ -428,4 +429,100 @@ test('concurrent attachment actions share one request, and the next action check
   expect(await resolve()).toBeNull()
   expect(requests).toEqual([route, route])
   expect(errors).toEqual(['refused'])
+})
+
+test('thread pictures snapshot the displayed entries in order, excluding documents and other panes', async () => {
+  const calls: unknown[] = []
+  globalThis.fetch = (async () => Response.json({ path: '/fixture/file' })) as unknown as typeof fetch
+  const chip = (name: string) => (
+    <button type="button" data-fs="file" data-thread-file="demo" data-attachment={name} data-file-name={name}>
+      {name}
+    </button>
+  )
+  const host = await mountLinks(
+    <>
+      <div className="wt-scroll">
+        <div className="wt-files">
+          {chip('one.PNG')}
+          {chip('notes.txt')}
+          {chip('two.jpg')}
+        </div>
+        <div className="wt-files">{chip('three.webp')}</div>
+      </div>
+      <div className="wt-scroll">
+        <div className="wt-files">{chip('solo.png')}</div>
+      </div>
+    </>,
+    { look: target => calls.push(target) },
+  )
+  const buttons = host.querySelectorAll('button')
+  for (const i of [2, 1, 4]) {
+    buttons[i]?.click()
+    await flush()
+  }
+  buttons[0]?.remove()
+  expect(calls[0]).toMatchObject({
+    gallery: { index: 1, items: [{ label: 'one.PNG' }, { label: 'two.jpg' }, { label: 'three.webp' }] },
+  })
+  expect(calls.slice(1)).toEqual([
+    { path: '/fixture/file', line: null },
+    { path: '/fixture/file', line: null },
+  ])
+})
+
+test('three Markdown upload headings in one reply open at Б in both the session and thread', async () => {
+  const { MessageText } = await import('../../web/src/components/sheet/MessageText.tsx')
+  const base = 'http://localhost/uploads/2026-12-29/'
+  const urls = ['01-first.png', '02-second.PNG?key=%40mac%3As', '03-third.webp'].map(name => base + name)
+  const text = [
+    `### [А — Общий вид](${urls[0]})`,
+    'Первый абзац.',
+    '',
+    `### [Б — Две детали](${urls[1]})`,
+    'Второй абзац.',
+    '',
+    `### [В — Вид сверху](${urls[2]})`,
+    'Третий абзац.',
+    `[Unsafe](${base}sub%2Fother.png) [SVG](${base}drawing.svg) [Broken](${base}bad%ff.jpg)`,
+    '[Private](http://localhost/api/threads/private/files/other.png)',
+    '',
+    `[Site](https://example.com/uploads/2026-12-29/other.png) [File](${base}notes.pdf)`,
+  ].join('\n')
+  const calls: unknown[] = []
+  const opened: string[] = []
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    opened.push(JSON.parse(String(init?.body)).url)
+    return Response.json({ ok: true })
+  }) as typeof fetch
+  const host = await mountLinks(
+    <>
+      <div className="msg assistant">
+        <MessageText text={text} />
+      </div>
+      <div className="wt-scroll">
+        <div className="team-msg">
+          <MessageText text={text} />
+        </div>
+        <div className="team-msg">
+          <MessageText text={`[Other](${base}other.png)`} />
+        </div>
+      </div>
+    </>,
+    { look: target => calls.push(target) },
+  )
+  for (const scope of ['.msg', '.wt-scroll']) {
+    const middle = host.querySelectorAll<HTMLAnchorElement>(`${scope} h5 a`)[1]
+    if (!middle) throw new Error('no middle heading')
+    middle.click()
+    const items = urls.map(uploadUrl => ({ uploadUrl, path: '' }))
+    expect(calls.pop()).toMatchObject({ path: '', gallery: { index: 1, origin: 1, items } })
+    expect(opened).toEqual([])
+    middle.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true }))
+    middle.dispatchEvent(new dom.window.MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 }))
+    const site = host.querySelector<HTMLAnchorElement>(`${scope} a[href^="https://example.com"]`)
+    site?.click()
+    await flush()
+    expect(opened.splice(0)).toEqual([middle.href, middle.href, 'https://example.com/uploads/2026-12-29/other.png'])
+    expect(calls).toEqual([])
+  }
 })

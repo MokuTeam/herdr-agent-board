@@ -534,6 +534,13 @@ test.each([
   ],
   ['it does not start in time: retried in a minute', () => {}, { retry: 60, note: NOTES.timeout }],
   [
+    'it does not start, its profile logged out (#1745): retried in 5 min',
+    (w: World) => {
+      w.deps.loggedOut = dir => Promise.resolve(dir === w.work)
+    },
+    { retry: 300, note: '🔑 Сессия не проснулась: её профиль Claude разлогинен. Войди в него (/login), и я доставлю.' },
+  ],
+  [
     'it asks whether to trust the folder: retried in a minute',
     (w: World, pane: FakePane) => {
       startsOnRun(w.io, pane, w.work, 'blocked')

@@ -350,6 +350,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'err.sleep': 'Could not put {name} to sleep: {why}',
     'err.sleep.busy': 'it is busy',
     'err.sleep.stayed': 'it stayed up: busy, background tasks, or text in its input box',
+    'err.sleep.noExit': 'it was told to exit and has not left yet',
     'err.sleep.unknown': 'herdr-wake does not know it',
     'err.restart.noWake': 'A restart needs herdr-wake, and wakeUrl in the board’s config.json is empty',
     'err.restart.wakeDown': 'A restart needs herdr-wake, and it does not answer at {url} ({why})',
@@ -443,6 +444,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'err.codexDeliveryUnavailable': 'Waiting for the Codex conversation journal',
     'err.codexWhich':
       'This Codex has had no prompt yet, and the board cannot tell which one the message is for. Type its first prompt in its terminal, or send the message again',
+    'err.agyDeliveryUnknown': 'Antigravity delivery could not be confirmed. Check the conversation before resending.',
     'err.codexDeliveryUnknown': 'Codex delivery could not be confirmed. Check the conversation before resending.',
     'err.gone': 'The session is no longer on the board',
     'err.unavailable': 'Session unavailable',
@@ -493,6 +495,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'ql.tooBig': 'Too big to show here: open it to see it',
     'ql.truncated': 'the start only, open it for the rest',
     'ql.modified': 'modified {date}',
+    'ql.zoomIn': 'Zoom in (+)',
+    'ql.zoomOut': 'Zoom out (−)',
     'ql.fit': 'Fit',
     'ql.fitHint': 'Fit to the window (0)',
     'ql.zoomTo': 'Zoom to {pct}',
@@ -701,6 +705,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'access.limit': 'usage limit reached',
     'access.loggedOut': 'logged out',
     'access.loggedOutProfile': 'logged out of the {profile} profile',
+    'access.wakeLogin': 'did not wake: Claude is logged out here, log in (/login)',
+    'access.wakeLoginProfile': 'did not wake: log in to the {profile} profile (/login)',
     'access.expired': 'expired login',
     'access.expiredProfile': 'expired login in the {profile} profile',
     'access.notifyTitle': 'Lost access: {name}',
@@ -934,6 +940,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     ],
     'sched.codexGone.told':
       'Your message to {name} was not delivered: the board could not reach the Codex it was for, and does not type it into another one. Send it again if it is still needed. It said: {text}',
+    'sched.agyUnconfirmed.told':
+      'The board could not confirm that your message to {name} arrived. Check the conversation before resending. Your message was “{text}”.',
     'sched.codexUnconfirmed.told':
       'The board could not confirm that your message to {name} arrived: its conversation has not shown it for {after}. The board does not send it again. Look there or ask before you do. It said: {text}',
     'sched.dialog': 'Waits: a dialog is open in the session',
@@ -1322,6 +1330,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'err.sleep': 'Не усыпил {name}: {why}',
     'err.sleep.busy': 'занята',
     'err.sleep.stayed': 'не уснула: занята, у неё фоновые задачи или текст в поле ввода',
+    'err.sleep.noExit': 'получила команду выхода и ещё не вышла',
     'err.sleep.unknown': 'herdr-wake её не знает',
     'err.restart.noWake': 'Для перезапуска нужен herdr-wake, а wakeUrl в config.json доски пустой',
     'err.restart.wakeDown': 'Для перезапуска нужен herdr-wake, а он не отвечает на {url} ({why})',
@@ -1420,6 +1429,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'err.codexDeliveryUnavailable': 'Ждём журнал диалога Codex',
     'err.codexWhich':
       'У этого Codex ещё не было ни одного запроса, и доска не может понять, какому Codex сообщение. Напиши ему первый запрос в терминале или отправь сообщение ещё раз',
+    'err.agyDeliveryUnknown':
+      'Не удалось подтвердить доставку в Antigravity. Проверь диалог перед повторной отправкой.',
     'err.codexDeliveryUnknown': 'Не удалось подтвердить доставку в Codex. Проверь диалог перед повторной отправкой.',
     'err.gone': 'Сессии больше нет на доске',
     'err.unavailable': 'Сессия недоступна',
@@ -1470,6 +1481,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'ql.tooBig': 'Слишком большой для просмотра: откройте его, чтобы посмотреть',
     'ql.truncated': 'показано только начало, остальное в «Открыть»',
     'ql.modified': 'изменён {date}',
+    'ql.zoomIn': 'Увеличить (+)',
+    'ql.zoomOut': 'Уменьшить (−)',
     'ql.fit': 'Вписать',
     'ql.fitHint': 'Вписать в окно (0)',
     'ql.zoomTo': 'Масштаб {pct}',
@@ -1672,6 +1685,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'access.limit': 'достигнут лимит',
     'access.loggedOut': 'разлогинен',
     'access.loggedOutProfile': 'разлогинен в профиле {profile}',
+    'access.wakeLogin': 'не проснулась: нужен вход в Claude (/login)',
+    'access.wakeLoginProfile': 'не проснулась: нужен вход в профиль {profile} (/login)',
     'access.expired': 'истёк вход',
     'access.expiredProfile': 'истёк вход в профиле {profile}',
     'access.notifyTitle': 'Нет доступа: {name}',
@@ -1913,6 +1928,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     ],
     'sched.codexGone.told':
       'Твоё сообщение для {name} не доставлено: доска не смогла достучаться до Codex, которому оно предназначалось, а в другой его не печатает. Отправь ещё раз, если оно ещё нужно. Текст: {text}',
+    'sched.agyUnconfirmed.told':
+      'Доска не смогла подтвердить доставку сообщения для {name}. Проверь диалог перед повторной отправкой. Текст сообщения «{text}».',
     'sched.codexUnconfirmed.told':
       'Доска не смогла подтвердить, что твоё сообщение для {name} дошло: в диалоге его нет уже {after}. Ещё раз доска его не отправит. Посмотри там или спроси, прежде чем отправлять снова. Текст: {text}',
     'sched.dialog': 'Ждёт: в сессии открыт диалог',

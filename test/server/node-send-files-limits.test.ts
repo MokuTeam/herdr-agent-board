@@ -1,6 +1,6 @@
 // Same-device bypass, 30 MB limits, 25-file slot fallback, and long-message refusal for `board send --file` (#1035).
 import { expect, test } from 'bun:test'
-import { existsSync, mkdirSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { cli, M1, M2, readSchedule, S1, S1B, S2, setupMesh, uploadedPathsFromText } from '../support/send-files-mesh.ts'
 
@@ -129,3 +129,21 @@ test('25 files fall back to the unpacked slot folder, and overlong messages refu
   expect(readdirSync(node2Uploads, { recursive: true }).length).toBe(n2UploadsBefore)
   expect(readSchedule(pair.master.box).length).toBe(schedBefore)
 }, 60_000)
+
+test('#1747 held same-node files survive a move without revealing their source path', async () => {
+  const { pair, node1, masterUploads } = await setupMesh(true)
+  const file = join(node1.box.dir, 'частное 100%.bin')
+  const bytes = Buffer.from([0, 1, 255, 2, 0, 8])
+  writeFileSync(file, bytes)
+  const sent = await cli(node1.box, ['send', '--session', S1, 'p1b', 'one message', '--file', file])
+  expect(sent.code, sent.stderr).toBe(0)
+  expect(sent.stdout).toContain('Message held')
+  renameSync(file, `${file}.moved`)
+  const queued = readSchedule(pair.master.box).filter(e => e.key === `@${node1.id}:${S1B}`)
+  expect(queued).toHaveLength(1)
+  expect(queued[0]?.text).toBe('one message')
+  expect(queued[0]?.attachments).toHaveLength(1)
+  const stored = queued[0]?.attachments?.[0] ?? ''
+  expect(stored.startsWith(masterUploads)).toBe(true)
+  expect(readFileSync(stored)).toEqual(bytes)
+}, 60000)

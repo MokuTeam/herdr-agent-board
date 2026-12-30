@@ -124,4 +124,16 @@ describe('wake and sleep', () => {
     expect(busy.ok === false && busy.error).not.toBe(plain.ok === false && plain.error)
     expect(plain.ok === false && plain.error).toContain('other')
   })
+
+  test('sleep: one that was told to exit and has not left is not called busy (#1726)', async () => {
+    const why = async (error: string) => {
+      const r = await createHerdrWake('http://x', fakeFetch(() => json({ ok: false, error })).fetch).sleep(item)
+      return r.ok ? null : r.error
+    }
+    const late = 'Could not put Test to sleep: it was told to exit and has not left yet'
+    expect(await why('Test did not go to sleep (Codex did not exit)')).toBe(late)
+    expect(await why('Test did not go to sleep (Antigravity did not exit)')).toBe(late)
+    expect(await why('Test did not go to sleep (pi did not stop)')).toBe(late)
+    expect(await why('Test did not go to sleep (busy, or text in its input box)')).toContain('it stayed up: busy')
+  })
 })

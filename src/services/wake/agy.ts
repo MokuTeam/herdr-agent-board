@@ -116,6 +116,12 @@ function clock(t: Timing = {}): Required<Timing> {
 
 export type AgySleepOutcome = { ok: true; sleeper: AgySleeper } | { ok: false; error: string }
 
+/**
+ * What came of `/exit`: 'free' it left and its pane is at the shell's prompt, 'left' Codex is gone but
+ * its pane is not at a prompt or is gone too (#1726), 'up' it had not left when the wait ended.
+ */
+type Exit = 'free' | 'left' | 'up'
+
 /** Sends `/exit` to an idle `agy` pane (retrying Enter if completion held it, then `Ctrl+D Ctrl+D`), waiting for `!p.agent`. */
 async function exitAgy(
   io: WakeHerdr,
@@ -123,7 +129,7 @@ async function exitAgy(
   c: Required<Timing>,
   kind = String(AGY_AGENT),
   session?: string,
-): Promise<boolean> {
+): Promise<Exit> {
   try {
     await io.prompt(pane, '/exit')
   } catch (err) {
@@ -135,13 +141,13 @@ async function exitAgy(
   let sentCtrlD = false
   for (const deadline = start + EXIT_WAIT_MS; c.now() < deadline; await c.sleep(EXIT_POLL_MS)) {
     const p = await io.pane(pane)
-    if (!p) return false
+    if (!p) return session ? 'left' : 'up'
     if (!p.agent) {
-      if (!session || (await atPrompt(io, pane))) return true
+      if (!session || (await atPrompt(io, pane))) return 'free'
       continue
     }
-    if (p.agent !== kind || (session && p.agent_session?.value !== session)) return false
-    if (session && p.agent_status === 'blocked') return false
+    if (p.agent !== kind || (session && p.agent_session?.value !== session)) return 'up'
+    if (session && p.agent_status === 'blocked') return 'up'
     const elapsed = c.now() - start
     if (!retriedEnter && elapsed >= EXIT_POLL_MS) {
       retriedEnter = true
@@ -160,14 +166,16 @@ async function exitAgy(
       await c.sleep(CTRL_D_GAP_MS)
       // Re-check before the second Ctrl+D so a shell that already got the pane back never receives it.
       const mid = await io.pane(pane)
-      if (!mid) return false
-      if (!mid.agent) return true
-      if (mid.agent !== AGY_AGENT) return false
+      if (!mid) return 'up'
+      if (!mid.agent) return 'free'
+      if (mid.agent !== AGY_AGENT) return 'up'
       await io.sendKeys(pane, 'ctrl+d').catch(() => {})
     }
   }
   const last = await io.pane(pane)
-  return !!last && !last.agent && (!session || (await atPrompt(io, pane)) !== null)
+  if (!last) return session ? 'left' : 'up'
+  if (last.agent) return 'up'
+  return !session || (await atPrompt(io, pane)) ? 'free' : 'left'
 }
 
 async function dismissSurvey(
@@ -249,17 +257,24 @@ export async function putAgyToSleep(
       slept_at: c.now(),
     }
     marks.going(sleeper)
-    let back = false
+    let exit: Exit
     try {
-      back = await exitAgy(ops.herdr, pane, c, kind, ops.codex ? session : undefined)
+      exit = await exitAgy(ops.herdr, pane, c, kind, ops.codex ? session : undefined)
     } catch (err) {
       marks.stayed()
       throw err
     }
-    if (!back) {
+    if (exit === 'up') {
       marks.stayed()
       if (!t.reaper) c.log(`${name} (${kind}) in ${pane} did not exit`)
       return no(`${name} did not go to sleep (${ops.codex ? 'Codex' : 'Antigravity'} did not exit)`)
+    }
+    if (exit === 'left') {
+      // Codex is gone, so its session sleeps. What is in front of the shell is not ours to close, and
+      // no line is typed into it: the wake opens a tab when the pane is still not free then.
+      await ops.herdr.rename(pane, agySleepLabel(sleeper)).catch(() => {})
+      c.log(`put ${name} (${kind}) to sleep in ${pane}, which is not at its prompt`)
+      return { ok: true, sleeper }
     }
     const platform = t.platform ?? ops.platform
     if (t.free) {

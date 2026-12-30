@@ -1,3 +1,4 @@
+import { blocked, scope, unavailable } from '../core/agent-policy.ts'
 // What the board can do to a session, shared by the terminal board and the web board. Each
 // returns { ok: true } or { ok: false, error } with a message for the user.
 
@@ -62,6 +63,7 @@ import { markPutToSleep } from '../entrypoints/thread-turn-hook.ts'
 import { herdrWakeAnswers, type SleepProvider } from '../integrations/herdr-wake.ts'
 import { raiseTerminal } from '../integrations/terminal-window.ts'
 import type { BoardWake } from '../integrations/wake.ts'
+import { readyAgyDraft, submitAgy } from './agy-delivery.ts'
 import { submitCodexReminder } from './codex-delivery.ts'
 import type { Deps } from './deps.ts'
 import { holdsItsLine, settlePaste } from './paste.ts'
@@ -87,7 +89,7 @@ import { defaultTabOps, openTab } from './wake/tabs.ts'
  * Enter did not go through; it is not typed again (`deliveryUnknown` as well).
  */
 export type ActionResult =
-  | { ok: true; pane?: string; codexDeliveryConfirmed?: true }
+  | { ok: true; pane?: string; codexDeliveryConfirmed?: true; agyQueued?: true }
   | {
       ok: false
       error: string
@@ -494,6 +496,7 @@ export async function checkWake(
  * very session, so nothing is typed (`wakeBusy`).
  */
 export async function wake(deps: Deps, item: Item, { exactSid = false } = {}): Promise<ActionResult> {
+  if (blocked(scope(deps.cfg), item.agent, item)) return { ok: false, error: unavailable }
   if (item.projectMasterOffline) return { ok: false, error: t('projectMaster.offline') }
   const away = awayRefusal(item)
   if (away) return { ok: false, error: away, busy: true, asleep: true }
@@ -1083,6 +1086,7 @@ export async function send(
     verifyDelivery = false,
     permitCodexDelivery,
     permitAgyDelivery,
+    reserveAgy,
     canContinueAgy,
     requireAgent,
     codexRun,
@@ -1103,6 +1107,7 @@ export async function send(
     verifyDelivery?: boolean
     permitCodexDelivery?: () => boolean
     permitAgyDelivery?: () => Promise<boolean>
+    reserveAgy?: (text: string) => boolean
     canContinueAgy?: () => boolean
     requireAgent?: string
     /** With `verifyDelivery`, for a Codex with no session id yet: which one the message is for (#1342). */
@@ -1115,6 +1120,7 @@ export async function send(
     prepareText?: () => Promise<string>
   } = {},
 ): Promise<ActionResult> {
+  if (blocked(scope(deps.cfg), item.agent, item)) return { ok: false, error: unavailable }
   if (item.projectMasterOffline) return { ok: false, error: t('projectMaster.offline') }
   let text = String(message ?? '').trim()
   const prepared = async () => {
@@ -1166,6 +1172,7 @@ export async function send(
   }
   const refused = (agent: HerdrAgent | null): Extract<ActionResult, { ok: false }> | null => {
     // Until herdr has been put right nothing is typed there: it waits as for a session at work.
+    if (agent && blocked(scope(deps.cfg), agent.kind, item)) return { ok: false, error: unavailable }
     if (misnamed(agent)) return { ...changed(), busy: true }
     const actualSession =
       agent?.kind === AGY_AGENT && agent.session && agent.session !== expectedSession
@@ -1251,11 +1258,13 @@ export async function send(
       const typeable = [...text].every(c => c >= ' ' && c !== '\x7f')
       if (!anyway || !typeable)
         return { ...before, error: t('err.blockedNoDialog', { name: item.name }), ...(typeable && { code: 'stale' }) }
+      if (kind === AGY_AGENT && waking && (await readyAgyDraft(pane, true)) !== '') return before
       const fresh = await agentGet(pane)
       if (!fresh || fresh.session !== expectedSession || fresh.kind !== kind) return changed()
       if (fresh.status === 'blocked') {
         // The screen once more, right before typing: a dialog that came up meanwhile gets nothing.
         if ((await shownDraft(pane, kind)) !== '') return before
+        if (kind === AGY_AGENT) return await submitAgy(deps, pane, expectedSession, fresh, text, () => true)
         return await sendAnyway(pane, kind, text, item.name)
       }
       // herdr no longer says blocked: the usual send below.
@@ -1301,22 +1310,23 @@ export async function send(
       // A message of the board's still in the box, or its pictures still being read (sent again
       // from the thread): it is not typed twice, only its Enter is missing.
       typed = settle && ((!!draft && holdsItsLine(draft, text)) || stillPasting(screen))
-    } else if ((agent?.kind === AGY_AGENT || item.agent === AGY_AGENT) && guardDraft) {
-      // Scheduled reminders and restart notes must not collide with unsent text or a dialog in agy.
-      const draft = agyDraft(await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 10_000))
-      if (draft === null || draft !== '') {
+    } else if (agent?.kind === AGY_AGENT || item.agent === AGY_AGENT) {
+      const draft = await readyAgyDraft(pane, !!waking)
+      if (draft !== '') {
         return {
           ok: false,
           busy: true,
           draft: draft !== null,
           dialog: draft === null,
           error: t(draft === null ? 'err.blocked' : 'err.draft', { name: item.name }),
+          ...heldDraft(draft),
         }
       }
       const fresh = await agentGet(pane)
       const after = refused(fresh)
       if (after) return after
-      if (fresh?.kind !== agent?.kind) return { ok: false, error: t('err.sessionChanged', { name: item.name }) }
+      if (fresh?.kind !== AGY_AGENT || fresh.kind !== agent?.kind) return changed()
+      agent = fresh
     }
     if (boundTerminal !== undefined) {
       // A fresh native snapshot checks both identities together, after any screen read.
@@ -1376,7 +1386,7 @@ export async function send(
       return refused ? closed() : typed
     }
     if (permitAgyDelivery) {
-      const draft = agyDraft(await herdrText(['agent', 'read', pane, '--source', 'visible', '--ansi'], 10_000))
+      const draft = await readyAgyDraft(pane, false)
       if (draft !== '')
         return {
           ok: false,
@@ -1402,6 +1412,36 @@ export async function send(
     }
     // This read and prompt are separate CLI calls, not an atomic identity check and send.
     // A leading dash would be read as an option by the herdr CLI.
+    if (agent?.kind === AGY_AGENT) {
+      // File preparation and a remote permit can outlive the empty box checked above.
+      if (prepareText || permitAgyDelivery || allowedNow) {
+        const fresh = await agentGet(pane)
+        const after = refused(fresh)
+        if (after) return after
+        if (fresh?.kind !== AGY_AGENT || (await readyAgyDraft(pane, false)) !== '') return changed()
+        agent = fresh
+      }
+      // The page can queue a message behind the current turn. A node's scheduled send also
+      // uses the page endpoint, with holdAtLimit, and still needs a receipt for the scheduler.
+      if (look && !holdAtLimit && !waking && agent.status === 'working') {
+        try {
+          await cliWakeHerdr.prompt(pane, text)
+          return { ok: true, agyQueued: true }
+        } catch {
+          return { ok: false, deliveryUnknown: true, error: t('err.agyDeliveryUnknown') }
+        }
+      }
+      if (reserveAgy && !reserveAgy(text)) return changed()
+      return await submitAgy(
+        deps,
+        pane,
+        expectedSession,
+        agent,
+        text,
+        async () =>
+          (!allowedNow || (await allowedNow())) && (!stillOpen || stillOpen()) && (!canContinueAgy || canContinueAgy()),
+      )
+    }
     prompting = true
     if (!typed) await herdr(['agent', 'prompt', pane, /^-/.test(text) ? ` ${text}` : text])
     // Pictures on the board's own server: its Enter once the paste is over (enterAfterPaste).

@@ -896,3 +896,96 @@ for (const twoLaneRows of [false, true]) {
     }
   })
 }
+
+test('one row reserves a group tab before the project, even when parts overflow', async () => {
+  const { laneOptions } = await import('../../web/src/models/toolbar.ts')
+  const { groupPicks } = await import('../../web/src/models/lane-picks.ts')
+  const { translator } = await import('../../src/core/i18n/translator.ts')
+  const lane = (id: string) => ({
+    id,
+    title: id,
+    configured: true,
+    fallback: false,
+    color: '#008080',
+    colorName: 'teal',
+    paths: [],
+  })
+  const subLanes = Array.from({ length: 13 }, (_, i) => lane(`p${i}`))
+  const root = createRoot(need('#root'))
+  mounted.push(() => act(async () => root.unmount()))
+  const calls: string[] = []
+  const menus: string[][] = []
+  const picks: SegmentPicks = {
+    expanded: null,
+    open(_id, _button, _keyboard, choices) {
+      menus.push(choices.options.map(o => o.id))
+    },
+  }
+  for (const alwaysShow of [false, true]) {
+    const categories = [
+      { ...lane('oak'), group: 'Forest' },
+      { ...lane('fir'), group: 'Forest', subLanes, alwaysShow },
+    ]
+    for (const picked of [['fir'], ['fir/p12']]) {
+      const options = laneOptions(
+        categories,
+        [],
+        picked,
+        i => i.category,
+        translator('en'),
+        () => '',
+      )
+      await act(async () =>
+        root.render(
+          <I18nProvider lang="en">
+            <Lanes options={options} picked={picked} onPick={id => calls.push(id)} picks={picks} />
+          </I18nProvider>,
+        ),
+      )
+      for (const width of [1440, 390, 2000]) {
+        world.phone = width === 390
+        await resizeLanes(width)
+        const group = need('[data-id="group:Forest"]')
+        expect(group.closest('[hidden]')).toBeNull()
+        expect(need('[data-id="fir"]').parentElement?.previousElementSibling).toBe(group)
+        expect(document.querySelectorAll('[data-id="group:Forest"]')).toHaveLength(1)
+        if (width === 390) {
+          expect(need('[data-id="fir/p12"]').hidden).toBe(picked[0] === 'fir')
+          need('.lane-switch').click()
+          expect(menus.at(-1)).toEqual(['oak'])
+          need('.lane-projects').click()
+          expect(menus.at(-1)?.every(id => id.startsWith('fir/'))).toBe(true)
+          group.click()
+          need('.lane-back').click()
+          expect(calls.slice(-2)).toEqual(['group:Forest', 'all'])
+        }
+      }
+    }
+  }
+  const categories = [
+    { ...lane('fir'), group: 'Forest', subLanes },
+    { ...lane('oak'), group: 'Forest' },
+  ]
+  const picked = groupPicks('Forest', categories)
+  const cards = subLanes.map(s => support.item({ key: s.id, category: 'fir', subLane: s.id }))
+  const options = laneOptions(
+    categories,
+    cards,
+    picked,
+    i => i.category,
+    translator('en'),
+    i => i.subLane ?? '',
+  )
+  world.phone = true
+  await resizeLanes(390)
+  await act(async () =>
+    root.render(
+      <I18nProvider lang="en">
+        <Lanes options={options} picked={picked} onPick={() => {}} />
+      </I18nProvider>,
+    ),
+  )
+  expect(
+    [...need('.lane-frame').querySelectorAll<HTMLElement>('[data-id]:not([hidden])')].map(b => b.dataset.id),
+  ).toEqual(['group:Forest', 'fir', 'oak'])
+})

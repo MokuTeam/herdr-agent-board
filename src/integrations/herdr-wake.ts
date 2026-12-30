@@ -23,6 +23,8 @@ export interface SleepingSession {
   agent?: string
   /** The folder a pi session ran in. */
   cwd?: string
+  /** Its last wake failed because its Claude profile is logged out (#1745): since when. */
+  login?: string
   [extra: string]: unknown
 }
 
@@ -70,6 +72,7 @@ const NAMED: Record<WakeName, { down: string; unknown: string }> = {
 /** Why herdr-wake refused to sleep a session, in the user's words. */
 function sleepRefusal(why: string, who: WakeName): string {
   if (/not idle/.test(why)) return t('err.sleep.busy')
+  if (/did not go to sleep \(.* did not (exit|stop)\)/.test(why)) return t('err.sleep.noExit')
   if (/did not go to sleep/.test(why)) return t('err.sleep.stayed')
   if (/no running session/.test(why)) return t(NAMED[who].unknown)
   return why || t('err.noAnswer')

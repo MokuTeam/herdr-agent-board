@@ -4,6 +4,7 @@ import { getArchived, readArchiveLog } from '../adapters/archive-store.ts'
 import { editLaneMaster, readConfigFile } from '../adapters/config-file.ts'
 import { addEntry } from '../adapters/schedule-store.ts'
 import { audit } from '../adapters/team-store.ts'
+import { scope } from '../core/agent-policy.ts'
 import { checkSendFilesMessage } from '../core/agent-send.ts'
 import { normalizeConfig } from '../core/categories.ts'
 import { assignment, lanePlan, type MasterPatch } from '../core/lane-master.ts'
@@ -79,7 +80,19 @@ export function queueLane(
     const error = checkSendFilesMessage(message)
     if (error) return fail(error)
   }
-  const plan = lanePlan(cfg.categories, lane, message, self, items, own, offline, Date.now(), closed, locallyRemoved)
+  const plan = lanePlan(
+    cfg.categories,
+    lane,
+    message,
+    self,
+    items,
+    own,
+    offline,
+    Date.now(),
+    closed,
+    locallyRemoved,
+    scope(cfg),
+  )
   if ('error' in plan) return fail(plan.error)
   addEntry({ ...plan.entry, ...(attachments.length && { attachments: [...attachments] }) })
   return ok(plan.line)

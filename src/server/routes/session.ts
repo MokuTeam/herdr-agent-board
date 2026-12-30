@@ -482,6 +482,8 @@ function message(app: SessionApp, item: Item, body: Body): Promise<Result> {
         body.reactions.filter((id): id is string => typeof id === 'string'),
         deps.log,
       )
+    // The page can acknowledge queued input before agy records it in the conversation.
+    if (sent.ok && isAgyItem(fresh)) return sent.agyQueued ? { ok: true } : { ...sent, agyDeliveryConfirmed: true }
     // Woken for it, and a dialog is all there is of it: the wake ended there, which a master is told (#1389).
     return fresh.sleeping && !sent.ok && sent.dialog ? { ...sent, wakeFailed: true } : sent
   })

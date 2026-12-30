@@ -932,24 +932,130 @@ for (const restart of [true, false]) {
   })
 }
 
-test('#1209: with wake looking all along, a pane agentless for longer than the window stays out', async () => {
+test('#1737: a session its registry still lists after herdr stopped naming it comes back asleep once it ends', async () => {
   const pane = claudePane('w1:p1', SID)
   const w = world({ panes: [pane] })
   runningSession(w.work, { id: SID, name: 'Billing', cwd: PROJECT, n: 1 })
   const engine = createWakeEngine(w.deps)
   await engine.remember()
 
-  // Claude left the pane, its registry still listing it for longer than the window.
+  // Not named in the pane for longer than the window, still running by its registry.
   Object.assign(pane, { agent: null, agent_session: null })
   for (let minute = 0; minute < 12; minute++) {
     w.clock.at += 60_000
     await engine.remember()
   }
+  expect(await engine.sleeping()).toEqual([])
   rmSync(join(w.work, 'sessions', '1.json'))
   await engine.remember()
 
-  expect(await engine.sleeping()).toEqual([])
-  expect(w.log.filter(line => line.includes('was exited'))).toEqual([])
+  expect(await engine.sleeping()).toMatchObject([{ session: SID, pane: 'w1:p1', exited: true }])
+})
+
+test('#1737: a session that exits right after its wake is asleep again, a day after it was last seen', async () => {
+  const pane = claudePane('w1:p1', SID)
+  const w = world({ panes: [pane], shells: { 'w1:p1': 'bash' } })
+  runningSession(w.work, { id: SID, name: 'Billing', cwd: PROJECT, n: 1 })
+  const engine = createWakeEngine(w.deps)
+  await engine.remember()
+  Object.assign(pane, { agent: null, agent_session: null })
+  rmSync(join(w.work, 'sessions', '1.json'))
+  await engine.remember()
+  for (let hour = 0; hour < 24; hour++) {
+    w.clock.at += HOUR
+    await engine.remember()
+  }
+
+  startsOnRun(w.io, pane, w.work, { id: SID, name: 'Billing', n: 2 })
+  expect(await engine.wake('Billing')).toMatchObject({ ok: true })
+  // Gone before the next look.
+  Object.assign(pane, { agent: null, agent_session: null })
+  rmSync(join(w.work, 'sessions', '2.json'))
+  w.clock.at += 15_000
+  await engine.remember()
+
+  expect(await engine.sleeping()).toMatchObject([{ session: SID, pane: 'w1:p1', exited: true }])
+})
+
+/** Two sleepers of Work and one of Default, whose Claudes do not come up; `out` are the folders logged out. */
+function loginWorld() {
+  const at = Date.now() - HOUR
+  const w = world({
+    panes: [shellPane('w1:p1'), shellPane('w1:p2'), shellPane('w1:p3')],
+    sessions: f => ({
+      'w1:p1': { session: SID, name: 'Home', seen_at: at, slept_at: at, profileDir: f.claude, profile: 'default' },
+      'w1:p2': { session: SID2, name: 'Billing', seen_at: at, slept_at: at, profileDir: f.work, profile: 'work' },
+      'w1:p3': { session: SID3, name: 'Reports', seen_at: at, slept_at: at, profileDir: f.work, profile: 'work' },
+    }),
+  })
+  const out = new Set([w.work])
+  const asked: string[] = []
+  const says: { mute?: boolean } = {}
+  const loggedOut = (dir: string, profile: string) => {
+    asked.push(profile)
+    return Promise.resolve(says.mute ? undefined : out.has(dir))
+  }
+  return { w, out, asked, says, engine: createWakeEngine({ ...w.deps, loggedOut }) }
+}
+
+test('#1745: a wake that fails with its profile logged out says so, and marks that sleeper until a login', async () => {
+  const { w, out, asked, says, engine } = loginWorld()
+
+  const r = await engine.wake('Billing')
+  expect(r).toMatchObject({ ok: false, error: 'its Claude profile "work" is logged out: log in there (/login)' })
+  expect(asked).toEqual(['work'])
+  const marked = readSessions(w.file)
+  expect(marked['w1:p2']?.login_at).toBeNumber()
+  expect(marked['w1:p3']?.login_at).toBeUndefined()
+  const since = new Date(marked['w1:p2']?.login_at as number).toISOString()
+  expect((await engine.sleeping()).map(s => [s.name, s.login])).toEqual([
+    ['Home', undefined],
+    ['Billing', since],
+    ['Reports', undefined],
+  ])
+
+  // Asked again once a minute while one is marked: still logged out, then logged in.
+  await engine.remember()
+  expect(readSessions(w.file)['w1:p2']?.login_at).toBeNumber()
+  const before = asked.length
+  await engine.remember()
+  expect(asked).toHaveLength(before)
+  // No answer is no login.
+  says.mute = true
+  w.clock.at += 61_000
+  await engine.remember()
+  expect(asked.length).toBeGreaterThan(before)
+  expect(readSessions(w.file)['w1:p2']?.login_at).toBeNumber()
+  says.mute = false
+  out.clear()
+  w.clock.at += 61_000
+  await engine.remember()
+  expect(readSessions(w.file)['w1:p2']).toMatchObject({ session: SID2, slept_at: expect.any(Number) })
+  expect(readSessions(w.file)['w1:p2']?.login_at).toBeUndefined()
+  const after = asked.length
+  w.clock.at += 61_000
+  await engine.remember()
+  expect(asked).toHaveLength(after)
+})
+
+test('#1745: a wake that works takes the mark away; one that fails with a login says what it said before', async () => {
+  const { w, engine } = loginWorld()
+
+  expect(await engine.wake('Home')).toMatchObject({ ok: false, error: 'it did not start in time' })
+  expect(readSessions(w.file)['w1:p1']?.login_at).toBeUndefined()
+
+  // Moved to a profile that has a login, it is not marked there.
+  expect(await engine.wake('Reports')).toMatchObject({ ok: false })
+  expect(readSessions(w.file)['w1:p3']?.login_at).toBeNumber()
+  engine.moveProfile(SID3, w.claude)
+  expect(readSessions(w.file)['w1:p3']?.login_at).toBeUndefined()
+
+  expect(await engine.wake('Billing')).toMatchObject({ ok: false })
+  expect(readSessions(w.file)['w1:p2']?.login_at).toBeNumber()
+  const pane = w.io.panes.find(p => p.pane_id === 'w1:p2') as FakePane
+  startsOnRun(w.io, pane, w.work, { id: SID2, name: 'Billing', n: 2 })
+  expect(await engine.wake('Billing')).toMatchObject({ ok: true })
+  expect(readSessions(w.file)['w1:p2']?.login_at).toBeUndefined()
 })
 
 test('#1248 native rename survives sleep and wake on the same SID', async () => {

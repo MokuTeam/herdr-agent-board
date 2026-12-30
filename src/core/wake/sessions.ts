@@ -9,7 +9,7 @@
 // no pane until it wakes, in a new tab. It is asleep, listed and found without a pane.
 import type { ReaperConfig } from './config.ts'
 import { asFreedPlace, type FreedPlace } from './freed.ts'
-import { exitedPanes, type ReapEntry, type ReapSnapshot } from './reaper.ts'
+import { EXITED_WINDOW_MS, exitedPanes, type ReapEntry, type ReapSnapshot } from './reaper.ts'
 import type { WakeProfile } from './rules.ts'
 
 /**
@@ -33,6 +33,8 @@ export interface WakeEntry {
   freed?: FreedPlace
   terminal?: string
   shellPid?: number
+  /** Its last wake failed because its Claude profile is logged out (#1745): since when. */
+  login_at?: number
   [extra: string]: unknown
 }
 
@@ -74,6 +76,7 @@ const OPTIONAL: ReadonlyMap<string, (v: unknown) => boolean> = new Map([
   ['exited', (v: unknown) => typeof v === 'boolean'],
   ['terminal', filled],
   ['shellPid', (v: unknown) => typeof v === 'number' && Number.isInteger(v) && v > 0],
+  ['login_at', time],
 ])
 
 /**
@@ -133,17 +136,19 @@ export interface Remembered {
 /** The entry awake again: no `slept_at`, no `exited`, nothing judged of its shell asleep; null when it was not asleep. */
 function awakeEntry(e: WakeEntry | undefined): WakeEntry | null {
   if (!e?.slept_at) return null
-  const { slept_at: _slept, exited: _exited, terminal: _terminal, shellPid: _pid, ...rest } = e
+  const { slept_at: _slept, exited: _exited, terminal: _terminal, shellPid: _pid, login_at: _login, ...rest } = e
   return rest
 }
 
 /**
- * router.mjs markAwake, pure: the sessions with the pane's entry awake again; null when it was not
- * asleep, so there is nothing to save and no rename to clear.
+ * router.mjs markAwake, pure: the sessions with the pane's entry awake again, seen at `now`; null
+ * when it was not asleep, so there is nothing to save and no rename to clear. Seen from before its
+ * sleep, one that exits before the next look would pass for a Claude that ended long ago
+ * (reaper.ts exitedPanes) and be neither awake nor asleep (#1737).
  */
-export function markAwake(sessions: WakeSessions, pane: string): WakeSessions | null {
+export function markAwake(sessions: WakeSessions, pane: string, now: number): WakeSessions | null {
   const entry = awakeEntry(sessions[pane])
-  return entry ? { ...sessions, [pane]: entry } : null
+  return entry ? { ...sessions, [pane]: { ...entry, seen_at: now } } : null
 }
 
 /**
@@ -221,7 +226,17 @@ export function rememberSeen(
   // pane wake closed (#204) is forgotten then: its new pane has an entry of its own. Only once herdr
   // shows it in a pane in a view taken after its pane was closed, or a registry still has it a
   // minute after (an older view, or a registry slow to drop it, still has it before it went).
+  // One herdr names in no pane, that a registry has or whose pane has a Claude with no session id, is
+  // seen in the last pane it was seen in, so its exit is noticed there (#1737): in that one only, or
+  // it would sleep in two. Only while it was seen there within the window, or was asleep until this
+  // look: an old note of a pane is not brought back by a Claude started there since.
   const inPanes = new Set(snap.panes.flatMap(p => (p.agent === 'claude' && p.agent_session?.value) || []))
+  const panes = new Set(snap.panes.map(p => p.pane_id))
+  const unnamed = new Set(snap.panes.flatMap(p => (p.agent === 'claude' && !p.agent_session?.value ? p.pane_id : [])))
+  const lastSeen = new Map<string, { pane: string; at: number }>()
+  for (const [pane, s] of Object.entries(sessions))
+    if (panes.has(pane) && !isFreed(s) && s.seen_at > (lastSeen.get(s.session)?.at ?? Number.NEGATIVE_INFINITY))
+      lastSeen.set(s.session, { pane, at: s.seen_at })
   for (const [pane, s] of Object.entries(sessions)) {
     if (isFreed(s)) {
       const after = (snap.takenAt ?? 0) > s.freed.at
@@ -229,11 +244,21 @@ export function rememberSeen(
         delete sessions[pane]
         changed = true
       }
-    } else if (s.slept_at && live.has(s.session) && !going.has(pane)) wake(pane)
+    } else if (!going.has(pane)) {
+      const woken = !!s.slept_at && live.has(s.session)
+      if (woken) wake(pane)
+      const entry = sessions[pane]
+      const runs = live.has(s.session) || unnamed.has(pane)
+      const here = !inPanes.has(s.session) && lastSeen.get(s.session)?.pane === pane
+      const recent = Math.min(lookedAt, now) - s.seen_at < EXITED_WINDOW_MS
+      if (!entry || entry.slept_at || !runs || !here || !(woken || recent)) continue
+      if (now - s.seen_at < SEEN_AGAIN_MS) continue
+      sessions[pane] = { ...entry, seen_at: now }
+      changed = true
+    }
   }
 
   // Gone for 7 days: forgotten, but for a sleeper whose pane wake closed, which has none.
-  const panes = new Set(snap.panes.map(p => p.pane_id))
   for (const [pane, s] of Object.entries(sessions)) {
     if (!panes.has(pane) && !isFreed(s) && now - s.seen_at > KEEP_GONE_MS) {
       delete sessions[pane]
@@ -261,6 +286,8 @@ export interface SleepingAnswer {
   exited: boolean
   profile?: WakeProfile
   cwd?: string
+  /** Its last wake failed because its profile is logged out (#1745): since when. */
+  login?: string
 }
 
 /**
@@ -285,6 +312,7 @@ export function sleepingOf(snap: SeenSnapshot, sessions: WakeSessions): Sleeping
         exited: false,
         ...(profile ? { profile } : {}),
         cwd: s.cwd ?? '',
+        ...(s.login_at !== undefined && { login: iso(s.login_at) }),
       })
       continue
     }
@@ -299,6 +327,7 @@ export function sleepingOf(snap: SeenSnapshot, sessions: WakeSessions): Sleeping
       slept_at: iso(s.slept_at),
       exited: !!s.exited,
       ...(profile ? { profile } : {}),
+      ...(s.login_at !== undefined && { login: iso(s.login_at) }),
     })
   }
   return list

@@ -276,17 +276,97 @@ test('a session running in another pane is awake there; a pane gone for 7 days i
   expect(going.sessions['w1:p2']?.slept_at).toBe(min(180))
 })
 
-test('markAwake: the pane’s entry without its sleep, the rest kept; nothing to do for one awake', () => {
+test('markAwake: the pane’s entry without its sleep and seen now, the rest kept; nothing to do for one awake', () => {
   const prev = frozen({
     'w1:p2': { session: SID, name: 'Billing', seen_at: min(5), slept_at: min(5), exited: true, profileDir: WORK, x: 1 },
     'w1:p3': { session: SID2, name: 'Docs', seen_at: min(1) },
   })
-  expect(markAwake(prev, 'w1:p2')).toEqual({
-    'w1:p2': { session: SID, name: 'Billing', seen_at: min(5), profileDir: WORK, x: 1 },
+  expect(markAwake(prev, 'w1:p2', now)).toEqual({
+    'w1:p2': { session: SID, name: 'Billing', seen_at: now, profileDir: WORK, x: 1 },
     'w1:p3': { session: SID2, name: 'Docs', seen_at: min(1) },
   })
-  expect(markAwake(prev, 'w1:p3')).toBeNull()
-  expect(markAwake(prev, 'w9:p9')).toBeNull()
+  expect(markAwake(prev, 'w1:p3', now)).toBeNull()
+  expect(markAwake(prev, 'w9:p9', now)).toBeNull()
+})
+
+test('#1737: a session woken after a long sleep that exits before the next look is asleep again, not lost', () => {
+  const slept = frozen({
+    'w1:p2': { session: SID, name: 'Billing', seen_at: min(1440), slept_at: min(1440), profileDir: WORK },
+  })
+  const woken = frozen(markAwake(slept, 'w1:p2', now) ?? {})
+  // The last look was just before the wake; at the next one Claude has left the pane.
+  const at = now + 15_000
+  const r = rememberSeen(view([shell('w1:p2')], at), woken, new Map(), at, new Set(), now - 5_000)
+  expect(r.exited).toEqual(['w1:p2'])
+  expect(r.sessions['w1:p2']).toMatchObject({ session: SID, slept_at: now, exited: true, profileDir: WORK })
+  expect(sleepingOf(view([shell('w1:p2')], at), r.sessions).map(s => s.session)).toEqual([SID])
+})
+
+test('#1737: a session a registry has and herdr names in no pane stays seen, so its exit is noticed', () => {
+  const panes = [shell('w1:p2'), shell('w1:p3')]
+  const live = new Map([[SID, work]])
+  // Asleep for a day in p2, an older note of it in p3: up again, herdr does not name it.
+  let sessions: WakeSessions = frozen({
+    'w1:p2': { session: SID, name: 'Billing', seen_at: min(1440), slept_at: min(1440) },
+    'w1:p3': { session: SID, name: 'Billing', seen_at: min(2880) },
+  })
+  for (let m = 0; m <= 40; m++) {
+    const at = now + m * 60_000
+    const r = rememberSeen(view(panes, at), sessions, live, at, new Set(), at - 60_000)
+    expect(r.sessions['w1:p2']).toEqual({ session: SID, name: 'Billing', seen_at: at })
+    expect(r.sessions['w1:p3']?.seen_at).toBe(min(2880))
+    expect(rememberSeen(view(panes, at + 15_000), frozen(r.sessions), live, at + 15_000).changed).toBe(false)
+    sessions = frozen(r.sessions)
+  }
+  const end = now + 41 * 60_000
+  const gone = rememberSeen(view(panes, end), sessions, new Map(), end, new Set(), end - 15_000)
+  expect(gone.exited).toEqual(['w1:p2'])
+  // A shell whose Claude ended long ago is still left alone.
+  expect(gone.sessions['w1:p3']?.slept_at).toBeUndefined()
+})
+
+test('#1737: an old note of a pane is not brought back, and a session never sleeps in two panes', () => {
+  const unnamed: ReapPane = { ...shell('w1:p1'), agent: 'claude' }
+  const old = { session: SID, name: 'Billing', seen_at: min(2880) }
+  const live = new Map([[SID, work]])
+  const later = now + 60_000
+
+  // Another Claude, its id not reported, was started in a pane this one left days ago.
+  const stale = frozen({ 'w1:p1': old })
+  expect(rememberSeen(view([unnamed]), stale, new Map(), now)).toMatchObject({ changed: false, sessions: stale })
+  expect(rememberSeen(view([shell('w1:p1')], later), stale, new Map(), later, new Set(), now).exited).toEqual([])
+
+  // It ran in p2 until now, whose tab is closed while the registry still has it: not back in p1.
+  const closed = frozen({ 'w1:p1': old, 'w1:p2': { session: SID, name: 'Billing', seen_at: now - 90_000 } })
+  const r = rememberSeen(view([shell('w1:p1')]), closed, live, now)
+  expect(r.sessions['w1:p1']).toEqual(old)
+  expect(rememberSeen(view([shell('w1:p1')], later), r.sessions, new Map(), later, new Set(), now).exited).toEqual([])
+
+  // Up with no name yet, then named in p3: it sleeps in p3 alone.
+  const first = rememberSeen(view([shell('w1:p1'), shell('w1:p3')]), stale, live, now)
+  const named = [shell('w1:p1'), claude('w1:p3', SID)]
+  const second = rememberSeen(view(named, later), first.sessions, live, later, new Set(), now)
+  const end = later + 60_000
+  const shells = [shell('w1:p1'), shell('w1:p3')]
+  expect(rememberSeen(view(shells, end), second.sessions, new Map(), end, new Set(), later).exited).toEqual(['w1:p3'])
+})
+
+test('#1737: a woken session whose pane shows a Claude with no session id stays seen until that Claude is gone', () => {
+  const unnamed: ReapPane = { ...shell('w1:p2'), agent: 'claude' }
+  const slept = frozen({ 'w1:p2': { session: SID, name: 'Billing', seen_at: min(1440), slept_at: min(1440) } })
+  // Asleep as far as wake knows: a Claude with no id there does not wake it (#1252).
+  expect(rememberSeen(view([unnamed]), slept, new Map(), now)).toMatchObject({ changed: false, sessions: slept })
+
+  let sessions: WakeSessions = frozen(markAwake(slept, 'w1:p2', now) ?? {})
+  for (let m = 1; m <= 46; m++) {
+    const at = now + m * 60_000
+    sessions = frozen(rememberSeen(view([unnamed], at), sessions, new Map(), at, new Set(), at - 60_000).sessions)
+  }
+  // The machine went down with it and came back 100 minutes later, the pane a plain shell.
+  const back = now + 146 * 60_000
+  const r = rememberSeen(view([shell('w1:p2')], back), sessions, new Map(), back, new Set(), now + 46 * 60_000)
+  expect(r.exited).toEqual(['w1:p2'])
+  expect(sleepingOf(view([shell('w1:p2')], back), r.sessions).map(s => s.session)).toEqual([SID])
 })
 
 test('the sleeping list: field for field as the old router’s, plus each session’s profile', () => {
@@ -622,7 +702,7 @@ test('#243: a sleeper keeps the terminal it was judged in; awake again it has no
   expect(read?.['w1:p3']).not.toHaveProperty('terminal')
   expect(read?.['w1:p3']).not.toHaveProperty('shellPid')
   expect(read?.['w1:p4']).not.toHaveProperty('terminal')
-  expect(markAwake(read ?? {}, 'w1:p2')?.['w1:p2']).toEqual({ session: SID, name: 'Billing', seen_at: min(5) })
+  expect(markAwake(read ?? {}, 'w1:p2', now)?.['w1:p2']).toEqual({ session: SID, name: 'Billing', seen_at: now })
   // Claude seen back in the pane: awake, and its terminal note gone with its sleep.
   const snap: SeenSnapshot = { panes: [claude('w1:p2', SID)], workspaces, takenAt: now }
   const r = rememberSeen(snap, read ?? {}, new Map([[SID, work]]), now)

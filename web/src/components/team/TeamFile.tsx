@@ -5,7 +5,7 @@
 // On the phone's page (the owner's domain, or Tailscale) neither leaves the page (#873): a link
 // opened from there goes without the login cookie, so the picture opens full size over the panel
 // (components/files/PictureLook.tsx) and Download saves what the page fetched itself
-// (models/file-save.ts). The board on the computer opens them as links, as before.
+// (models/file-save.ts). Desktop pictures use the same viewer. Downloads keep their native link.
 import type { MouseEvent } from 'react'
 import { useT } from '../../i18n/I18nProvider.tsx'
 import { saveFile } from '../../models/file-save.ts'
@@ -65,7 +65,7 @@ export function TeamFile({ file }: { file: LineFile }) {
   return (
     <div className="team-file" data-file-state={file.state}>
       {shown && IMAGE.test(file.url ?? '') && (
-        <a href={file.url} target="_blank" rel="noreferrer" onClick={inPage ? look : undefined}>
+        <a href={file.url} target="_blank" rel="noreferrer" data-team-picture="" onClick={look}>
           <img src={file.url} alt={name} style={{ maxWidth: '100%', maxHeight: 240, display: 'block' }} />
         </a>
       )}

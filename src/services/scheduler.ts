@@ -1,3 +1,4 @@
+import { blocked, scope, unavailable } from '../core/agent-policy.ts'
 // Runs the schedule (schedule-store.ts) in the board's process: when an entry is due, its text goes
 // into the session's prompt as "[board reminder] <text>", waking the session first when
 // herdr-wake put it to sleep. On time by default: a working session gets it queued into its turn.
@@ -183,7 +184,7 @@ import {
 
 // A run on its way (waking a session takes up to three minutes) holds its claim this long.
 const CLAIM_MS = 5 * 60_000
-// How long a delivery to Codex that was not seen in time is looked for in its rollout (#1151). A session at
+// How long a delivery to Codex or agy is looked for in the journal (#1151, #1725). A session at
 // work may still have it in its queue: that one is looked for as long as an entry is tried (scheduleWaitMin).
 const CODEX_SETTLE_MS = 10 * 60_000
 // Sessions woken at once, so a board back after a night does not start every sleeper together.
@@ -301,7 +302,7 @@ export type RemoteSent =
 export interface RemoteDelivery {
   deviceState?(device: string): RemoteDeviceState
   archived?(device: string, key: string): boolean
-  agyReceipt?(key: string, digest: string): Promise<boolean | undefined>
+  agyReceipt?(key: string, digest: string, window?: CodexTyped): Promise<boolean | undefined>
   /**
    * Whether the node's Codex took in what was typed then (#1151); undefined while the node cannot be asked,
    * false also from an older node, which has no answer to that.
@@ -385,7 +386,7 @@ export function startScheduler({
   // Only work already due at a refusal waits for a manual wake. A new message, or a new
   // scheduler after an update, gets another try. The Wake button bypasses the scheduler.
   const refusedThrough = new Map<string, number>()
-  const looking = new Set<string>() // entries whose delivery to Codex is being looked for (#1151)
+  const looking = new Set<string>() // entries whose delivery to Codex or agy is being looked for (#1151, #1725)
   // Runs that went out but whose entry could not be updated (its lock was taken): the next
   // tick finishes the entry instead of sending it again.
   const delivered = new Map<string, number>() // id -> next
@@ -649,6 +650,14 @@ export function startScheduler({
           finish(entry)
           continue
         }
+        if (cfg.codexOnly && entry.kind !== 'sleep') {
+          const recipient = onBoard.find(i => i.key === entry.key)
+          if (!recipient || blocked(scope(cfg), recipient.agent, recipient)) {
+            if (entry.why !== unavailable)
+              updateEntry(entry.id, e => ({ ...e, why: unavailable, pendingSince: e.pendingSince ?? now }))
+            continue
+          }
+        }
         if (entry.laneRoute) {
           if (onItsWay(entry, now) || switchUnderWay(entry.key)) continue
           const node = parseNodeKey(entry.key)
@@ -909,6 +918,17 @@ export function startScheduler({
   ): Promise<void> {
     const continuation = entry.kind === CONTINUATION_KIND
     const now = Date.now()
+    if (cfg.codexOnly && entry.kind !== 'sleep' && (!item || blocked(scope(cfg), item.agent, item))) {
+      for (const due of [entry, ...more])
+        updateEntry(due.id, e => ({
+          ...e,
+          claim: undefined,
+          tried: now,
+          pendingSince: e.pendingSince ?? now,
+          why: unavailable,
+        }))
+      return
+    }
     const access = deliveryBlock(item, now)
     if (access?.source === 'agy-quota' && (continuation || !entry.kind || entry.kind === 'telegram')) {
       for (const due of [entry, ...more]) refuseQuota(due, now)
@@ -1049,6 +1069,12 @@ export function startScheduler({
                 prepareText: async () => appendSendFiles(prompt, await incomingUploads(item, files, entry.id)),
               }),
             ...(batch.some(e => e.asked || e.decision !== undefined) && { stillOpen: may }),
+            ...(item.agent === AGY_AGENT &&
+              !entry.laneRoute &&
+              !continuation &&
+              !entry.receipt && {
+                reserveAgy: final => holdAgyDelivery(entry, codexTyped(final, item.session)),
+              }),
             free: !!entry.idle,
             draft: true,
             verifyDelivery,
@@ -1343,6 +1369,8 @@ export function startScheduler({
     const typed = codexTyped(text, remoteItem?.session)
     if (entry.laneRoute && !reserveLane(entry)) return false
     if (!entry.laneRoute && codex && !holdCodexDelivery(entry, now, typed)) return false
+    const agy = remoteItem?.agent === AGY_AGENT
+    if (!entry.laneRoute && agy && !holdAgyDelivery(entry, typed)) return false
     // What an earlier try left unknown stays so, whatever this one is told (#1647).
     const before = maybeTyped(entry.asked ?? [])
     const r = await via.send(entry.key, text, {
@@ -1363,7 +1391,7 @@ export function startScheduler({
       ...(entry.asked && { asked: entry.asked }),
     })
     if (entry.laneRoute && !r.ok && laneRejected(entry, now, r)) return true
-    if (!entry.laneRoute && codex && (r.ok || r.unsent)) typedAgain(entry, typed)
+    if (!entry.laneRoute && (codex || agy) && (r.ok || r.unsent)) typedAgain(entry, typed)
     if (!before && !r.ok && !r.unsent && (r.busy || r.closed || r.replaced)) noteTried(entry.asked ?? [], undefined)
     // The node shows that question as closed: the answer is not typed there, now or later (#1402).
     if (!r.ok && r.closed) {
@@ -1382,7 +1410,8 @@ export function startScheduler({
       return true
     }
     if (r.deliveryUnknown) {
-      holdCodexDelivery(entry, now, typed)
+      if (agy) typedAgain(entry, typed)
+      else holdCodexDelivery(entry, now, typed)
       return false
     }
     if (r.replaced) {
@@ -1547,7 +1576,12 @@ export function startScheduler({
     const text = promptOf(veiledEntry(entry, item), Date.now())
     const typed = codexTyped(text, item.session)
     if (verifyDelivery && !holdCodexDelivery(entry, now, typed)) return
-    const r = await send(deps, item, text, { free: true, draft: true, verifyDelivery })
+    const r = await send(deps, item, text, {
+      free: true,
+      draft: true,
+      verifyDelivery,
+      ...(item.agent === AGY_AGENT && { woken: true, reserveAgy: () => holdAgyDelivery(entry, typed) }),
+    })
     if (verifyDelivery && (r.ok || r.unsent)) typedAgain(entry, typed)
     // Typed in with its Enter unconfirmed (#1327) counts as typed: not again.
     if (!r.ok && !r.unsent) {
@@ -1710,6 +1744,7 @@ export function startScheduler({
     const roles = assignment(cfg.categories, route.lane)
     const from = entry.from
     if (
+      !cfg.codexOnly &&
       action === 'backup' &&
       !route.backup &&
       roles?.master === entry.key &&
@@ -1918,6 +1953,23 @@ export function startScheduler({
     updateEntry(entry.id, ({ codexRun: _, ...e }) => ({ ...withoutStretch(e), ...state, key, ...(name && { name }) }))
   }
 
+  /** Share Codex's persisted digest and time window. Only the journal used for the lookup differs. */
+  function holdAgyDelivery(entry: ScheduleEntry, typed: CodexTyped): boolean {
+    const held = updateEntry(entry.id, e =>
+      e.next === entry.next && e.key === entry.key && (e.claim as { pid: number } | undefined)?.pid === process.pid
+        ? {
+            ...e,
+            pendingSince: e.pendingSince ?? typed.at,
+            why: CODEX_DELIVERY_UNKNOWN,
+            agyPending: true,
+            codexTyped: typed,
+          }
+        : undefined,
+    )
+    if (held && !parseNodeKey(entry.key)) typedAgain(held, typed)
+    return !!held
+  }
+
   /**
    * Persist before submitting. After a crash or an uncertain result it is never typed again: lookAgain settles
    * it by `typed`, what goes in and when.
@@ -1959,13 +2011,13 @@ export function startScheduler({
   }
 
   /**
-   * A delivery to Codex that was not seen in time (#1151), looked for again in the session's rollout, where a
+   * A delivery to Codex or agy (#1151, #1725), looked for again in the journal, where a
    * session that had to resume first writes it later. Found: sent. Not found for CODEX_SETTLE_MS: over, its
    * sender told once. It is never typed again. `boardNow`: the sessions, collected once for a tick's looks.
    */
   function lookAgain(held: ScheduleEntry, boardNow: () => Promise<Item[]>): void {
     looking.add(held.id)
-    settleCodex(held, boardNow)
+    settleDelivery(held, boardNow)
       .then(settled => {
         if (settled) onChange()
       })
@@ -1973,7 +2025,7 @@ export function startScheduler({
       .finally(() => looking.delete(held.id))
   }
 
-  async function settleCodex(held: ScheduleEntry, boardNow: () => Promise<Item[]>): Promise<boolean> {
+  async function settleDelivery(held: ScheduleEntry, boardNow: () => Promise<Item[]>): Promise<boolean> {
     const at = parseNodeKey(held.key)
     if (at && remote?.()?.deviceState?.(at.device) === 'offline') return false
     // Typed into a node's Codex as its first prompt: from the next tick looked for by the session id it got (#1407).
@@ -1989,11 +2041,16 @@ export function startScheduler({
     const target = async () => targetOf(held, await boardNow(), () => undefined).item
     // A session's card is keyed by its id, which says it also when the session has left the board.
     const key = at?.key ?? held.key
-    const session = typed.session ?? (isCodexSession(key) ? key : (await target())?.session)
-    const took = session ? await tookIn(held.key, { ...typed, session }) : false
+    const agy = held.agyPending === true
+    let took: boolean | undefined
+    if (agy) took = !!held.codexTyped && (await agyTookIn(held.key, typed))
+    else {
+      const session = typed.session ?? (isCodexSession(key) ? key : (await target())?.session)
+      took = session ? await tookIn(held.key, { ...typed, session }) : false
+    }
     if (took === undefined) return false
     const waited = Date.now() - typed.at
-    const limit = knobMs('BOARD_CODEX_SETTLE_MS', CODEX_SETTLE_MS)
+    const limit = knobMs(agy ? 'BOARD_AGY_SETTLE_MS' : 'BOARD_CODEX_SETTLE_MS', CODEX_SETTLE_MS)
     if (!took) {
       if (waited < limit) return false
       const status = (await target())?.status
@@ -2003,11 +2060,20 @@ export function startScheduler({
     const entry = getEntry(held.id)
     if (stopped || entry?.why !== CODEX_DELIVERY_UNKNOWN || entry.next !== held.next) return false
     const failed = typeof entry.failed === 'string' ? entry.failed : ''
+    // An equal prompt submitted during a remote lookup may have closed this receipt window.
+    if (agy && (flying.has(entry.key) || typedOf(entry).until !== typed.until)) return false
     if (took) sent(entry, failed ? 'failed' : 'sent', failed || undefined)
     // The restart itself is done: only its note was not seen.
-    else if (entry.kind === 'restart') sent(entry, failed ? 'failed' : 'sent', failed || 'its note was not confirmed')
-    else unconfirmed(entry, Date.now(), waited)
+    else if (!agy && entry.kind === 'restart')
+      sent(entry, failed ? 'failed' : 'sent', failed || 'its note was not confirmed')
+    else unconfirmed(entry, Date.now(), agy ? undefined : waited)
     return true
+  }
+
+  function agyTookIn(key: string, typed: CodexTyped): Promise<boolean | undefined> | boolean {
+    if (!typed.session) return false
+    if (parseNodeKey(key)) return remote?.()?.agyReceipt?.(key, typed.digest, typed) ?? false
+    return deps.agy.userInputAt(typed.session, typed.digest, typed.at, typed.until) !== undefined
   }
 
   function tookIn(key: string, typed: CodexTyped): Promise<boolean | undefined> | boolean {
@@ -2015,8 +2081,8 @@ export function startScheduler({
     return codexTookIn(deps.codex.transcriptPath(typed.session ?? null), typed)
   }
 
-  /** A delivery to Codex nothing shows (#1151): the entry ends, a repeating one goes on to its next time. */
-  function unconfirmed(entry: ScheduleEntry, now: number, waited: number): void {
+  /** A delivery to Codex or agy nothing confirms (#1151, #1725): the entry ends, a repeating one goes on to its next time. */
+  function unconfirmed(entry: ScheduleEntry, now: number, waited?: number): void {
     if (entry.cron) updateEntry(entry.id, e => settle(e, now, { missed: (Number(e.missed) || 0) + 1 }))
     else removeEntry(entry.id, 'missed')
     logRun(record(entry, now, CODEX_DELIVERY_UNKNOWN))
@@ -2026,7 +2092,14 @@ export function startScheduler({
     // One of its own is in the log: a line on it would go the same way.
     if (!from || from.key === entry.key || entry.alert === true) return
     const text = entry.text.length > 200 ? `${entry.text.slice(0, 200)}…` : entry.text
-    tell(from, t('sched.codexUnconfirmed.told', { name: entry.name || entry.key, after: span(waited, t), text }), now)
+    const name = entry.name || entry.key
+    tell(
+      from,
+      waited === undefined
+        ? t('sched.agyUnconfirmed.told', { name, text })
+        : t('sched.codexUnconfirmed.told', { name, after: span(waited, t), text }),
+      now,
+    )
     log(`schedule: ${from.name || from.key} told: its message to ${entry.name || entry.key} was not confirmed`)
   }
 
@@ -2215,6 +2288,7 @@ export function startScheduler({
   /** A cron entry after a run: its next time, the waiting fields cleared. */
   function settle(e: ScheduleEntry, now: number, counts: Record<string, unknown>): ScheduleEntry | undefined {
     const { pendingSince, tried, waited, why, claim, gone, draftId, draftSince, held, told, codexTyped: _, ...left } = e
+    if (left.agyPending) delete left.agyPending
     // On the owner's clock (#806): config.json's time.zone, else this computer's.
     const next = e.cron ? nextRun(e.cron, now, scheduleZone(cfg.time)) : null
     // Missed, and due again soon: still the stretch it was told in (#1389).

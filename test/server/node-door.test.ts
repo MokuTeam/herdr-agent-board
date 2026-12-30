@@ -349,8 +349,10 @@ const CLASSIFIED: Record<string, [method: string, raw: string, door: 'door' | 'r
   ],
   'POST /api/team/react': [['POST', '/api/team/react', 'refused']],
   'POST /api/team/agent-react': [['POST', '/api/team/agent-react', 'refused']],
-  'POST ^\\/api\\/team\\/threads\\/([^/]+)\\/([^/]+)\\/(assign|release|mute|unmute)$': [
+  'POST ^\\/api\\/team\\/threads\\/([^/]+)\\/([^/]+)\\/(assign|release|mute|unmute|hide|unhide)$': [
     ['POST', '/api/team/threads/team/general/mute', 'refused'],
+    ['POST', '/api/team/threads/team/general/hide', 'refused'],
+    ['POST', '/api/team/threads/team/general/unhide', 'refused'],
   ],
   'POST /api/team/listen': [['POST', '/api/team/listen', 'refused']],
   'GET /api/team/agents': [['GET', '/api/team/agents', 'refused']],

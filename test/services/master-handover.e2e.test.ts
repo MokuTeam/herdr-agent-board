@@ -47,6 +47,12 @@ afterEach(() => {
   }
 })
 
+/** Whether the board at `url` is a master itself: a node answers /api/nodes too, with its master's devices (#786). */
+async function isMaster(url: string): Promise<boolean> {
+  const board = (await (await fetch(`${url}/api/board`)).json()) as { nodeMaster?: unknown }
+  return board.nodeMaster === undefined && (await fetch(`${url}/api/nodes`)).status === 200
+}
+
 async function runCli(
   env: Record<string, string>,
   args: string[],
@@ -68,8 +74,7 @@ async function runCli(
 async function waitNodesReady(url: string, ms = 5000): Promise<void> {
   const deadline = Date.now() + ms
   while (Date.now() < deadline) {
-    const res = await fetch(`${url}/api/nodes`).catch(() => null)
-    if (res?.ok) return
+    if (await isMaster(url).catch(() => false)) return
     await Bun.sleep(25)
   }
   throw new Error(`${url}/api/nodes never came back after rollback`)
@@ -239,9 +244,9 @@ describe('services/nodes/handover e2e (#697)', () => {
     expect(laptopView?.title).toBe((await import('node:os')).hostname())
     expect(laptopView?.title).not.toBe('local')
 
-    // Old master (laptop) is no longer a master (/api/nodes -> 404), retired schedule/watch files,
+    // Old master (laptop) is no longer a master, retired schedule/watch files,
     // and stripped master-only keys from config.json (Item 2).
-    expect((await fetch(`${pair.master.url}/api/nodes`)).status).toBe(404)
+    expect(await isMaster(pair.master.url)).toBe(false)
     expect(existsSync(join(stateFolder(pair.master.box), 'schedule', '112233.json'))).toBe(false)
     const oldCfgOnDisk = JSON.parse(
       readFileSync(
@@ -307,7 +312,7 @@ describe('services/nodes/handover e2e (#697)', () => {
     // Old master (laptop) is master again and reconnects to server-1 with original token
     await waitNodesReady(pair.master.url)
     await pair.waitDevice('server-1', d => d.link?.state === 'online')
-    expect((await fetch(`${node.url}/api/nodes`)).status).toBe(404)
+    expect(await isMaster(node.url)).toBe(false)
     expect(existsSync(join(nodeState, 'board.db'))).toBe(false)
     expect(existsSync(join(stateFolder(pair.master.box), 'board.db'))).toBe(true)
     expect(existsSync(join(stateFolder(pair.master.box), 'schedule', '112233.json'))).toBe(true)
@@ -446,8 +451,8 @@ describe('services/nodes/handover e2e (#697)', () => {
     node.proxy.intercept = null
     // Old master remains master and server-1 reconnects online; target has no board.db left behind.
     await pair.waitDevice('server-1', d => d.link?.state === 'online')
-    expect((await fetch(`${pair.master.url}/api/nodes`)).status).toBe(200)
-    expect((await fetch(`${node.url}/api/nodes`)).status).toBe(404)
+    expect(await isMaster(pair.master.url)).toBe(true)
+    expect(await isMaster(node.url)).toBe(false)
     expect(existsSync(join(stateFolder(node.box), 'board.db'))).toBe(false)
   })
 
@@ -502,7 +507,7 @@ describe('services/nodes/handover e2e (#697)', () => {
     expect(dry.code).toBe(0)
     expect(dry.stdout).toContain('dry-run')
     expect(dry.stdout).toContain('laptop -> server-1')
-    expect((await fetch(`${node0.url}/api/nodes`)).status).toBe(404)
+    expect(await isMaster(node0.url)).toBe(false)
 
     const live = await runCli(masterCliEnv, [
       'master',
@@ -588,7 +593,7 @@ describe('services/nodes/handover e2e (#697)', () => {
     expect(run.data.ok).toBe(true)
     expect(commitCalls).toBe(2)
     expect(retryAlreadyCommitted).toBe(true)
-    expect((await fetch(`${pair.master.url}/api/nodes`)).status).toBe(404)
+    expect(await isMaster(pair.master.url)).toBe(false)
     await waitNodesReady(node.url)
   })
 
@@ -723,7 +728,8 @@ describe('services/nodes/handover e2e (#697)', () => {
       })
     })
     const targetSrv = await serveBoard(targetBox, targetCfg, { TEST_LIVE_CONFIG: '1' })
-    expect((await fetch(`${targetSrv.url}/api/nodes`)).status).toBe(404)
+    // A node with no master connected has nobody to ask (#786).
+    expect((await fetch(`${targetSrv.url}/api/nodes`)).status).toBe(503)
     expect(existsSync(join(stateFolder(targetBox), 'board.db'))).toBe(false)
 
     // 2. Old master crashed in phase: prepared -> boot keeps writes frozen until rollback
@@ -814,7 +820,7 @@ describe('services/nodes/handover e2e (#697)', () => {
     expect(probeCalls).toBe(4)
 
     // Old master must NOT finalize blind and must stay write-frozen.
-    expect((await fetch(`${pair.master.url}/api/nodes`)).status).toBe(200)
+    expect(await isMaster(pair.master.url)).toBe(true)
     const blocked = await postJson(pair.master.url, '/api/categories', { title: 'Frozen', color: 'blue', paths: [] })
     expect(blocked.status).toBe(503)
 

@@ -73,7 +73,7 @@ import type { MoveView } from '../core/session-switch.ts'
 import type { SetupSummary } from '../core/setup.ts'
 import { spawnLimitsOf } from '../core/spawn-limits.ts'
 import type { StartWait } from '../core/start-gate.ts'
-import { subLanesOn } from '../core/sub-lanes.ts'
+import { partsDisabled, subLanesOn } from '../core/sub-lanes.ts'
 import { type ItemSwitchEnd, SWITCH_END_MS } from '../core/switch-block.ts'
 import { teamConfig } from '../core/team.ts'
 import { plainWords } from '../core/team-agents.ts'
@@ -200,6 +200,8 @@ interface Options {
   observeSessions?: NonNullable<Parameters<typeof collect>[1]>['observed']
   /** The away journal (#489, services/journal.ts): fed each refresh's items; its part of the payload, null while off. */
   journal?: { observe(items: readonly Item[]): void; view(): JournalPayload | null }
+  /** Sessions that left the board by themselves go to the archive (#1743, services/left-sessions.ts). */
+  leftSessions?: { observe(items: readonly Item[]): Promise<void> }
   observeFailure?: () => void
   /**
    * The master's devices (#500, services/nodes/aggregate.ts): their items, launches and schedule
@@ -435,6 +437,7 @@ export function createBoardState({
   observeFailure,
   nodes,
   journal,
+  leftSessions,
   agyLimits: readAgyLimits,
   claudeOnPath = () => commandOnPathCached('claude'),
   moves,
@@ -485,7 +488,9 @@ export function createBoardState({
       : ''
     const shown = others ? dropMovedCards([...items, ...others.items], masterId) : items
     const ids = [...new Set([...cfg.categories.map(c => c.id), ...shown.map(i => i.category)])]
-    const subsOn = subLanesOn(cfg)
+    const flags = masterFlags?.() ?? null
+    const disabled = flags ? flags.subLanesDisabled : partsDisabled(cfg)
+    const subsOn = !disabled && subLanesOn(cfg)
     const workdeskLine = workdesk?.()
     const dialogLine = workdeskDialog?.()
     const categories = ids
@@ -784,8 +789,7 @@ export function createBoardState({
       ...calendarOf(calendar),
       // watches: only while config.json turns them on, for Settings' switch (#596)
       ...(watchesConfig(cfg.watches) && { watches: true as const }),
-      // sub-lanes: only while config.json turns them on (#1251)
-      ...(subLanesOn(cfg) && { subLanes: true as const }),
+      ...(disabled || subsOn ? { subLanes: subsOn } : {}),
       // threads: only while config.json turns them on (#379)
       ...threadsOf(threads),
       // journal: only while config.json turns it on (#489)
@@ -823,10 +827,7 @@ export function createBoardState({
       // nodeMaster: only on a pure node with at least one paired master (#744).
       ...nodeMasterOf(nodeMaster),
       // masterFlags: only on a node whose master sent its flags (#775).
-      ...(() => {
-        const f = masterFlags?.() ?? null
-        return f ? { masterFlags: f } : {}
-      })(),
+      ...(flags && { masterFlags: flags }),
       // The master's time, calendar, journal and presence: only on a node whose master gave them (#780).
       ...fromSlices,
       // The other machines' sessions beside this computer's (#904): only on a node whose master gave them.
@@ -992,6 +993,9 @@ export function createBoardState({
       launches.observe(items, herdrPanes)
       desktops?.observe(items)
       journal?.observe(items)
+      void leftSessions
+        ?.observe(items)
+        .catch((err: unknown) => log(`sessions that left: ${err instanceof Error ? err.message : String(err)}`))
       try {
         turnResume?.observe(items)
       } catch (err) {

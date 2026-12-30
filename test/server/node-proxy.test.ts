@@ -130,6 +130,36 @@ function holding(dir: string, text: string): string[] {
 }
 
 describe('a node card through the master', () => {
+  test.each(['legacy success', 'unknown', 'confirmed'])(
+    'an agy node reports %s',
+    async mode => {
+      const pair = await nodePair({
+        panes: (_id, box) => [{ ...codexPane(box, 'p'), agent: 'agy', agent_session: { value: SID } }],
+        masterEnv: { BOARD_AGY_SETTLE_MS: '450' },
+        masterCfg: { scheduleTickSec: 0.2 },
+      })
+      const [node] = pair.nodes
+      if (!node) throw new Error('no node')
+      herdrOf(pair.master.box, [])
+      const key = `@${node.id}:${SID}`
+      await boardWhen(pair.master.url, board => keys(board).includes(key))
+      let attempts = 0
+      node.proxy.intercept = async (method, path) => {
+        if (method !== 'POST' || !path.endsWith('/message')) return null
+        attempts++
+        return mode === 'unknown'
+          ? Response.json({ ok: false, deliveryUnknown: true }, { status: 409 })
+          : Response.json({ ok: true, ...(mode === 'confirmed' && { agyDeliveryConfirmed: true }) })
+      }
+      entry(pair.master.box, { id: 'affe04', key, text: 'check', next: Date.now() - 1000 })
+      const log = join(stateFolder(pair.master.box), 'schedule', 'log.jsonl')
+      await until(() => attempts > 1 || (existsSync(log) && readFileSync(log, 'utf8').includes('affe04')))
+      expect(attempts).toBe(1)
+      expect(JSON.parse(readFileSync(log, 'utf8').trim()).result).toBe(mode === 'unknown' ? 'delivery-unknown' : 'sent')
+    },
+    30_000,
+  )
+
   test('a legacy Codex node success without a submission receipt stays visible on the master', async () => {
     const pair = await nodePair({
       panes: (_id, box) => [codexPane(box, 'p')],

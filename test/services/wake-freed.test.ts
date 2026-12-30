@@ -5,6 +5,7 @@
 import { expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { updateArchived } from '../../src/adapters/archive-store.ts'
 import { readCard, writeCard } from '../../src/adapters/cards.ts'
 import type { MemRow } from '../../src/adapters/pane-facts.ts'
 import { createProfileHomes } from '../../src/adapters/profile-homes.ts'
@@ -318,6 +319,29 @@ test('its workspace gone too: a new workspace of its label, its tab under the ol
   expect(w.opened).toEqual([['workspace', PROJECT, 'Solo work', 'main']])
 })
 
+test('#1745: not up as its profile is logged out: it says so, marked in the pane opened for it', async () => {
+  const at = Date.now() - HOUR
+  const w = world({
+    sessions: work => ({
+      [SID]: {
+        session: SID,
+        name: 'Billing',
+        seen_at: at,
+        slept_at: at,
+        profileDir: work,
+        profile: 'work',
+        freed: { pane: 'w1:p2', workspace: 'w1', topic: '', at },
+      },
+    }),
+  })
+  const engine = createWakeEngine({ ...w.deps, loggedOut: async dir => dir === w.work })
+  expect(await engine.wake('Billing')).toMatchObject({
+    ok: false,
+    error: 'its Claude profile "work" is logged out: log in there (/login)',
+  })
+  expect(readSessions(w.file)['w1:new1']).toMatchObject({ session: SID, slept_at: at, login_at: expect.any(Number) })
+})
+
 test('not up in time: it sleeps on in the new pane, 💤, woken there next time', async () => {
   const at = Date.now() - HOUR
   const w = world({
@@ -433,6 +457,24 @@ test('put in the archive meanwhile: no longer asleep', async () => {
   await engine.remember()
   expect(Object.keys(readSessions(w.file))).toEqual([SID2])
   expect((await engine.sleeping()).map(s => s.name)).toEqual(['Other'])
+})
+
+test('#1743: one the archive holds because it left the board by itself sleeps on; one archived by hand does not', async () => {
+  const at = Date.now() - HOUR
+  const w = world({
+    sessions: () => ({
+      [SID]: { session: SID, name: 'Billing', seen_at: at, slept_at: at, freed: { pane: 'w1:p2', topic: '', at } },
+      [SID2]: { session: SID2, name: 'Other', seen_at: at, slept_at: at, freed: { pane: 'w1:p3', topic: '', at } },
+    }),
+  })
+  const record = (key: string, left?: true) =>
+    updateArchived(key, () => ({ key, session: key, name: key, state: 'archived', held: [], left }) as never)
+  record(SID, true)
+  record(SID2)
+  const { archived: _, ...deps } = w.deps
+  const engine = createWakeEngine(deps)
+  await engine.remember()
+  expect(Object.keys(readSessions(w.file))).toEqual([SID])
 })
 
 test('two wakes at once (the board and a SendMessage): one new tab, both told where it woke', async () => {

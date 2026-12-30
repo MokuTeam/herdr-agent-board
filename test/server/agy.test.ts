@@ -539,7 +539,11 @@ describe('agy card naming and subagent working status (#650)', () => {
           },
         },
       },
+      'agent read w5:pB': { text: '────────────\n> \n────────────' },
       'agent get w5:pB': {
+        until: ['agent prompt w5:pB'],
+        // biome-ignore lint/suspicious/noThenProperty: fake herdr transition
+        then: { result: { agent: { agent: 'agy', agent_status: 'working', agent_session: { value: SUB_A } } } },
         result: {
           agent: { agent: 'agy', agent_status: 'idle', agent_session: { value: SUB_A }, name: 'gemini-calendar-zones' },
         },
@@ -581,7 +585,7 @@ describe('agy card naming and subagent working status (#650)', () => {
       body: JSON.stringify({ session: ROOT_A, text: 'ping while subagent runs' }),
     })
     expect(sendRes.status).toBe(200)
-    expect(await sendRes.json()).toMatchObject({ ok: true })
+    expect(await sendRes.json()).toMatchObject({ ok: true, agyDeliveryConfirmed: true })
 
     // Pane B: conversation title beat shell title; killed subagent did not promote status.
     expect(payload.items.find(i => i.key === ROOT_B)).toMatchObject({

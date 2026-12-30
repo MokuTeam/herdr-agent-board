@@ -526,6 +526,16 @@ describe('what the toasts say', () => {
     ])
     expect(archiveNotes([later], next.seen, () => undefined, t).toasts).toEqual([])
   })
+
+  test('#1743: one that left the board by itself is said by name, several in one toast, old news not', () => {
+    const left = (key: string) => ({ key, name: `Probe ${key}`, at: 5, result: 'left' })
+    expect(archiveNotes([left('a')], null, () => undefined, t).toasts).toEqual([])
+    const one = archiveNotes([left('a')], new Set(), () => undefined, t)
+    expect(one.toasts).toEqual([t('archive.left', { name: 'Probe a' })])
+    expect(archiveNotes([left('c'), left('b'), left('a')], one.seen, () => undefined, t).toasts).toEqual([
+      t('archive.leftMany', { n: 2 }),
+    ])
+  })
 })
 
 test('Ctrl+Z brings back the archive whose toast still shows; not while typing, nor with Shift or Alt', () => {

@@ -32,6 +32,7 @@
 import { existsSync } from 'node:fs'
 import { homedir, hostname } from 'node:os'
 import { join } from 'node:path'
+import { claudeLoggedOut } from '../adapters/claude-login.ts'
 import { configFile, liveConfig, loadConfig, readConfigFile } from '../adapters/config-file.ts'
 import { followedJson } from '../adapters/followed-json.ts'
 import { isRecord } from '../adapters/json-store.ts'
@@ -43,6 +44,7 @@ import { oldRouterAt, WAKE_HOLD_LEVEL, wakeAnswers } from '../adapters/wake-api.
 import { changeWakeStatus, readWakeStatus, wakeLog, wakeSessionsFile, writeWakeStatus } from '../adapters/wake-files.ts'
 import { cliWakeHerdr } from '../adapters/wake-herdr.ts'
 import { scheduledJobs } from '../adapters/wake-transcripts.ts'
+import { scope } from '../core/agent-policy.ts'
 import { hasClosedProfile } from '../core/closed-view.ts'
 import { nodeConfig, nodesConfig } from '../core/nodes.ts'
 import { onServer } from '../core/on-server.ts'
@@ -160,6 +162,7 @@ const deps = defaultDeps(cfg, log)
 let engine: WakeEngine
 try {
   engine = createWakeEngine({
+    codexOnly: () => scope(cfg),
     herdr: cliWakeHerdr,
     homes: deps.homes,
     // The board's profiles with the folder this process's env points to, as `board resume` reads them.
@@ -171,6 +174,7 @@ try {
     agy: defaultAgyOps(cliWakeHerdr, deps.agy),
     boardOnPath: () => boardOnPath(),
     scheduled: path => scheduledJobs(path),
+    loggedOut: (dir, profile) => claudeLoggedOut(dir, profile),
     // One queue with the board's starts, at most so many at once, none while memory is short (#1207).
     startGate: startGateFor(() => cfg),
     log,
@@ -201,6 +205,7 @@ const boardPort = (): number => {
 /** The Telegram router over the engine: `target` gives tg-mcp's url and token, `onState` hears its state. */
 const telegramRouter = (target: () => TelegramTarget | null, onState?: (s: TelegramStatus) => void): Telegram =>
   createTelegram({
+    codexOnly: () => scope(cfg),
     engine,
     herdr: cliWakeHerdr,
     target,

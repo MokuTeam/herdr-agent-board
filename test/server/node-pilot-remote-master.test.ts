@@ -835,6 +835,8 @@ describe('MokuPilot with a master on another device (#700)', () => {
       },
     })
     const { url } = await serveBoard(box, { language: 'en', mokupilot: { mode: 'link' } })
+    // The first answer may come before the first look at herdr, with no sessions.
+    await until(async () => (await (await fetch(`${url}/api/board`)).json()).items?.length === 1)
     const openRes = await fetch(`${url}/api/mokupilot/node-call/open`, {
       method: 'POST',
       headers: { 'x-board': '1', 'content-type': 'application/json' },

@@ -63,6 +63,8 @@ export const agyUsageFile = (): string => join(stateDir(), 'agy-limits-latest.js
 export const contextDir = (): string => join(stateDir(), 'context')
 // The shells the board opened (services/terminals.ts), so a board that restarts finds them again.
 export const terminalsFile = (): string => join(stateDir(), 'terminals.json')
+/** The sessions on the board, for those that leave it by themselves (#1743, services/left-sessions.ts). */
+export const onBoardFile = (): string => join(stateDir(), 'on-board.json')
 // The panes opened with a profile's CLAUDE_CONFIG_DIR (adapters/profile-panes.ts).
 export const profilePanesFile = (): string => join(stateDir(), 'profile-panes.json')
 // The owner's secrets for the agents (adapters/secret-store.ts): one folder, never synced.

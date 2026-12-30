@@ -4,7 +4,7 @@
 // lifecycle through the scheduler, SessionStart reporting, and web sheet/menu visibility.
 import { expect, setDefaultTimeout, test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { t, useLanguage } from '../../src/core/lang.ts'
 import { reportSeq } from '../../src/core/resume.ts'
@@ -240,6 +240,49 @@ for (const [setup, wakeCfg] of [
     await card(i => !i.sleeping && i.pane === 'w5:p9')
   })
 }
+
+test('a scheduled wake waits through a banner and logs sent only once the turn starts', async () => {
+  const box = await sandbox()
+  const { cwd, agyRoot } = agySession(box)
+  asleepInAgyFile(box, cwd)
+  const banner = { text: 'Introducing a new model' }
+  const live = { agent: 'agy', agent_session: { value: ID } }
+  herdrAgy(box, cwd, {
+    own: true,
+    state: {
+      'agent read w5:p9 --source visible --ansi': { seq: [banner, { text: AGY_SCREEN }, banner, { text: AGY_SCREEN }] },
+      'agent get': {
+        result: { agent: { ...live, agent_status: 'idle' } },
+        until: ['agent prompt'],
+        // biome-ignore lint/suspicious/noThenProperty: fake herdr transition
+        then: { result: { agent: { ...live, agent_status: 'working' } } },
+      },
+    },
+  })
+  const b = await board(box, { wake: false, scheduleTickSec: 0.2 }, agyRoot)
+  expect((await b.card()).sleeping).toBe(true)
+  const dir = join(stateDir(box), 'schedule')
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(
+    join(dir, 'affe03.json'),
+    JSON.stringify({ id: 'affe03', key: ID, text: 'check', next: Date.now() - 500 }),
+  )
+  const log = join(dir, 'log.jsonl')
+  await until(() => existsSync(log) && readFileSync(log, 'utf8').includes('affe03'), 15_000)
+  expect(JSON.parse(readFileSync(log, 'utf8').trim()).result).toBe('sent')
+  const calls = box.calls()
+  expect(calls.filter(c => c[1] === 'run')).toHaveLength(1)
+  expect(calls.filter(c => c[1] === 'prompt')).toHaveLength(1)
+  expect(
+    calls
+      .slice(
+        0,
+        calls.findIndex(c => c[1] === 'prompt'),
+      )
+      .filter(c => c[1] === 'read' && c.includes('visible') && c.includes('--ansi')).length,
+  ).toBeGreaterThanOrEqual(5)
+  expect(calls.some((c, i) => c[1] === 'get' && i > calls.findIndex(a => a[1] === 'prompt'))).toBe(true)
+})
 
 test('two boards wake one sleeping agy at once: the second waits its turn and finds it up, no second agy on it', async () => {
   const box = await sandbox()

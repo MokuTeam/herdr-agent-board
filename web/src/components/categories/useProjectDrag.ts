@@ -1,15 +1,29 @@
 // Groups have different heights, and an empty group has no row to drop on.
 // Measure the visible slots as the panel scrolls, leaving the list itself still.
 import { type PointerEvent, type RefObject, useEffect, useRef, useState } from 'react'
-import type { BoardCategory } from '../../../../src/core/payload.ts'
+import type { BoardCategory, BoardSubLane } from '../../../../src/core/payload.ts'
 import { useLatest } from '../../hooks/useLatest.ts'
 
-export type Destination = { group: string; before: string | null }
-type Drag = { project: BoardCategory; x: number; y: number; to: Destination | null }
+export type Destination = { group: string; before: string | null; sub?: string }
+type Drag = { project: BoardCategory; part?: BoardSubLane | undefined; x: number; y: number; to: Destination | null }
 
-function destination(list: HTMLElement, x: number, y: number, id: string): Destination | null {
+function destination(list: HTMLElement, x: number, y: number, id: string, part?: BoardSubLane): Destination | null {
   const viewport = list.parentElement?.getBoundingClientRect()
   if (!viewport || x < viewport.left || x > viewport.right || y < viewport.top || y > viewport.bottom) return null
+  const branch = [...list.querySelectorAll<HTMLElement>('.cat-parts')].find(el => {
+    const rect = el.getBoundingClientRect()
+    return y >= rect.top && y <= rect.bottom
+  })
+  // A part can only land in its own list. A project cannot land inside one.
+  if (part) {
+    if (!branch || branch.dataset.parent !== id || x < branch.getBoundingClientRect().left) return null
+    const before = [...branch.querySelectorAll<HTMLElement>('.cat-part.movable')].find(el => {
+      const rect = el.getBoundingClientRect()
+      return el.dataset.sub !== part.id && y < rect.top + rect.height / 2
+    })
+    return { group: '', sub: part.id, before: before?.dataset.sub ?? null }
+  }
+  if (branch && x >= branch.getBoundingClientRect().left) return null
   const sections = [...list.querySelectorAll<HTMLElement>('.cat-section')]
   const section = sections.find(el => y <= el.getBoundingClientRect().bottom + 4) ?? sections.at(-1)
   if (!section) return null
@@ -34,7 +48,7 @@ export function useProjectDrag(
     return () => release.current?.()
   }, [enabled])
 
-  function start(e: PointerEvent<HTMLButtonElement>, project: BoardCategory) {
+  function start(e: PointerEvent<HTMLButtonElement>, project: BoardCategory, part?: BoardSubLane) {
     const root = list.current
     const scroller = root?.parentElement
     if (!enabled || !root || !scroller || e.button !== 0 || release.current) return
@@ -49,14 +63,14 @@ export function useProjectDrag(
     // Pointer motion within a slot need not redraw every project's settings.
     let slot: Destination | null | undefined
     const draw = () => {
-      const to = destination(root, x, y, project.id)
+      const to = destination(root, x, y, project.id, part)
       if (ghost.current) {
         ghost.current.style.left = `${x + 10}px`
         ghost.current.style.top = `${y - 17}px`
       }
       if (slot !== undefined && slot?.group === to?.group && slot?.before === to?.before) return
       slot = to
-      setDrag({ project, x, y, to })
+      setDrag({ project, part, x, y, to })
     }
     function scroll() {
       if (!scroller) return
@@ -76,7 +90,7 @@ export function useProjectDrag(
     }
     function finish(ev: globalThis.PointerEvent) {
       if (ev.pointerId !== pointer || !root) return
-      const to = destination(root, ev.clientX, ev.clientY, project.id)
+      const to = destination(root, ev.clientX, ev.clientY, project.id, part)
       if (!to) return cancel()
       detach()
       latest.current(project, to)

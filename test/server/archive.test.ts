@@ -20,6 +20,7 @@ import { dueAgain, hides } from '../../src/services/archive.ts'
 import { archiveApi, isBoardPayload } from '../../web/src/api/client.ts'
 import { archiveNotes } from '../../web/src/models/archive-view.ts'
 import { unusedPort } from '../support/board-server.ts'
+import { fakeWake } from '../support/fake-wake.ts'
 import { type Child, registerClaude, root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
 
 const S = '0f8fad5b-d9cb-469f-a165-70867728950e'
@@ -785,6 +786,58 @@ test('a sleeping session goes too; a pane that shares its tab closes alone; Remo
     await new Promise(resolve => wake.close(resolve))
   }
 }, 30_000)
+
+test('#1743: a session whose tab is closed from outside goes to the archive by itself, and Return brings it back', async () => {
+  const box = await sandbox()
+  const dir = project(box)
+  schedule(box)
+  const registry = join(box.env.HOME as string, '.claude')
+  registerClaude(registry, S)
+  herdrWith(box, dir)
+  const wake = await fakeWake()
+  writeFileSync(
+    join(stateDir(box), 'wake-status.json'),
+    JSON.stringify({ state: 'running', at: Date.now(), pid: 4242, port: wake.port }),
+  )
+  const b = await board(box, { wake: { enabled: true, port: wake.port } }, { BOARD_LEFT_MS: '200' })
+  assert.ok((await b.items()).includes(S))
+  assert.ok(existsSync(join(stateDir(box), 'on-board.json')))
+
+  herdrWith(box, dir, { gone: true })
+  rmSync(join(registry, 'sessions'), { recursive: true })
+  for (const end = Date.now() + 10_000; !record(box) && Date.now() < end; ) await b.refresh()
+  assert.deepEqual(
+    [record(box)?.left, record(box)?.state, record(box)?.name, record(box)?.pane],
+    [true, 'archived', 'Probe card', ''],
+  )
+  assert.equal(((await b.payload()).archive as { log: LogLine[] }).log[0]?.result, 'left')
+  assert.deepEqual(
+    (await b.list()).records.map(r => [r.key, r.left]),
+    [[S, true]],
+  )
+  // Its reminders wait in the record, and come back with it.
+  assert.ok(record(box)?.held.some(e => e.id === 'abc123'))
+  assert.equal(existsSync(entryFile(box, 'abc123')), false)
+  assert.equal(
+    calls(box).some(c => /^(tab|pane) close/.test(c)),
+    false,
+  )
+
+  resumable(box, dir)
+  const back = await b.post('/api/archive', { op: 'return', keys: [S] })
+  assert.equal(back.status, 200, JSON.stringify(back.body))
+  await until(() => calls(box).some(c => c.startsWith('pane run')), 10_000)
+  box.state({
+    'api snapshot': {
+      result: { snapshot: { panes: [FRESH(dir)], tabs: [], workspaces: [{ workspace_id: 'wP', label: 'Personal' }] } },
+    },
+  })
+  registerClaude(registry, S)
+  await b.refresh()
+  await until(() => record(box) === null, 10_000)
+  assert.ok((await b.items()).includes(S))
+  assert.ok(existsSync(entryFile(box, 'abc123')))
+}, 40_000)
 
 test('#323: an archived sleeper with no pane stays hidden; a call agent with no pane, or the session in a pane, shows', () => {
   const rec = { key: S, pane: '', state: 'archived' } as unknown as Parameters<typeof hides>[0]

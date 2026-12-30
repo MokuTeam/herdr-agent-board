@@ -578,3 +578,36 @@ describe('around it', () => {
     })
   })
 })
+
+test('Cmd-wheel matches Ctrl-wheel at the same off-centre point', async () => {
+  const roll = (mods: EventFields) => run(OWN, {}, [wheel(170, 220, { deltaY: -100 }, mods), settle])
+  expect(await roll({ metaKey: true })).toEqual(await roll({ ctrlKey: true }))
+})
+
+test('picture controls take small reversible steps and fit from any scale', async () => {
+  const adjust =
+    (by: -1 | 0 | 1): Step =>
+    s =>
+      s.zoom.adjust?.(by)
+  const shots = await run(OWN, {}, [adjust(1), settle, adjust(1), settle, adjust(-1), settle, adjust(0), settle])
+  expect(scaleOf(shots[2])).toBeCloseTo(scaleOf(shots[0]) * 1.1, 4)
+  expect(scaleOf(shots[4])).toBeGreaterThan(scaleOf(shots[2]))
+  expect(scaleOf(shots[6])).toBeCloseTo(scaleOf(shots[2]), 4)
+  expect(scaleOf(shots[8])).toBeCloseTo(scaleOf(shots[0]), 4)
+})
+
+test('physical zoom keys work when the layout reports a different character', async () => {
+  const shots = await run(OWN, {}, [
+    key('ъ', { code: 'Equal' }),
+    settle,
+    key('х', { code: 'Minus' }),
+    settle,
+    key('+'),
+    settle,
+    key('ё', { code: 'Digit0' }),
+    settle,
+  ])
+  expect(scaleOf(shots[2])).toBeGreaterThan(scaleOf(shots[0]))
+  expect(scaleOf(shots[4])).toBeCloseTo(scaleOf(shots[0]), 4)
+  expect(scaleOf(shots[8])).toBeCloseTo(scaleOf(shots[0]), 4)
+})

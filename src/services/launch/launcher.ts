@@ -287,19 +287,28 @@ export function launcherFor(
     resume = false,
     fork = false,
     mark = false,
+    restricted = false,
     codexFork,
     agyFork,
     codex = false,
-  }: { resume?: boolean; fork?: boolean; mark?: boolean; codexFork?: true; agyFork?: true; codex?: boolean } = {},
+  }: {
+    resume?: boolean
+    fork?: boolean
+    mark?: boolean
+    restricted?: boolean
+    codexFork?: true
+    agyFork?: true
+    codex?: boolean
+  } = {},
 ): Launcher {
   if (codexFork && fork) return herdrLauncher({ agent: 'codex' }, true)
-  if (agyFork && fork) return spawnAgentLauncher(spec ?? {}, mark)
+  if (agyFork && fork) return spawnAgentLauncher(spec ?? {}, mark, restricted)
   if (codex)
     return herdrLauncher({ agent: 'codex', ...(spec?.timeoutSec !== undefined && { timeoutSec: spec.timeoutSec }) })
   const takes = (key: 'resume' | 'fork') => usesPlaceholder(spec?.command, key)
   if (spec?.command && (!resume || takes('resume')) && (!fork || takes('fork'))) return commandLauncher(spec)
   if (spec?.agent) return herdrLauncher(spec)
-  return spawnAgentLauncher(spec ?? {}, mark)
+  return spawnAgentLauncher(spec ?? {}, mark, restricted)
 }
 
 /** The agent herdr's launcher starts, with its arguments (the profile's own for Claude). */
@@ -485,7 +494,7 @@ const SPAWN_AGENT = join(ROOT, 'src', 'entrypoints', 'spawn-agent.ts')
  * `mark` (config.json has `nodes`, #505): the child's env says it is the board's, so it never asks
  * the board to start what it was given.
  */
-export function spawnAgentLauncher(spec: LaunchSpec, mark = false): Launcher {
+export function spawnAgentLauncher(spec: LaunchSpec, mark = false, restricted = false): Launcher {
   // How long spawn-agent waits for Claude to be ready.
   const readySec = Math.max(10, Number(spec.timeoutSec) || 120)
   return {
@@ -534,6 +543,7 @@ export function spawnAgentLauncher(spec: LaunchSpec, mark = false): Launcher {
       // Codex and Antigravity forks have no Claude profile: they get neither.
       if (!codex && !(isAgy && l.fork))
         args.push(...(l.configDir === null ? ['--keep-env'] : ['--config-dir', l.configDir]))
+      if (restricted && !other) args.push('--lane', l.category)
       if (other) args.push('--agent', l.agent)
       if (l.trust && isAgy) args.push('--trust')
       args.push(...modelArgs(l.model))

@@ -204,6 +204,7 @@ describe('the parts the row is drawn from', () => {
     expect(archiveRowView(record(), scene).extraTitle).toBe(null)
     expect(archiveRowView(unlisted(), scene).extra).toBe('4 reminders')
     expect(archiveRowView(record({ from: { key: 'x', name: 'Lead' } }), scene).extra).toBe('by Lead')
+    expect(archiveRowView(record({ left: true }), scene).extra).toBe('left the board by itself')
   })
 
   test('moveTargets: by lane in the board’s order, by name within one, skipping those on their way out', () => {

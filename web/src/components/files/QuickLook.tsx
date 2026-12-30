@@ -44,6 +44,7 @@ import { Store, useStore } from '../../state/store.ts'
 import { Changes, changesFoot } from '../sheet/Changes.tsx'
 import { FileIcon } from './FileChip.tsx'
 import { History, historyFoot } from './History.tsx'
+import { PictureZoom } from './PictureZoom.tsx'
 import { Preview, type PreviewProps } from './Preview.tsx'
 
 export interface LookHandlers {
@@ -57,6 +58,7 @@ export interface LookHandlers {
   search(query: string): void
   upgrade(root: HTMLElement, cwd: string, key?: string | null): void
   /** The zoom bar's button. */
+  adjustZoom: QuickLookEngine['adjustZoom']
   zoom(): void
 }
 
@@ -150,6 +152,27 @@ function Gallery({
   const t = useT()
   const { items, index } = gallery
   const current = useRef<HTMLButtonElement>(null)
+  const strip = useRef<HTMLDivElement>(null)
+  // Remote attachments can require a transfer. Resolve only thumbnails entering the strip.
+  useLayoutEffect(() => {
+    if (!strip.current || !items[0]?.resolve || typeof IntersectionObserver === 'undefined') return
+    const observer = new IntersectionObserver(
+      entries => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting || !(entry.target instanceof HTMLImageElement)) continue
+          const img = entry.target
+          observer.unobserve(img)
+          const item = items[Number(img.parentElement?.dataset.index)]
+          void item?.resolve?.().then(path => {
+            if (path && img.isConnected) img.src = rawUrl(path, token, nodeKey)
+          })
+        }
+      },
+      { root: strip.current },
+    )
+    for (const img of strip.current.querySelectorAll('img')) observer.observe(img)
+    return () => observer.disconnect()
+  }, [items, token, nodeKey])
   useLayoutEffect(() => {
     const button = current.current
     if (!button || button.dataset.index !== String(index)) return
@@ -161,8 +184,8 @@ function Gallery({
       <button type="button" aria-label={t('ql.prevImage')} disabled={index === 0} onClick={() => select?.(index - 1)}>
         ←
       </button>
-      <div className="ql-strip">
-        {items.map(({ path, caption, label }, i) => (
+      <div className="ql-strip" ref={strip}>
+        {items.map(({ path, caption, label, uploadUrl }, i) => (
           <button
             type="button"
             key={String(i) + path}
@@ -176,7 +199,7 @@ function Gallery({
           >
             <img
               loading="lazy"
-              src={rawUrl(path, token, nodeKey)}
+              src={uploadUrl ?? (path ? rawUrl(path, token, nodeKey) : undefined)}
               alt=""
               onError={e => {
                 e.currentTarget.hidden = true
@@ -224,6 +247,7 @@ export function QuickLookView({
   const head = view.top?.kind === 'history' && !view.hidden ? { ...view.head, name: t('history.title') } : view.head
   const nodeKey = view.top?.key && parseNodeKey(view.top.key) ? view.top.key : undefined
   const gallery = view.top?.kind === 'file' ? view.top.gallery : undefined
+  const uploadUrl = gallery?.items[gallery.index]?.uploadUrl
   const base = gallery?.report ?? view
   const off = actionsOff(view.data, canEdit, !!nodeKey)
   const file = view.data && isFileLook(view.data) && !view.hidden && !view.loading ? view.data : null
@@ -257,7 +281,7 @@ export function QuickLookView({
           </span>
           <div className="ql-titles">
             <h3 id="ql-name">
-              {gallery && <>{gallery.items[gallery.index]?.label} · </>}
+              {gallery?.report && <>{gallery.items[gallery.index]?.label} · </>}
               {head.name ?? ''}
             </h3>
             <Crumbs head={head} drawn={view.drawn} onGo={on.go} />
@@ -276,15 +300,21 @@ export function QuickLookView({
                 </button>
               ))}
             </div>
-            <button
-              type="button"
-              className="button primary ql-open"
-              hidden={!system}
-              disabled={off.open}
-              onClick={() => on.act?.('open')}
-            >
-              {t('ql.open')}
-            </button>
+            {uploadUrl ? (
+              <a className="button primary" href={uploadUrl} target="_blank" rel="noopener noreferrer">
+                {t('ql.open')}
+              </a>
+            ) : (
+              <button
+                type="button"
+                className="button primary ql-open"
+                hidden={!system}
+                disabled={off.open}
+                onClick={() => on.act?.('open')}
+              >
+                {t('ql.open')}
+              </button>
+            )}
             <button
               type="button"
               className="icon-button ql-refresh"
@@ -297,7 +327,7 @@ export function QuickLookView({
             <button
               type="button"
               className="icon-button ql-reveal"
-              hidden={!system}
+              hidden={!system || !!uploadUrl}
               {...label('ql.reveal')}
               disabled={off.reveal}
               onClick={() => on.act?.('reveal')}
@@ -307,6 +337,7 @@ export function QuickLookView({
             <button
               type="button"
               className="icon-button ql-copy"
+              hidden={!!uploadUrl}
               {...label('ql.copy')}
               disabled={off.copy}
               onClick={() => on.act?.('copy')}
@@ -338,7 +369,7 @@ export function QuickLookView({
             <FileIcon name="close" />
           </button>
         </header>
-        <div className={bodyClassOf(base)} ref={refs.body} hidden={!!gallery}>
+        <div className={bodyClassOf(base)} ref={refs.body} hidden={!!gallery?.report}>
           <LookBody
             view={base}
             token={token}
@@ -352,23 +383,42 @@ export function QuickLookView({
         </div>
         {gallery && (
           <>
-            <div className={bodyClassOf(view)}>
-              <LookBody view={view} token={token} onImage={onImage} onImageGone={onImageGone} on={on} />
-            </div>
+            {gallery.report && (
+              <div className={bodyClassOf(view)}>
+                <LookBody view={view} token={token} onImage={onImage} onImageGone={onImageGone} on={on} />
+              </div>
+            )}
             <Gallery gallery={gallery} token={token} nodeKey={nodeKey} select={on.selectImage} />
           </>
         )}
-        <LookFoot text={footOf(view, t, image, pages)} zoom={zoom} onZoom={on.zoom} />
+        <LookFoot
+          text={footOf(view, t, image, pages)}
+          zoom={zoom}
+          onZoom={on.zoom}
+          picture={view.data?.kind === 'image'}
+          adjust={on.adjustZoom}
+        />
       </section>
     </div>
   )
 }
 
 /**
- * What it is, and for a zoomable image its scale and the button in to 100% or back to fit; with no
- * zoom any more the bar hides, keeping what it showed last.
+ * Pictures have fine steps and a percentage that fits the image. PDFs keep their toggle.
  */
-function LookFoot({ text, zoom, onZoom }: { text: string; zoom: Store<ZoomFoot>; onZoom?: (() => void) | undefined }) {
+function LookFoot({
+  text,
+  zoom,
+  onZoom,
+  adjust,
+  picture,
+}: {
+  picture: boolean
+  adjust: QuickLookEngine['adjustZoom'] | undefined
+  text: string
+  zoom: Store<ZoomFoot>
+  onZoom?: (() => void) | undefined
+}) {
   const t = useT()
   const { now, last } = useStore(zoom)
   const bar = last ? zoomBar(last, t) : null
@@ -377,18 +427,22 @@ function LookFoot({ text, zoom, onZoom }: { text: string; zoom: Store<ZoomFoot>;
       <span className="look-foot-text" title={text}>
         {text}
       </span>
-      <span className="ql-zoom" hidden={!now}>
-        <span className="ql-zoom-level">{bar?.level}</span>
-        <button
-          type="button"
-          className="ql-zoom-button"
-          title={bar?.hint}
-          aria-label={bar?.hint}
-          onClick={() => onZoom?.()}
-        >
-          {bar?.label}
-        </button>
-      </span>
+      {now && picture ? (
+        <PictureZoom state={now} adjust={adjust} />
+      ) : (
+        <span className="ql-zoom" hidden={!now}>
+          <span className="ql-zoom-level">{bar?.level}</span>
+          <button
+            type="button"
+            className="ql-zoom-button"
+            title={bar?.hint}
+            aria-label={bar?.hint}
+            onClick={() => onZoom?.()}
+          >
+            {bar?.label}
+          </button>
+        </span>
+      )}
     </footer>
   )
 }
@@ -451,6 +505,7 @@ function LookBody({ view, token, onImage, onImageGone, onPages, onZoomable, onZo
     <Preview
       key={idOf(d)}
       data={d}
+      uploadUrl={top.kind === 'file' ? top.gallery?.items[top.gallery.index]?.uploadUrl : undefined}
       mode={view.mode}
       htmlTicket={view.htmlTicket}
       token={token}
@@ -493,7 +548,7 @@ export function QuickLook({ engine }: { engine: QuickLookEngine }) {
       if (!previous) refs.win.current?.focus({ preventScroll: true })
       return
     }
-    if (previous && body && previous.report.top === view.top && !view.hidden) {
+    if (previous && body && previous.report?.top === view.top && !view.hidden) {
       reportImages(body, view.top?.key)[previous.origin]?.focus({ preventScroll: true })
       return
     }
@@ -540,6 +595,7 @@ export function QuickLook({ engine }: { engine: QuickLookEngine }) {
         selectImage: engine.selectImage,
         search: query => engine.nav.search(query),
         upgrade: engine.upgrade,
+        adjustZoom: engine.adjustZoom,
         zoom: engine.toggleZoom,
       }}
     />,

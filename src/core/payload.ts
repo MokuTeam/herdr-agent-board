@@ -228,8 +228,8 @@ export interface BoardPayload {
   threads?: ThreadsPayload
   /** Watches are on (#486, config.json's `watches`), for Settings' switch (#596): absent while off. */
   watches?: true
-  /** Sub-lanes are on (#1251, config.json's `subLanes`): absent while off. */
-  subLanes?: true
+  /** True when enabled, false for an explicit opt-out. Absent until the first part. */
+  subLanes?: boolean
   /** The away journal's strip and the last return (#489), only while config.json has `journal`. */
   journal?: JournalPayload
   /**
@@ -317,6 +317,7 @@ export interface MasterFlagsPayload {
   todos?: { agents: boolean; autoClose?: true }
   decisions?: { defaults: boolean }
   presenceMode?: string
+  subLanesDisabled?: true
   /** The master holds a closed profile's sessions to their own (#1642). */
   closedRule?: true
   /** This computer's closed profiles the master leaves open. */

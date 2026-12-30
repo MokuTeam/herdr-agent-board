@@ -130,12 +130,10 @@ export interface SettingsNow {
   defaultsRunning?: number | undefined
   /** The journal is on but journal.db did not open: what went wrong, shown in place of its line. */
   journalError?: string | undefined
-  /** Sub-lanes on (#1251, the payload's `subLanes`); none given: no item (another device's page). */
-  subLanes?: boolean | undefined
 }
 
 /** The features Settings switches on and off by themselves (#596). */
-export const FEATURE_SWITCHES = ['watches', 'decisions', 'journal', 'subLanes'] as const
+export const FEATURE_SWITCHES = ['watches', 'decisions', 'journal'] as const
 export type FeatureSwitch = (typeof FEATURE_SWITCHES)[number]
 const isFeatureSwitch = (v: unknown): v is FeatureSwitch => FEATURE_SWITCHES.includes(v as FeatureSwitch)
 
@@ -225,7 +223,6 @@ function featureItems(now: SettingsNow, edit: { disabled?: boolean; reason?: str
     ...switchItem(now, edit, 'journal', now.journal, {
       note: now.journal && now.journalError ? t('set.journal.error', { error: now.journalError }) : undefined,
     }),
-    ...switchItem(now, edit, 'subLanes', now.subLanes),
   ]
 }
 

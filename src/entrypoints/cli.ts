@@ -1,3 +1,4 @@
+import { blocked, resumeArgs, scope, unavailable } from '../core/agent-policy.ts'
 // `board`: how agents keep their card current. Prints one line, so a call costs next to nothing.
 //   board                    show this session's card
 //   board cat <id> [title]   set the category (lane); a new id with a title is added to the config
@@ -1300,7 +1301,9 @@ async function sendOnce(
         } catch {}
       }
       const paths = stated.items.map(i => i.abs)
-      if (sameDevice) {
+      // Only the master knows whether this recipient can take the message now. A held
+      // attachment must survive a move of its source, even on the sender's own node.
+      if (sameDevice && !config.codexOnly) {
         argv = [...(urgent ? ['--now'] : []), '--', to, A.appendSendFiles(message, paths)]
       } else {
         const msgErr = A.checkSendFilesMessage(message)
@@ -1359,7 +1362,9 @@ async function sendOnce(
   let plan = make(message)
   if ('error' in plan) return { code: 1, out: [], err: [plan.error] }
   let attachments: string[] | undefined
-  if (files.length && toItem(body, plan.target.key)?.closed) {
+  const recipientItem = config.codexOnly ? toItem(body, plan.target.key) : undefined
+  const held = blocked(scope(config), plan.target.agent, recipientItem)
+  if (files.length && (held || toItem(body, plan.target.key)?.closed)) {
     const msgErr = A.checkSendFilesMessage(message)
     if (msgErr) return { code: 1, out: [], err: [msgErr] }
     try {
@@ -1402,6 +1407,10 @@ async function sendOnce(
   const recipient = plan.target.key
   // The one answering an address hears nothing of who it was; one writing to a closed session, that it is.
   const sent = answers ? () => 'ok · reply queued' : (line: string) => line + closedWarning(body, recipient, s.key)
+  if (held) {
+    addEntry(plan.entry)
+    return { code: 0, out: [sent(`${unavailable} Message held.`)], err: [] }
+  }
   if (urgent && !answers) {
     const [{ deliverUrgent }, { promptOf }] = await Promise.all([
       import('../adapters/send-urgent.ts'),
@@ -3188,6 +3197,16 @@ async function resume(): Promise<void> {
     env: process.env,
     home: homedir(),
   }
+  if (cfg.codexOnly) {
+    const profile = resumeProfileOf(input).profile
+    const card = readCard(o.session)
+    if (
+      !card ||
+      card.profile !== profile?.id ||
+      blocked(scope(cfg), 'claude', { profile: profile?.id, closed: profile?.closed, category: card.category })
+    )
+      throw new Error(unavailable)
+  }
   const dir = resumeProfileOf(input).dir ?? resolveProfileDir(process.env.CLAUDE_CONFIG_DIR, input.home)
   const home = createClaudeHome(dir)
   // As on the card, the status line knows about a model change even before the next reply.
@@ -3387,6 +3406,7 @@ async function sessionNames(): Promise<Map<string, string>> {
  * session files and resumed with `pi --session <file>`. Exits with pi's code.
  */
 async function resumePi(): Promise<void> {
+  if (cfg.codexOnly) throw new Error(unavailable)
   const id = parsePiResume(rest).toLowerCase()
   await resumableHere(id, WAKE_INSTEAD)
   const sleeper = Object.values(peekPiSleepers()).find(s => piSessionId(s.session).toLowerCase() === id)
@@ -3411,6 +3431,7 @@ async function resumePi(): Promise<void> {
  * Exits with `agy`'s code.
  */
 async function resumeAgy(): Promise<void> {
+  if (cfg.codexOnly) throw new Error(unavailable)
   const { session: id, model } = parseAgyResumeArgs(rest)
   await resumableHere(id, spawnInstead(id, '--agent agy '))
   const lower = id.toLowerCase()
@@ -3458,7 +3479,7 @@ async function resumeCodex(): Promise<void> {
   const cwd = rawCwd && statSync(rawCwd, { throwIfNoEntry: false })?.isDirectory() ? rawCwd : undefined
   const command = codexCommand(cfg.launch?.codex)
   const [program = CODEX_AGENT, ...options] = command
-  const argv = [...options, ...(await codexStartArgs(command)), 'resume', id.toLowerCase()]
+  const argv = [...options, ...(await codexStartArgs(command)), ...resumeArgs(cfg.codexOnly, id)]
   const home = codexHomeOf(transcript)
   ;(await import('../adapters/codex-hooks.ts')).trustOwnCodexHooks(home, console.error)
   // The node's env file, as at its start (#1593), the session's own home after it.
@@ -6150,7 +6171,7 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
       } else {
         allItems = await sessions()
       }
-      return findNotifyTarget(allItems, word, own)
+      return findNotifyTarget(allItems, word, own, scope(c))
     },
     sessionAgent: async key => {
       const { parseNodeKey } = await import('../core/node-key.ts')
@@ -6280,7 +6301,7 @@ async function threadContext(c: typeof cfg = cfg): Promise<ThreadCmdContext> {
       return item ? handedParty(item, word) : null
     },
     findNotify: async word =>
-      (await import('../services/work-threads.ts')).findNotifyTarget(await closedItems(view), word),
+      (await import('../services/work-threads.ts')).findNotifyTarget(await closedItems(view), word, '', scope(cfg)),
   }
 }
 

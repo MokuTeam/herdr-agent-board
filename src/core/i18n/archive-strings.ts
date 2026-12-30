@@ -95,6 +95,12 @@ export const ARCHIVE_STRINGS: Record<Lang, Record<string, string | string[]>> = 
     'archive.removeHint':
       'Remove from the archive: the record, its card and its reminders go. Claude keeps the conversation',
     'archive.by': 'by {name}',
+    'archive.left': '“{name}” left the board by itself; it is in the archive, Return brings it back',
+    'archive.leftMany': [
+      '{n} session left the board by itself; it is in the archive',
+      '{n} sessions left the board by themselves; they are in the archive',
+    ],
+    'archive.leftRow': 'left the board by itself',
     'archive.missing': 'Not shown: the archive on {names} (no answer)',
     'archive.missingOld': 'Not shown: the archive on {names} (the board there is too old)',
     'archive.missingUnread': 'Not shown: the archive on {names} (could not be read)',
@@ -226,6 +232,13 @@ export const ARCHIVE_STRINGS: Record<Lang, Record<string, string | string[]>> = 
     'archive.removeConfirm': 'Убрать?',
     'archive.removeHint': 'Убрать из архива: запись, карточка и напоминания удалятся. Переписку хранит Claude',
     'archive.by': 'убрала {name}',
+    'archive.left': '«{name}» сама пропала с доски; она в архиве, «Вернуть» её вернёт',
+    'archive.leftMany': [
+      '{n} сессия сама пропала с доски; она в архиве',
+      '{n} сессии сами пропали с доски; они в архиве',
+      '{n} сессий сами пропали с доски; они в архиве',
+    ],
+    'archive.leftRow': 'сама пропала с доски',
     'archive.missing': 'Не показан архив с {names} (нет ответа)',
     'archive.missingOld': 'Не показан архив с {names} (доска там старой версии)',
     'archive.missingUnread': 'Не показан архив с {names} (не удалось прочитать)',

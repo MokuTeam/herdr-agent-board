@@ -37,7 +37,7 @@ export interface AgyHome {
   readonly root: string
   transcriptPath(session: string | null): string | null
   conversationDbPath(session: string | null): string | null
-  userInputAt(session: string, digest: string, since?: number): number | undefined
+  userInputAt(session: string, digest: string, since?: number, until?: number): number | undefined
   /** In picker mode only a final 1.6.0 quota error in this turn counts, even before a Stop hook. */
   turnOutcome(session: string, startStep: number, mode?: 'picker'): AgyTurnOutcome | undefined
   hasConversation(session: string | null): boolean
@@ -247,7 +247,7 @@ export function createAgyHome(root = defaultAgyRoot(), clock = Date.now): AgyHom
     return factsByDb.get(path)
   }
 
-  function userInputAt(session: string, digest: string, since = 0): number | undefined {
+  function userInputAt(session: string, digest: string, since = 0, until = Infinity): number | undefined {
     const path = conversationDbPath(session)
     if (!path || rootSession(session, true) !== session) return
     try {
@@ -264,6 +264,7 @@ export function createAgyHome(root = defaultAgyRoot(), clock = Date.now): AgyHom
         if (
           at !== null &&
           at >= since &&
+          at < until &&
           content.kind === 'user' &&
           createHash('sha256').update(content.text).digest('hex') === digest
         )

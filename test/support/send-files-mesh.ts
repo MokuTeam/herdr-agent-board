@@ -38,7 +38,7 @@ function herdrOf(box: Sandbox, panes: FakePane[]): void {
 
 export const cli = (box: Sandbox, args: string[]) => box.run('cli', { args, env: {} }).exited
 
-export function readSchedule(box: Sandbox): { id: string; key: string; text: string }[] {
+export function readSchedule(box: Sandbox): { id: string; key: string; text: string; attachments?: string[] }[] {
   const dir = join(stateFolder(box), 'schedule')
   if (!existsSync(dir)) return []
   return readdirSync(dir)
@@ -56,11 +56,12 @@ export function uploadedPathsFromText(text: string): string[] {
     .filter(Boolean)
 }
 
-export async function setupMesh() {
+export async function setupMesh(restricted = false) {
+  const policy = restricted ? { codexOnly: {} } : {}
   const pair = await nodePair({
     count: 2,
     env: ENV,
-    masterCfg: { threads: true, scheduleTickSec: 600 },
+    masterCfg: { ...policy, threads: true, scheduleTickSec: 600 },
     panes: (id, box) =>
       id === 'server-1'
         ? [
@@ -82,6 +83,7 @@ export async function setupMesh() {
     { pane_id: 'p2', agent: 'claude', agent_session: { value: S2 }, agent_status: 'idle', cwd: node2.box.dir },
   ])
   writeConfig(node1.box, {
+    ...policy,
     language: 'en',
     port: portOf(node1.url),
     node: { id: node1.id, port: node1.doorPort, workRoot: node1.box.dir },
@@ -91,7 +93,7 @@ export async function setupMesh() {
     port: portOf(node2.url),
     node: { id: node2.id, port: node2.doorPort, workRoot: node2.box.dir },
   })
-  writeConfig(pair.master.box, { language: 'en', port: portOf(pair.master.url), threads: true })
+  writeConfig(pair.master.box, { ...policy, language: 'en', port: portOf(pair.master.url), threads: true })
   await pair.waitDevice(node1.id, d => d.link?.state === 'online', 10_000)
   await pair.waitDevice(node2.id, d => d.link?.state === 'online', 10_000)
   for (const [box, sid] of [

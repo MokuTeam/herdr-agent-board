@@ -780,3 +780,164 @@ test('a Codex that wakes to the question about its hooks waits for the owner: no
     expect(w.io.calls.slice(asked).filter(a => /^send/.test(a[1] ?? ''))).toEqual([])
   }
 })
+
+/** Codex takes /exit and is out of its pane only `ms` later, its shell free or behind `busy` another program. */
+function slowExit(w: ReturnType<typeof world>, ms: number, then: 'free' | 'busy' | 'closed' = 'free') {
+  const wait = w.deps.sleep
+  let gone = Number.POSITIVE_INFINITY
+  const back = { agent: w.pane.agent, agent_session: w.pane.agent_session }
+  w.io.on(
+    a => a[0] === 'agent' && a[1] === 'prompt' && a[3] === '/exit',
+    () => {
+      Object.assign(w.pane, back, { agent_status: 'idle' })
+      w.io.busy.add(PANE)
+      gone = w.clock.now + ms
+    },
+  )
+  const pass = () => {
+    if (w.clock.now < gone) return
+    gone = Number.POSITIVE_INFINITY
+    w.pane.agent = null
+    w.pane.agent_session = null
+    delete w.pane.agent_status
+    if (then === 'free') w.io.busy.delete(PANE)
+    if (then === 'closed') w.io.panes.splice(w.io.panes.indexOf(w.pane), 1)
+  }
+  w.deps.sleep = async n => {
+    await wait?.(n)
+    pass()
+  }
+  return pass
+}
+
+test('#1726 a Codex gone from a pane whose shell is not free sleeps: its record stays, no line is typed, it wakes in a tab', async () => {
+  const w = world()
+  slowExit(w, 1000, 'busy')
+  const engine = createWakeEngine(w.deps)
+  expect(await engine.sleep(ID)).toMatchObject({ ok: true, pane: PANE, name: label })
+  expect(await engine.sleepingAll()).toMatchObject([{ agent: 'codex', session: ID, pane: PANE, cwd }])
+  expect(w.io.calls.filter(a => a[1] === 'send-text')).toEqual([])
+  expect(Object.keys(JSON.parse(readFileSync(w.file, 'utf8')))).toEqual([ID])
+  expect(await engine.wake(ID)).toMatchObject({ ok: true, pane: 'w5:p10' })
+  expect(JSON.parse(readFileSync(w.file, 'utf8'))).toEqual({})
+})
+
+test('#1726 a Codex whose pane closes on its exit sleeps', async () => {
+  const w = world()
+  slowExit(w, 1000, 'closed')
+  const engine = createWakeEngine(w.deps)
+  expect(await engine.sleep(ID)).toMatchObject({ ok: true, name: label })
+  expect(await engine.sleepingAll()).toMatchObject([{ agent: 'codex', session: ID, pane: '' }])
+})
+
+for (const then of ['free', 'busy', 'closed'] as const)
+  test(`#1726 a Codex that leaves after the wait for its exit is asleep from then on (${then})`, async () => {
+    const w = world()
+    w.io.panes.push({ pane_id: 'w5:p1', workspace_id: 'w5', cwd })
+    const pass = slowExit(w, 40_000, then)
+    const engine = createWakeEngine(w.deps)
+    const refused = `${label} did not go to sleep (Codex did not exit)`
+    expect(await engine.sleep(ID)).toEqual({ ok: false, error: refused })
+    expect(await engine.sleepingAll()).toEqual([])
+    w.clock.now += 40_000
+    pass()
+    await engine.reapRound()
+    const at = then === 'closed' ? '' : PANE
+    expect(await engine.sleepingAll()).toMatchObject([{ agent: 'codex', session: ID, pane: at, cwd }])
+    expect(Object.keys(JSON.parse(readFileSync(w.file, 'utf8')))).toEqual([ID])
+    expect(w.log.at(-1)).toBe(`${label} (codex) left ${PANE} after the wait for its exit: asleep`)
+    expect(await engine.wake(ID)).toMatchObject({ ok: true })
+  })
+
+test('#1726 a Codex that stays up keeps no record, and its user quitting it later is no sleep', async () => {
+  const w = world()
+  const pass = slowExit(w, 3_600_000)
+  w.deps.settings = () => wakeConfig({ enabled: true })
+  const engine = createWakeEngine(w.deps)
+  expect(await engine.sleep(ID)).toMatchObject({ ok: false })
+  await engine.reapRound()
+  expect(await engine.sleepingAll()).toEqual([])
+  w.clock.now += 3_600_000
+  await engine.sleepingAll()
+  pass()
+  await engine.reapRound()
+  expect(await engine.sleepingAll()).toEqual([])
+  expect(JSON.parse(readFileSync(w.file, 'utf8'))).toEqual({})
+})
+
+test('#1726 a second try refused before its /exit keeps waiting for the first one to leave', async () => {
+  const w = world()
+  const pass = slowExit(w, 40_000)
+  const engine = createWakeEngine(w.deps)
+  expect(await engine.sleep(ID)).toMatchObject({ ok: false })
+  w.io.inputBoxes[PANE] = ''
+  expect(await engine.sleep(ID)).toMatchObject({ ok: false })
+  w.clock.now += 40_000
+  pass()
+  await engine.reapRound()
+  expect(await engine.sleepingAll()).toMatchObject([{ agent: 'codex', session: ID }])
+})
+
+test('#1726 herdr failing while Codex leaves does not lose it', async () => {
+  const w = world()
+  const pass = slowExit(w, 5000)
+  const read = w.io.pane
+  const engine = createWakeEngine(w.deps)
+  const start = w.clock.now
+  w.io.pane = async (...a) => {
+    if (w.clock.now > start) throw new Error('herdr timed out')
+    return read(...a)
+  }
+  await expect(engine.sleep(ID)).rejects.toThrow('herdr timed out')
+  w.io.pane = read
+  w.clock.now += 5000
+  pass()
+  await engine.reapRound()
+  expect(await engine.sleepingAll()).toMatchObject([{ agent: 'codex', session: ID }])
+})
+
+test('#1726 a herdr that shows no pane while it starts over puts no running Codex to sleep', async () => {
+  const w = world()
+  slowExit(w, 3_600_000)
+  w.deps.settings = () => wakeConfig({ enabled: true })
+  const engine = createWakeEngine(w.deps)
+  expect(await engine.sleep(ID)).toMatchObject({ ok: false })
+  w.io.panes.splice(0)
+  await engine.sleep('nobody')
+  expect(await engine.sleepingAll()).toEqual([])
+  w.io.panes.push(w.pane)
+  await engine.sleep('nobody')
+  expect(await engine.sleepingAll()).toEqual([])
+})
+
+test('#1726 another terminal in a pane of the same id does not get the label', async () => {
+  const w = world()
+  w.pane.terminal_id = 'term-1'
+  const pass = slowExit(w, 40_000)
+  const engine = createWakeEngine(w.deps)
+  expect(await engine.sleep(ID)).toMatchObject({ ok: false })
+  w.clock.now += 40_000
+  pass()
+  w.pane.terminal_id = 'term-2'
+  await engine.sleep('nobody')
+  expect(await engine.sleepingAll()).toMatchObject([{ agent: 'codex', session: ID }])
+  expect(w.io.calls.filter(a => a[1] === 'rename')).toEqual([])
+})
+
+for (const [what, went] of [
+  ['works on', { agent_status: 'working' }],
+  ['goes on to another session', { agent_session: { value: '18fb0773-7c19-4e3d-8e9b-ceadaef29211' } }],
+] as const)
+  test(`#1726 a Codex that ${what} after the refusal and is quit by its user is no sleep`, async () => {
+    const w = world()
+    const pass = slowExit(w, 60_000)
+    w.deps.settings = () => wakeConfig({ enabled: true })
+    const engine = createWakeEngine(w.deps)
+    expect(await engine.sleep(ID)).toMatchObject({ ok: false })
+    Object.assign(w.pane, went)
+    await engine.sleep('nobody')
+    w.clock.now += 60_000
+    pass()
+    await engine.sleep('nobody')
+    expect(await engine.sleepingAll()).toEqual([])
+  })

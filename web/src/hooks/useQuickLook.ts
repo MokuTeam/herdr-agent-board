@@ -21,6 +21,7 @@ import {
   type LookView,
   type QuickLookNav,
   quickLookNav,
+  type ReportGallery,
 } from '../models/quick-look.ts'
 import { reducedMotion, Spring } from '../models/spring.ts'
 import type { ZoomState } from '../models/zoom.ts'
@@ -80,6 +81,7 @@ export interface QuickLookEngine {
   /** That viewer is no longer drawn: its zoom goes. */
   zoomGone(el: Element): void
   /** The footer's button: in to 100% from fit, else back to fit. */
+  adjustZoom(by: -1 | 0 | 1): void
   toggleZoom(): void
   /** A key, before the page's own: Esc closes it, Backspace or Alt+← walks back, + − 0 and the arrows zoom. */
   keydown(e: LookKey): void
@@ -107,7 +109,7 @@ export interface QuickLook {
   isOpen(): boolean
   /** A file or folder at `line`, grown from `from`. */
   look(
-    target: { path: string; line?: number | null | undefined; key?: string | undefined },
+    target: { path: string; gallery?: ReportGallery; line?: number | null | undefined; key?: string | undefined },
     from?: Element | null,
   ): void
   /** The checkout changes of a session's folder. */
@@ -260,12 +262,15 @@ export function quickLookEngine(deps: EngineDeps): QuickLook {
 
   function close(): void {
     const v = nav.view()
-    if (v.top?.kind === 'file' && v.top.gallery) {
+    if (v.top?.kind === 'file' && v.top.gallery?.report) {
       back()
       return
     }
     const win = refs.win.current
     if (v.hidden || v.closing || !win) return
+    // A new entry may have scrolled the thread to its end while the gallery was open.
+    if (v.top?.kind === 'file' && v.top.gallery && origin?.isConnected)
+      origin.scrollIntoView({ block: 'nearest', inline: 'nearest' })
     from = measureFrom(win, origin)
     nav.closing()
     motion.to(0, { damping: 1, response: 0.26 })
@@ -375,6 +380,7 @@ export function quickLookEngine(deps: EngineDeps): QuickLook {
     zoomGone(el) {
       if (zoom?.el === el) dropZoom()
     },
+    adjustZoom: by => zoom?.control.adjust?.(by),
     toggleZoom: () => zoom?.control.toggle(),
     keydown(e) {
       // Taken before the page's own keys: Esc here must not close the session sheet as well.
@@ -414,9 +420,15 @@ export function quickLookEngine(deps: EngineDeps): QuickLook {
     open: false,
     isOpen,
     look(target, el) {
-      if (target.path)
+      if (target.path || target.gallery)
         lookAt(
-          { kind: 'file', path: target.path, line: target.line ?? null, ...(target.key && { key: target.key }) },
+          {
+            kind: 'file',
+            ...(target.gallery && { gallery: target.gallery }),
+            path: target.path,
+            line: target.line ?? null,
+            ...(target.key && { key: target.key }),
+          },
           el,
         )
     },

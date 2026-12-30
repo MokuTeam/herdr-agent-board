@@ -40,6 +40,7 @@ import {
 
 /** What the zoom reads of a key press. */
 export interface ZoomKey {
+  code?: string
   key: string
   altKey: boolean
   ctrlKey: boolean
@@ -50,7 +51,8 @@ export interface ZoomKey {
 export interface ImageZoom {
   /** The zoom keys; true when the key was one of them. */
   key(e: ZoomKey): boolean
-  /** The footer's button: in from fit around the middle, else back to fit. */
+  /** Image-only fine steps around the centre, or zero to fit. */
+  adjust?(by: -1 | 0 | 1): void
   toggle(): void
   destroy(): void
 }
@@ -368,7 +370,7 @@ export function zoomImage(
         view = goal = next(base)
         paint()
       }
-      if (e.ctrlKey) {
+      if (e.ctrlKey || e.metaKey) {
         const { factor, notch } = wheelZoom(e)
         return step(notch, v => zoomTo(v, v.s * factor, p, size, room))
       }
@@ -421,15 +423,21 @@ export function zoomImage(
       if (!stage.isConnected || e.altKey || gesture) return false
       const lim = limits()
       const k = e.key
-      if (k === '+' || k === '=') animate(zoomTo(goal, stepScale(goal.s, 1, lim), middle(), size, room), 0.3)
-      else if (k === '-' || k === '_') animate(zoomTo(goal, stepScale(goal.s, -1, lim), middle(), size, room), 0.3)
-      else if (k === '0') animate(fitView(size, room), 0.4)
+      if (k === '+' || k === '=' || e.code === 'Equal')
+        animate(zoomTo(goal, stepScale(goal.s, 1, lim), middle(), size, room), 0.3)
+      else if (k === '-' || k === '_' || e.code === 'Minus')
+        animate(zoomTo(goal, stepScale(goal.s, -1, lim), middle(), size, room), 0.3)
+      else if (k === '0' || (e.code === 'Digit0' && !e.shiftKey)) animate(fitView(size, room), 0.4)
       else if (/^Arrow/.test(k) && !e.ctrlKey && !e.metaKey && !e.shiftKey && !atFit(goal.s, lim.fit)) {
         const dx = k === 'ArrowLeft' ? -1 : k === 'ArrowRight' ? 1 : 0
         const dy = k === 'ArrowUp' ? -1 : k === 'ArrowDown' ? 1 : 0
         animate(clampView({ ...goal, x: goal.x - dx * room.w * 0.2, y: goal.y - dy * room.h * 0.2 }, size, room), 0.3)
       } else return false
       return true
+    },
+    adjust(by) {
+      if (gesture || !stage.isConnected) return
+      animate(by === 0 ? fitView(size, room) : zoomTo(goal, goal.s * 1.1 ** by, middle(), size, room), 0.3)
     },
     toggle: () => animate(toggleView(goal, middle(), size, room), 0.42),
     destroy() {

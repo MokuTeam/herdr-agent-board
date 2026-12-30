@@ -157,3 +157,26 @@ test('pinned categories stay visible across picks and reloads without joining th
     { id: 'rose', title: 'rose', n: 1, color: '#123456', alwaysShow: true },
   ])
 })
+
+test('a picked project frames its parts in either layout, including grouped projects and pins', () => {
+  const parts = Array.from({ length: 13 }, (_, i) => lane(`p${i}`))
+  const cards = parts.map(s => item({ key: s.id, category: 'fir', subLane: s.id }))
+  for (const project of [lane('fir'), lane('fir', 'Forest'), { ...lane('fir', 'Forest'), alwaysShow: true }]) {
+    const cats = [{ ...project, subLanes: parts }, lane('oak', 'Forest')]
+    const tabs = (picked: string[]) => laneOptions(cats, cards, picked, of, translator('en'), it => it.subLane ?? '')
+    expect(tabs([]).some(o => o.memberOf === 'fir')).toBe(false)
+    for (const picked of [['fir'], ['fir/p12']]) {
+      const options = tabs(picked)
+      expect(options.filter(o => o.memberOf === 'fir')).toHaveLength(13)
+      for (const twoRows of [true, false]) {
+        const nodes = renderInBoard(
+          <Lanes options={options} picked={picked} twoRows={twoRows} onPick={() => {}} />,
+          board(),
+        )
+        const frames = findAll(nodes, n => hasClass(n, twoRows ? 'lane-lower' : 'lane-frame'))
+        expect(findAll(frames, n => n.attrs.get('data-id')?.startsWith('fir/') === true)).toHaveLength(13)
+        expect(findAll(nodes, n => n.attrs.get('data-id') === 'fir')).toHaveLength(1)
+      }
+    }
+  }
+})

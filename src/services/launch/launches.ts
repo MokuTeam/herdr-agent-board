@@ -11,6 +11,7 @@ import { isRecord } from '../../adapters/json-store.ts'
 import { pace } from '../../adapters/pacing.ts'
 import { findCommand } from '../../adapters/setup-facts.ts'
 import { linkSpawn } from '../../adapters/spawn-ledger.ts'
+import { blocked, defaultModel, scope, unavailable } from '../../core/agent-policy.ts'
 import { isAgyItem } from '../../core/agy.ts'
 import { CODEX_AGENT, isCodexSession } from '../../core/codex.ts'
 import { t } from '../../core/lang.ts'
@@ -390,6 +391,13 @@ export function createLaunches({
       const missing = await projectFolders(localNode).cwd(null)
       if (!missing.ok) return { ok: false, field: 'cwd', error: missing.why }
     }
+    const restriction = scope(deps.cfg)
+    const fresh = !resume && !fork && !sessionId && !node?.exactSession && !codexFork && !agyFork
+    if (restriction && isRecord(body) && fresh) {
+      const isolated = body.profile && body.profile === restriction.isolatedProfile
+      const kind = body.agent || (isolated ? CLAUDE_AGENT : CODEX_AGENT)
+      if (kind === CODEX_AGENT) body = { ...body, agent: kind, model: body.model || defaultModel }
+    }
     const r = await checkRequest(body, {
       // A node's start runs in its master's lane, and an agent's --lane may name any lane id (#903).
       categories: node || !byHand ? null : categories,
@@ -423,6 +431,20 @@ export function createLaunches({
         origin && { remote: origin.device, anyPin: true, ...(origin.nodeProfile && { nodeProfile: true }) }),
     })
     if (!r.ok) return r
+    if (restriction) {
+      const l = r.launch
+      if (
+        l.agent !== CODEX_AGENT &&
+        blocked(restriction, l.agent, {
+          profile: l.profile,
+          category: l.category,
+          closed: deps.profiles().list.some(p => p.id === l.profile && p.closed),
+          device: l.remote ?? (l.pin ? ('device' in l.pin ? l.pin.device : null) : undefined),
+        })
+      )
+        return { ok: false, field: 'agent', error: unavailable }
+      if (fresh && l.agent === CODEX_AGENT && l.model === defaultModel) l.effort ??= 'low'
+    }
     if (strict && !placing) {
       const policy = projectFolders(localNode)
       const checked = r.launch.newFolder ? await policy.newProject(r.launch.cwd) : await policy.cwd(r.launch.cwd)
@@ -923,7 +945,7 @@ export function createLaunches({
       launcher: launcher.describe(),
       agents,
       ...(agents.some(agent => agent.id === CODEX_AGENT) && { codexModels: await cachedCodexModels() }),
-      agent: defaultAgent(cfg.launch, () => agents),
+      agent: cfg.codexOnly ? CODEX_AGENT : defaultAgent(cfg.launch, () => agents),
       workspaces,
       focused,
       board: (cfg.placement ?? 'workspace') === 'workspace' ? (cfg.workspace ?? 'Board') : '',
