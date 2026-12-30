@@ -506,7 +506,7 @@ test('a frame keeps the last picked lane, measures its edges and offers separate
   await draw(['Bay'])
   expect(visible()).toEqual(options.map(o => o.id))
   const tabs = need('.lane-frame').querySelectorAll('[data-id]')
-  expect(tabs[0]?.getAttribute('aria-label')).toContain('Parent lane')
+  expect(tabs[0]?.getAttribute('aria-label')).toContain('Group')
   expect(tabs[3]?.getAttribute('aria-label')).toContain('Category')
   // Three top-level controls, 6 x 90px of tabs, two gaps and 6px of frame.
   await resizeLanes(550)

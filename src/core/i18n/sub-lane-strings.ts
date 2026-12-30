@@ -1,4 +1,4 @@
-// Parts on the web page. The lane/sub address stays the same.
+// Sub-lanes on the web page. The lane/sub address stays the same.
 import type { Lang } from '../types.ts'
 
 export const SUB_LANE_STRINGS: Record<Lang, Record<string, string | string[]>> = {
@@ -26,29 +26,29 @@ export const SUB_LANE_STRINGS: Record<Lang, Record<string, string | string[]>> =
     'sub.pathOther': 'Already the folder of sub-lane {title}',
   },
   ru: {
-    'sub.addLabel': 'Добавить саблайн',
-    'sub.actions': 'Действия с саблайном «{title}»',
-    'sub.pick': 'Саблайн · {title}',
-    'sub.more': 'Другие саблайны «{title}»',
-    'sub.all': 'Все саблайны «{title}»',
+    'sub.addLabel': 'Добавить саблейн',
+    'sub.actions': 'Действия с саблейном «{title}»',
+    'sub.pick': 'Саблейн · {title}',
+    'sub.more': 'Другие саблейны «{title}»',
+    'sub.all': 'Все саблейны «{title}»',
     'cats.renameItem': 'Переименовать',
     'cats.folders': 'Папки',
     'cats.addProject': 'Добавить категорию',
     'sub.fold': 'Свернуть «{title}»',
     'sub.unfold': 'Развернуть «{title}»',
-    'sub.search': 'Очистите поиск, чтобы свернуть саблайн',
-    'sub.onlyIdle': 'Покажите все столбцы, чтобы свернуть саблайн',
-    'sub.open': 'Закройте панель сессии, чтобы свернуть саблайн',
-    'sub.delete': 'Удалить саблайн',
+    'sub.search': 'Очистите поиск, чтобы свернуть саблейн',
+    'sub.onlyIdle': 'Покажите все столбцы, чтобы свернуть саблейн',
+    'sub.open': 'Закройте панель сессии, чтобы свернуть саблейн',
+    'sub.delete': 'Удалить саблейн',
     'sub.confirmN': [
-      'Удалить? {n} сессия вернётся в проект',
-      'Удалить? {n} сессии вернутся в проект',
-      'Удалить? {n} сессий вернутся в проект',
+      'Удалить? {n} сессия вернётся в лейн',
+      'Удалить? {n} сессии вернутся в лейн',
+      'Удалить? {n} сессий вернутся в лейн',
     ],
-    'sub.deleted': 'Саблайн {title} удалён',
-    'sub.keep': 'Добавить в проект',
+    'sub.deleted': 'Саблейн {title} удалён',
+    'sub.keep': 'Добавить в лейн',
     'sub.pathAddLabel': 'Добавить папку в {title}',
-    'sub.pathLane': 'Это уже папка проекта',
-    'sub.pathOther': 'Это уже папка саблайна {title}',
+    'sub.pathLane': 'Это уже папка лейна',
+    'sub.pathOther': 'Это уже папка саблейна {title}',
   },
 }

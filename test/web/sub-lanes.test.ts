@@ -467,6 +467,11 @@ describe("Settings' switch", () => {
         expect(t(key, { n: 2, title: 'x' })).not.toBe(key)
         expect(t(key, { n: 2, title: 'x' })).not.toMatch(/[\u2013\u2014]/)
       }
-    expect(ru('sub.confirmN', { n: 5 })).toBe('Удалить? 5 сессий вернутся в проект')
+    expect(en('cat.group')).toBe('Group')
+    expect(ru('cat.group')).toBe('Группа')
+    expect(ru('sub.addLabel')).toBe('Добавить саблейн')
+    expect(ru('sub.keep')).toBe('Добавить в лейн')
+    expect(ru('sub.pathLane')).toBe('Это уже папка лейна')
+    expect(ru('sub.confirmN', { n: 5 })).toBe('Удалить? 5 сессий вернутся в лейн')
   })
 })

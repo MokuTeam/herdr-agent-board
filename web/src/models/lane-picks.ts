@@ -242,6 +242,14 @@ export function reconcileChoices(choices: LaneChoices, filter: LanePicks, catego
       const { lane, sub } = splitLane(p)
       return sub ? valid.get(lane)?.has(sub) : valid.has(lane)
     })
+    // Older pages stored only the active addresses. Import the valid ones
+    // in pick order, without replacing an explicit empty or newer choice.
+    for (const address of keep) {
+      const { lane, sub } = splitLane(address)
+      if (!sub || Object.hasOwn(choices, lane)) continue
+      changed ??= { ...choices }
+      changed[lane] = [...(Object.hasOwn(changed, lane) ? (changed[lane] ?? []) : []), sub]
+    }
     if (keep.length !== filter.length) picks = keep
   }
   const laneChoices = changed ?? choices

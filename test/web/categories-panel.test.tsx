@@ -572,7 +572,7 @@ test('The pin checkbox saves either choice and is only offered for main board ca
     const { world, el, posts } = liveRow({ ...proj, alwaysShow }, profileChoices(PROFILES))
     const box = el.querySelector('.cat-always input')
     if (!box) throw new Error('missing pin checkbox')
-    expect(el.querySelector('.cat-always')?.textContent).toContain('Pin in every view')
+    expect(el.querySelector('.cat-always')?.textContent).toContain('Pin: in view with any group')
     expect(box.checked).toBe(alwaysShow)
     box.checked = !alwaysShow
     await world.fire(box, 'click')

@@ -159,10 +159,8 @@ describe('SettingsPanel static rendering (#651)', () => {
       // Zero em or en dashes anywhere in the rendered text.
       const fullText = textOf(panel)
       const rows = byClass([panel], 'set-lane-rows')
-      expect(textOf(rows)).toContain(lang === 'en' ? 'Lane layout' : 'Расположение лейнов')
-      expect(textOf(rows)).toContain(
-        lang === 'en' ? 'Categories below parent lanes' : 'Категории под родительскими лейнами',
-      )
+      expect(textOf(rows)).toContain(lang === 'en' ? 'Groups and categories' : 'Группы и категории')
+      expect(textOf(rows)).toContain(lang === 'en' ? 'Categories below groups' : 'Категории под группами')
       expect(findAll([rows], el => el.tag === 'button').map(b => b.attrs.get('aria-pressed'))).toEqual([
         'true',
         'false',

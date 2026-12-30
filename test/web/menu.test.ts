@@ -358,8 +358,8 @@ test('stale herdr data grays what goes through herdr, with the reason once; offl
 test('the tab names the pin action and retains Show only when pinned', () => {
   const lane = { id: 'fog', title: 'Fog', color: '#bbaacc', configured: true }
   for (const [lang, pin, unpin] of [
-    ['en', 'Pin in every view', 'Unpin'],
-    ['ru', 'Закрепить во всех представлениях', 'Открепить'],
+    ['en', 'Pin: in view with any group', 'Unpin'],
+    ['ru', 'Закрепить: видно с любой группой', 'Открепить'],
   ] as const) {
     const ctx = { ...fresh, t: translator(lang), filter: ['fern'], tab: true }
     assert.equal(find(laneMenu(lane, ctx), 'alwaysShow')?.label, pin)

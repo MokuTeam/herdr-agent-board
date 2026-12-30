@@ -218,7 +218,7 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
 
   ru: {
     'launch.toolbarHint': 'Запустить новую сессию в herdr (Shift+N)',
-    'launch.inLane': 'Новая сессия в этой дорожке',
+    'launch.inLane': 'Новая сессия в этом лейне',
     'launch.here': 'Новая сессия здесь',
     'launch.hereHint': 'Ещё одна сессия в той же папке',
 
@@ -257,7 +257,7 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'launch.computer': 'Этот компьютер',
     'launch.noFolders': 'Папок внутри нет',
     'launch.why.card': 'эта карточка',
-    'launch.why.lane': 'папка дорожки',
+    'launch.why.lane': 'папка лейна',
     'launch.why.session': 'сессия на доске',
     'launch.why.recent': 'недавняя сессия',
 
@@ -342,7 +342,7 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'launch.err.commandValue': 'launch.command: в самой программе подстановок {…} быть не может',
     'launch.err.commandShell':
       'launch.command: cmd, .bat и .cmd запускателями не бывают (cmd.exe прочтёт значения как команды); нужна программа или скрипт, который она запускает, например pwsh -File',
-    'launch.err.category': 'На доске нет дорожки {id}',
+    'launch.err.category': 'На доске нет лейна {id}',
     'launch.err.agent': 'Доска не запускает здесь {id}',
     'launch.err.model': 'Это не имя модели: псевдоним вроде opus или sonnet или полное имя, одним словом',
     'launch.err.modelLong': 'Имя модели длиннее {max} символов',
@@ -388,7 +388,7 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'menu.newWorkspace': 'Новый workspace…',
     'menu.editCat': 'Править «{lane}»…',
     'menu.showOnly': 'Показать только «{lane}»',
-    'menu.showAll': 'Показать все дорожки',
+    'menu.showAll': 'Показать все лейны',
     'menu.cats': 'Категории…',
     'menu.search': 'Поиск',
     'menu.quickLook': 'Быстрый просмотр',

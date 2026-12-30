@@ -372,3 +372,45 @@ test('legacy manual picks survive a new parent key and rename, without transfer 
   enter('Wood', renamed)
   expect([...ui.filter]).toEqual(['b'])
 })
+
+test('old lane/sub filters seed only missing choices from visible addresses before leaving a parent', () => {
+  const cats = [
+    { ...lane('a', 'Work'), subLanes: [lane('draft'), lane('ready')] },
+    { ...lane('b', 'Work'), subLanes: [lane('draft')] },
+    lane('c', 'Away'),
+  ]
+  const settleNow = (ui: ReturnType<typeof initial>) =>
+    boardUi(ui, { type: 'settle', categories: cats, items: [], subLanes: true, now: 1 })
+  const stored = (values: Record<string, string>) => initialUi((key, fallback) => values[key] ?? fallback)
+  for (const ids of [['a/draft'], ['a/ready', 'a/draft'], ['a/draft', 'b/draft']]) {
+    const filter = ids.length === 1 ? (ids[0] ?? '') : JSON.stringify([...ids, 'a/deleted', 'denied/draft'])
+    const active = settleNow(initial(filter))
+    expect([...active.filter]).toEqual(ids)
+    const away = boardUi(active, { type: 'pickGroup', group: 'Away', categories: cats })
+    const back = settleNow(
+      stored({
+        'board.filter': lanesText(away.filter),
+        'board.laneChoices': JSON.stringify(away.laneChoices),
+        'board.parentChoices': JSON.stringify(away.parentChoices),
+      }),
+    )
+    for (const ui of [away, back]) {
+      const returned = boardUi(ui, { type: 'pickGroup', group: 'Work', categories: cats })
+      expect([...returned.filter]).toEqual(ids)
+      expect(returned.laneChoices.a).not.toContain('deleted')
+      expect(returned.laneChoices.denied).toBeUndefined()
+      expect(settleNow(returned).laneChoices).toBe(returned.laneChoices)
+    }
+  }
+  for (const saved of [[], ['ready']]) {
+    const ui = settleNow(stored({ 'board.filter': 'a/draft', 'board.laneChoices': JSON.stringify({ a: saved }) }))
+    expect(ui.laneChoices.a).toEqual(saved)
+    const away = boardUi(ui, { type: 'pickGroup', group: 'Away', categories: cats })
+    const back = boardUi(away, { type: 'pickGroup', group: 'Work', categories: cats })
+    expect([...back.filter]).toEqual(saved.length ? ['a/ready'] : ['a'])
+    expect(itemShown(back.filter, 'a', 'draft')).toBe(false)
+  }
+  const unavailable = settleNow(initial('["denied/draft","a/deleted"]'))
+  expect(unavailable.laneChoices).toEqual({})
+  expect(unavailable.parentChoices).toEqual({})
+})

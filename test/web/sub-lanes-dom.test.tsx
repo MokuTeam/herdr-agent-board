@@ -615,7 +615,7 @@ describe('the categories panel', () => {
     expect(page.one(`${source} .cat-settings`).hidden).toBe(false)
     await page.click(more)
     await key(page.one('.cat-actions button'), 'ArrowDown')
-    expect(document.activeElement?.textContent).toBe('Top level')
+    expect(document.activeElement?.textContent).toBe('No group')
     await page.click('.cat-actions button[aria-pressed="false"]')
     expect(sent(calls)).toEqual([['/api/categories', 'POST', '1', { op: 'move', id: 'acme', group: '', before: null }]])
     expect(page.one(source).closest('.cat-section')?.getAttribute('data-group')).toBe('Studio')
