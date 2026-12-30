@@ -34,6 +34,7 @@ const LONG_PRESS_MS = 450
 const LONG_PRESS_SLOP = 10
 
 export interface TeamMessageProps {
+  uploadKey?: string | undefined
   line: ThreadLine
   /** It opens its sender's group. */
   first: boolean
@@ -55,6 +56,7 @@ export interface TeamMessageProps {
 }
 
 export function TeamMessage({
+  uploadKey,
   line,
   first,
   last,
@@ -88,6 +90,7 @@ export function TeamMessage({
   }
   return (
     <div
+      data-upload-key={uploadKey}
       className={classNames(
         'team-msg',
         line.dir,

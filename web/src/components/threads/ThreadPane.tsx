@@ -580,6 +580,7 @@ function ThreadBody({ view, active = true, onOpen, onBack, files }: ThreadPanePr
                 <TeamMessage
                   key={e.id}
                   line={lineOf(e)}
+                  uploadKey={e.author.kind === 'session' ? e.author.key : undefined}
                   first={!same(prev)}
                   last={!same(next)}
                   named={false}

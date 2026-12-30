@@ -2,11 +2,14 @@
 // a gallery within the message. Other web links go to the default browser through the board
 // or fall back to a new tab (the terminal gets openUrl too).
 import { useEffect, useState } from 'react'
+import { parseNodeKey } from '../../../src/core/node-key.ts'
 import { safeName, UPLOAD_FILE_PATH } from '../../../src/core/upload-name.ts'
+import { api } from '../api/client.ts'
 import { filesApi, resolveThreadAttachment, threadAttachment } from '../api/files.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
 import type { ReportGallery } from '../models/quick-look.ts'
 import { remotePage } from '../models/remote-page.ts'
+import type { ThreadView } from '../models/work-threads.ts'
 import { boardLinkOf } from '../models/work-threads.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
 import { useLatest } from './useLatest.ts'
@@ -68,15 +71,49 @@ function uploadPicture(a: HTMLAnchorElement): boolean {
   }
 }
 
+function keyed(url: string, key: string): string {
+  const target = new URL(url)
+  target.searchParams.set('key', key)
+  return target.href
+}
+
+async function forwarded(url: string, ref: string): Promise<string> {
+  try {
+    const [thread, n] = ref.split('#')
+    if (!thread || !/^[a-z0-9-]+$/.test(thread)) return url
+    const local = await fetch(url)
+    await local.body?.cancel()
+    if (local.status !== 404) return url
+    const view = await api.get(`/api/threads/${thread}?full=1`, (v): v is ThreadView =>
+      Array.isArray((v as ThreadView)?.entries),
+    )
+    const entry = view.entries.find(e => e.n === Number(n))
+    const author = entry?.author
+    if (author?.kind === 'session' && parseNodeKey(author.key) && entry?.links?.some(l => l.url === url))
+      return keyed(url, author.key)
+  } catch {
+    // Missing permission, offline or invalid thread: never try another device.
+  }
+  return url
+}
+
 function messageGallery(a: HTMLAnchorElement): ReportGallery | null {
   const message = a.closest('.msg .md, .wt-scroll .team-msg .md')
   if (!message || !uploadPicture(a)) return null
   const links = Array.from(message.querySelectorAll<HTMLAnchorElement>('a.ext[href]')).filter(uploadPicture)
   const index = links.indexOf(a)
   if (index < 0) return null
+  const bubble = message.closest<HTMLElement>('.msg, .team-msg')
+  const key = bubble?.dataset.uploadKey
+  const hints = new Map<string, string>(JSON.parse(bubble?.dataset.uploadHints ?? '[]'))
   const items = links.map(link => {
     const label = link.textContent?.trim() || link.pathname
-    return { path: '', uploadUrl: link.href, label, caption: label }
+    const url = link.href
+    const item = { path: '', uploadUrl: url, label, caption: label }
+    if (new URL(url).searchParams.has('key')) return item
+    if (key && parseNodeKey(key)) return { ...item, uploadUrl: keyed(url, key) }
+    const ref = hints.get(url)
+    return ref ? { ...item, resolveUpload: () => forwarded(url, ref) } : item
   })
   return { items, index, origin: index }
 }

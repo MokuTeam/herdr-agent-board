@@ -526,3 +526,62 @@ test('three Markdown upload headings in one reply open at Б in both the session
     expect(calls).toEqual([])
   }
 })
+
+test('upload gallery uses the author node only for unqualified pictures in this message', async () => {
+  const { MessageText } = await import('../../web/src/components/sheet/MessageText.tsx')
+  const url = 'http://localhost/uploads/2026-12-30/a.webp'
+  const calls: unknown[] = []
+  const host = await mountLinks(
+    <div className="msg assistant" data-upload-key="@desk:pane-42">
+      <MessageText text={`[A](${url}) [B](${url}?key=%40other%3As)`} />
+    </div>,
+    { look: target => calls.push(target) },
+  )
+  host.querySelector<HTMLAnchorElement>('a.ext')?.click()
+  expect(calls[0]).toMatchObject({
+    gallery: { items: [{ uploadUrl: `${url}?key=%40desk%3Apane-42` }, { uploadUrl: `${url}?key=%40other%3As` }] },
+  })
+})
+
+test('a forwarded upload requires a local miss and the exact accessible thread link and author', async () => {
+  const url = 'http://localhost/uploads/2026-12-30/shot.png'
+  let resolveUpload: (() => Promise<string>) | undefined
+  const host = await mountLinks(
+    <div className="msg assistant" data-upload-hints={JSON.stringify([[url, 'demo-1#3']])}>
+      <div className="md">
+        <a className="ext" href={url}>
+          Shot
+        </a>
+      </div>
+    </div>,
+    {
+      look: target => {
+        resolveUpload = (target as unknown as { gallery: { items: { resolveUpload: () => Promise<string> }[] } })
+          .gallery.items[0]?.resolveUpload
+      },
+    },
+  )
+  host.querySelector<HTMLAnchorElement>('a.ext')?.click()
+  if (!resolveUpload) throw new Error('missing resolver')
+  for (const [status, threadStatus, link, n, key, expected] of [
+    [404, 200, url, 3, '@desk:pane-42', true],
+    [403, 200, url, 3, '@desk:pane-42', false],
+    [200, 200, url, 3, '@desk:pane-42', false],
+    [404, 403, url, 3, '@desk:pane-42', false],
+    [404, 200, `${url}2`, 3, '@desk:pane-42', false],
+    [404, 200, url, 4, '@desk:pane-42', false],
+    [404, 200, url, 3, 'local', false],
+  ] as const) {
+    const requests: string[] = []
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      requests.push(String(input))
+      if (String(input) === url) return new Response(null, { status })
+      return Response.json(
+        { entries: [{ n, author: { kind: 'session', key }, links: [{ url: link }] }] },
+        { status: threadStatus },
+      )
+    }) as typeof fetch
+    expect(await resolveUpload()).toBe(expected ? `${url}?key=%40desk%3Apane-42` : url)
+    expect(requests).toEqual(status === 404 ? [url, '/api/threads/demo-1?full=1'] : [url])
+  }
+})
