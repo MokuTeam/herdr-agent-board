@@ -109,9 +109,12 @@ export function useComposer(
           open,
           text: typed.current,
           files: attachments.list,
-          canMutate: board.canMutate,
+          canMutate: board.canMutate && detail?.status !== 'missing',
           detail: open !== null && detail?.key === open ? detail.data : null,
-          item: key => board.data?.items.find(i => i.key === key),
+          item: key =>
+            key === open && detail?.status === 'missing' && board.ui.selected
+              ? board.ui.selected
+              : board.data?.items.find(i => i.key === key),
           t,
         }
       },
@@ -148,16 +151,21 @@ export function useComposer(
     if (board.data) session.cards()
   }, [session, board.data])
 
+  const current = () => latest.current.board.ui.opened === opened && latest.current.board.ui.open === open
   return {
     text,
     attachments: attachments.list,
     sending: !!open && sending.has(open),
     messageRef,
-    input: session.input,
-    send: () => void session.send(),
+    input: value => {
+      if (current()) session.input(value)
+    },
+    send: () => {
+      if (current()) void session.send()
+    },
     discard: session.discard,
     addFiles: files => {
-      if (latest.current.board.ui.open) attachments.add(files)
+      if (open && current() && latest.current.detail?.status !== 'missing') attachments.add(files)
     },
     removeFile: attachments.remove,
     outbox: {

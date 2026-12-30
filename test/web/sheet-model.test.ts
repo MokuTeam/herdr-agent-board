@@ -15,10 +15,12 @@ import {
   foldLine,
   headButtons,
   liveEdit,
+  matchesDetail,
   NO_HEAD_BUTTONS,
   NODE_LIVE_MS,
   NODE_TURN_MS,
   nodeLivePoll,
+  sameTarget,
   sessionMissing,
   sheetAvailability,
   sheetHead,
@@ -403,4 +405,18 @@ test("the card's doing is what it does while a turn is on, else the task it stop
   ])
   expect(doingLabel({ status: 'working' }, t)).toBe('Doing')
   expect(doingLabel({ status: 'idle' }, t)).toBe('Task')
+})
+
+test('chat identity survives card moves and sleep, validates node-local replies and rejects a neighbour (#1764)', () => {
+  const local = item({ key: 'pane-a', session: 's', name: 'Same' })
+  const node = { ...local, key: '@one:pane-a', device: 'one' }
+  const other = { ...node, key: '@two:pane-a', device: 'two' }
+  expect(sameTarget(node, { ...node, column: 'done', sleeping: true })).toBe(true)
+  expect(sameTarget(node, other)).toBe(false)
+  expect(matchesDetail(node, local)).toBe(true)
+  expect(matchesDetail(node, other)).toBe(false)
+  expect(matchesDetail(node, { ...local, session: 'changed' })).toBe(false)
+  expect(matchesDetail(node, { ...local, key: 'pane-b' })).toBe(false)
+  expect(draftKey(node)).not.toBe(draftKey(other))
+  expect(draftKey(node)).not.toBe(draftKey(local))
 })
