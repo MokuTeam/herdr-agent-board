@@ -201,20 +201,33 @@ function withEmpty(picks: LanePicks, choices: LaneChoices): LanePicks {
   return Object.assign([...picks], { ownOnly })
 }
 
-export function chooseLane(filter: LanePicks, choices: LaneChoices, id: string, toggle: boolean) {
+export function wholeLane(filter: LanePicks, choices: LaneChoices, id: string) {
+  if (!Object.hasOwn(choices, id)) return { filter, laneChoices: choices }
+  const laneChoices = { ...choices }
+  delete laneChoices[id]
+  return { filter: withEmpty(filter, laneChoices), laneChoices }
+}
+
+export function chooseLane(
+  filter: LanePicks,
+  choices: LaneChoices,
+  id: string,
+  toggle: boolean,
+  categories?: readonly BoardCategory[],
+) {
   const { lane, sub } = splitLane(id)
   let next = toggle ? toggledLane(filter, id) : onlyLane(id)
   let laneChoices = choices
   if (id === 'all') return { filter: next, laneChoices }
+  if (!toggle && !sub) return wholeLane(next, choices, lane)
+  if (!categories?.some(c => c.id === lane && c.group && !c.nodeOnly))
+    return { filter: withEmpty(next, choices), laneChoices: choices }
   if (sub) {
     const selected = next.filter(p => p.startsWith(`${lane}/`)).map(p => p.slice(lane.length + 1))
     laneChoices = { ...choices, [lane]: selected }
     if (!selected.length) next = [...next, lane]
   } else if (!filter.group && (filter.ownOnly?.includes(lane) || filter.some(p => p.startsWith(`${lane}/`)))) {
-    const all = { ...choices }
-    delete all[lane]
-    laneChoices = all
-    if (!next.includes(lane)) next = [...next, lane]
+    return wholeLane(next.includes(lane) ? next : [...next, lane], choices, lane)
   } else {
     const saved = Object.hasOwn(choices, lane) ? choices[lane] : undefined
     if (saved?.length && next.includes(lane))
@@ -224,11 +237,13 @@ export function chooseLane(filter: LanePicks, choices: LaneChoices, id: string, 
 }
 
 export function reconcileChoices(choices: LaneChoices, filter: LanePicks, categories: readonly BoardCategory[]) {
+  const grouped = new Set(categories.filter(c => c.group && !c.nodeOnly).map(c => c.id))
+  if (!grouped.size && !Object.keys(choices).length) return { filter, laneChoices: choices }
   const valid = new Map(categories.map(c => [c.id, new Set(c.subLanes?.map(s => s.id))]))
   let changed: Record<string, readonly string[]> | undefined
   for (const [id, subs] of Object.entries(choices)) {
     const known = valid.get(id)
-    if (!known?.size) {
+    if (!grouped.has(id) || !known?.size) {
       changed ??= { ...choices }
       delete changed[id]
     } else if (subs.some(s => !known.has(s))) {
@@ -238,19 +253,27 @@ export function reconcileChoices(choices: LaneChoices, filter: LanePicks, catego
   }
   let picks = filter
   if (!filter.group) {
+    const released = new Set<string>()
     const keep = filter.filter(p => {
       const { lane, sub } = splitLane(p)
+      if (!grouped.has(lane) && valid.has(lane)) {
+        if (sub && Object.hasOwn(choices, lane)) {
+          released.add(lane)
+          return false
+        }
+        return true
+      }
       return sub ? valid.get(lane)?.has(sub) : valid.has(lane)
     })
     // Older pages stored only the active addresses. Import the valid ones
     // in pick order, without replacing an explicit empty or newer choice.
     for (const address of keep) {
       const { lane, sub } = splitLane(address)
-      if (!sub || Object.hasOwn(choices, lane)) continue
+      if (!sub || !grouped.has(lane) || Object.hasOwn(choices, lane)) continue
       changed ??= { ...choices }
       changed[lane] = [...(Object.hasOwn(changed, lane) ? (changed[lane] ?? []) : []), sub]
     }
-    if (keep.length !== filter.length) picks = keep
+    if (keep.length !== filter.length) picks = [...keep, ...released]
   }
   const laneChoices = changed ?? choices
   return { filter: withEmpty(picks, laneChoices), laneChoices }

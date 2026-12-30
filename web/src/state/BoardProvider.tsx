@@ -18,7 +18,7 @@ import { withEdits } from '../models/board-edits.ts'
 import { knowDevices } from '../models/devices.ts'
 import { lanesText } from '../models/lane-picks.ts'
 import { sayMissing } from '../parts.ts'
-import { type BoardAction, type BoardUi, boardUi, initialUi, type ToastOptions } from './board-ui.ts'
+import { type BoardAction, type BoardUi, boardUi, initialUi, savedChoices, type ToastOptions } from './board-ui.ts'
 import { laneStorageKey, storage } from './storage.ts'
 import { usePersisted } from './usePersisted.ts'
 
@@ -51,15 +51,10 @@ function useTick(ms: number): number {
 export function BoardProvider({ children }: { children: ReactNode }) {
   const live = useBoard()
   const [ui, dispatch] = useReducer(boardUi, storage.get, read =>
-    initialUi((key, fallback) =>
-      read(
-        key === 'board.filter' || key === 'board.laneChoices' || key === 'board.parentChoices'
-          ? laneStorageKey(key)
-          : key,
-        fallback,
-      ),
-    ),
+    initialUi((key, fallback) => read(key === 'board.filter' ? laneStorageKey(key) : key, fallback), false),
   )
+  // A board without groups never reads the extra preferences.
+  const [loaded, setLoaded] = useState(false)
   const { t, follow, missing } = useLanguage()
   const tick = useTick(TICK_MS)
 
@@ -67,8 +62,11 @@ export function BoardProvider({ children }: { children: ReactNode }) {
   const [settled, setSettled] = useState(live.data)
   if (settled !== live.data) {
     setSettled(live.data)
-    if (live.data)
+    if (live.data) {
+      const restore = !loaded && !live.data.stale && live.data.categories.some(c => c.group && !c.nodeOnly)
+      if (restore) setLoaded(true)
       dispatch({
+        ...(restore && { saved: savedChoices((key, fallback) => storage.get(laneStorageKey(key), fallback)) }),
         type: 'settle',
         fresh: !live.data.stale,
         subLanes: live.data.subLanes === true && !live.data.stale,
@@ -77,6 +75,7 @@ export function BoardProvider({ children }: { children: ReactNode }) {
         launches: live.data.launches,
         now: Date.now(),
       })
+    }
     // A master's devices (#502): their titles, for the words of a node-offline answer.
     if (live.data?.devices) knowDevices(live.data.devices)
   }

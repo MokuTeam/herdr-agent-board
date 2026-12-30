@@ -2569,7 +2569,14 @@ left arrow on a phone to show all categories. With **Two rows** the
 sub-lanes appear below the project. **All** in the lower row shows the whole project. The main
 **All** keeps the usual tabs for sub-lanes with sessions. The project's own cards come first,
 followed by a band for each sub-lane across all status columns. Click a band's name to fold it.
-This browser remembers each project's selected sub-lanes and folded bands by ID. Selecting
+Only projects inside a group remember their selected sub-lanes. An ungrouped lane, including
+one beside a group, keeps the original behavior. Its current `board.filter` still works.
+After **All**, picking that lane shows all its sessions. Clearing its last sub-lane returns
+to **All**. Moving a project out of a group stops applying its saved subset immediately.
+**Show only** and a lane's Terminal digit open the whole lane everywhere. Starting a session
+brings its lane into view even if its sub-lane was outside the selection.
+
+This browser remembers folded bands by ID. Within a group, selecting
 the last active sub-lane again leaves only the project's own cards. Choose the project or
 **All** in its row to show them all again. Returning to a project restores the selection,
 including an empty one. Search results and the open session stay visible.

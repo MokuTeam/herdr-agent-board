@@ -18,6 +18,7 @@ import {
   reconcileChoices,
   reconcileParents,
   rememberParent,
+  wholeLane,
   withLane,
 } from '../models/lane-picks.ts'
 import { keepsLocal } from '../models/launch.ts'
@@ -135,6 +136,7 @@ export type BoardAction =
   | { type: 'unmove'; key: string }
   | {
       type: 'settle'
+      saved?: Pick<BoardUi, 'laneChoices' | 'parentChoices'>
       fresh?: boolean
       subLanes?: boolean
       categories?: BoardCategory[]
@@ -162,11 +164,16 @@ export function parseSeen(text: string): Seen {
   }
 }
 
-export function initialUi(read: (key: string, fallback: string) => string): BoardUi {
+export function savedChoices(read: (key: string, fallback: string) => string) {
   return {
-    filter: parseLanes(read('board.filter', 'all')),
     parentChoices: readChoices(read('board.parentChoices', '{}'), true),
     laneChoices: readChoices(read('board.laneChoices', '{}')),
+  }
+}
+export function initialUi(read: (key: string, fallback: string) => string, loadChoices = true): BoardUi {
+  return {
+    filter: parseLanes(read('board.filter', 'all')),
+    ...(loadChoices ? savedChoices(read) : { parentChoices: {}, laneChoices: {} }),
     twoLaneRows: read('board.laneRows', '1') === '2',
     profile: read('board.profile', 'all'),
     query: '',
@@ -205,7 +212,13 @@ export function boardUi(state: BoardUi, action: BoardAction): BoardUi {
       }
     case 'filter':
     case 'toggleLane': {
-      const picked = chooseLane(state.filter, state.laneChoices, action.id, action.type === 'toggleLane')
+      const picked = chooseLane(
+        state.filter,
+        state.laneChoices,
+        action.id,
+        action.type === 'toggleLane',
+        action.categories,
+      )
       return {
         ...state,
         ...picked,
@@ -214,7 +227,8 @@ export function boardUi(state: BoardUi, action: BoardAction): BoardUi {
     }
     case 'showLane': {
       const filter = withLane(state.filter, action.id)
-      return filter === state.filter ? state : { ...state, filter }
+      const shown = wholeLane(filter, state.laneChoices, action.id)
+      return shown.filter === state.filter && shown.laneChoices === state.laneChoices ? state : { ...state, ...shown }
     }
     case 'profile':
       return { ...state, profile: action.id }
@@ -278,13 +292,14 @@ export function boardUi(state: BoardUi, action: BoardAction): BoardUi {
         state.filter.group && action.categories
           ? groupPicks(state.filter.group, action.categories, state.filter)
           : state.filter
+      const saved = action.saved ?? state
       const { filter: manual, laneChoices } =
         action.subLanes && action.categories
-          ? reconcileChoices(state.laneChoices, selected, action.categories)
-          : { filter: selected, laneChoices: state.laneChoices }
+          ? reconcileChoices(saved.laneChoices, selected, action.categories)
+          : { filter: selected, laneChoices: saved.laneChoices }
       const { filter, parentChoices } =
         action.categories && action.fresh !== false
-          ? reconcileParents(state.parentChoices, manual, action.categories)
+          ? reconcileParents(saved.parentChoices, manual, action.categories)
           : { filter: manual, parentChoices: state.parentChoices }
       const moves = settleMoves(state.moves, action.items, action.now)
       const launched = settledLaunches(state.launched, action.launches, action.now)

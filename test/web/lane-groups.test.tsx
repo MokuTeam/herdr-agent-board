@@ -414,3 +414,119 @@ test('old lane/sub filters seed only missing choices from visible addresses befo
   expect(unavailable.laneChoices).toEqual({})
   expect(unavailable.parentChoices).toEqual({})
 })
+
+for (const mixed of [false, true]) {
+  test(`ungrouped lane picks show all sub-lanes and pending sessions, mixed=${mixed}`, () => {
+    const cats = [
+      { ...lane('acme'), subLanes: ['web', 'api', 'ops'].map(id => lane(id)) },
+      ...(mixed ? [lane('neighbor', 'Garden')] : []),
+    ]
+    const waiting = ['web', 'api', 'ops'].map(subLane =>
+      item({ key: subLane, category: 'acme', subLane, column: 'me' }),
+    )
+    const active = (filter: LanePicks) => ({
+      picks: [...filter],
+      visible: waiting.filter(i => itemShown(filter, i.category, i.subLane ?? '')).map(i => i.key),
+      waiting: attentionCount(waiting, filter, of, {}, i => i.subLane ?? '', cats),
+    })
+    let ui = initial()
+    const toggle = (id: string) => {
+      ui = boardUi(ui, { type: 'toggleLane', id, categories: cats })
+    }
+    toggle('acme/web')
+    toggle('all')
+    toggle('acme')
+    const clicked = active(ui.filter)
+    toggle('all')
+    ui = boardUi(ui, { type: 'filter', id: 'acme', categories: cats })
+    const only = active(ui.filter)
+    toggle('all')
+    toggle('acme/web')
+    toggle('acme/web')
+    const cleared = active(ui.filter)
+    ui = boardUi(ui, { type: 'showLane', id: 'acme' })
+    const launched = active(ui.filter)
+    const whole = { picks: ['acme'], visible: ['web', 'api', 'ops'], waiting: 3 }
+    const all = { ...whole, picks: [] }
+    expect({ clicked, only, cleared, launched }).toEqual({ clicked: whole, only: whole, cleared: all, launched: all })
+  })
+}
+
+test('a lane leaving a group stops using its subset, old ungrouped filters still work', () => {
+  const plain = { ...lane('acme'), subLanes: [lane('web'), lane('api')] }
+  const grouped = { ...plain, group: 'Garden' }
+  let ui = initial('acme/web')
+  const refresh = (row: BoardCategory) => {
+    ui = boardUi(ui, { type: 'settle', items: [], now: 1, subLanes: true, categories: [row, lane('oak', 'Garden')] })
+  }
+  refresh(plain)
+  expect([...ui.filter]).toEqual(['acme/web'])
+  expect(ui.laneChoices).toEqual({})
+  refresh(grouped)
+  expect(ui.laneChoices.acme).toEqual(['web'])
+  refresh(plain)
+  expect([...ui.filter]).toEqual(['acme'])
+  expect(ui.laneChoices).toEqual({})
+  expect(itemShown(ui.filter, 'acme', 'api')).toBe(true)
+  refresh(grouped)
+  expect(ui.laneChoices).toEqual({})
+})
+
+test('Show only, digit and new session expose the whole grouped project after an empty pick', () => {
+  const categories = [{ ...lane('acme', 'Garden'), subLanes: [lane('web'), lane('api')] }]
+  let ui = initial()
+  const toggle = (id: string) => {
+    ui = boardUi(ui, { type: 'toggleLane', id, categories })
+  }
+  toggle('acme/web')
+  toggle('acme/web')
+  expect(itemShown(ui.filter, 'acme', 'web')).toBe(false)
+  for (const type of ['showLane', 'filter'] as const) {
+    const opened = boardUi(ui, { type, id: 'acme' })
+    const next = boardUi(opened, { type: 'settle', categories, items: [], now: 1, subLanes: true })
+    expect(itemShown(next.filter, 'acme', 'web')).toBe(true)
+    expect(itemShown(next.filter, 'acme', 'api')).toBe(true)
+  }
+  toggle('acme/web')
+  toggle('all')
+  const only = boardUi(ui, { type: 'filter', id: 'acme', categories })
+  expect([...only.filter]).toEqual(['acme'])
+  expect(itemShown(only.filter, 'acme', 'api')).toBe(true)
+})
+
+test('a launch in an unselected band is drawn without adding cards from outside the visible set', () => {
+  const categories = [{ ...lane('acme', 'Garden'), subLanes: [lane('web'), lane('ops')] }]
+  const visible = [
+    item({ key: 'question', category: 'acme', subLane: 'web', column: 'me' }),
+    item({ key: 'new', category: 'acme', subLane: 'ops', column: 'work' }),
+  ]
+  const filtered = boardUi(initial(), { type: 'toggleLane', id: 'acme/web', categories })
+  const launched = boardUi(filtered, { type: 'showLane', id: 'acme' })
+  const rows = lanesOf(
+    {
+      categories,
+      columns: [{ id: 'me' }, { id: 'work' }],
+      subLanes: true,
+    },
+    visible,
+    launched.filter,
+    launched.moves,
+  )
+  expect(rows.flatMap(row => row.items.map(i => i.key))).toEqual(['question', 'new'])
+  expect(attentionCount(visible, launched.filter, of, {}, i => i.subLane ?? '', categories)).toBe(1)
+})
+
+test('a board without groups can start without reading any remembered subsets', () => {
+  const reads: string[] = []
+  const ui = initialUi((key, fallback) => {
+    reads.push(key)
+    return key === 'board.filter' ? 'acme/web' : fallback
+  }, false)
+  expect(reads).not.toContain('board.laneChoices')
+  expect(reads).not.toContain('board.parentChoices')
+  const categories = [{ ...lane('acme'), subLanes: [lane('web')] }]
+  const snapshot = boardUi(ui, { type: 'settle', categories, items: [], now: 1, subLanes: true })
+  expect([...snapshot.filter]).toEqual(['acme/web'])
+  expect(snapshot.laneChoices).toBe(ui.laneChoices)
+  expect(snapshot.parentChoices).toBe(ui.parentChoices)
+})
