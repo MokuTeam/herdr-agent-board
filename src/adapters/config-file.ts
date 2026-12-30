@@ -18,6 +18,7 @@ import { isFoldMode } from '../core/fold-mode.ts'
 import { LANGUAGES } from '../core/i18n/translator.ts'
 import { changeMaster, type MasterPatch, type MasterResult } from '../core/lane-master.ts'
 import { remapAssignments } from '../core/lane-roles.ts'
+import { savedParents } from '../core/lane-tree.ts'
 import { t, useLanguage } from '../core/lang.ts'
 import { profileCommand } from '../core/launch/spawn-args.ts'
 import { isMokupilotMode } from '../core/mokupilot-mode.ts'
@@ -1332,6 +1333,21 @@ export function categoriesEdited(raw: Raw, body: unknown): EditResult {
     }
     default:
       return { ok: false, error: `unknown op ${String(b.op)}` }
+  }
+  if (
+    b.op === 'move' ||
+    b.op === 'group' ||
+    ((b.op === 'create' || b.op === 'update') && typeof b.group === 'string') ||
+    (b.op === 'delete' && raw.laneParents)
+  ) {
+    const parents = savedParents(
+      cats.filter(editable),
+      raw.laneParents,
+      b.op === 'group' ? laneGroup(b.from) : '',
+      group,
+    )
+    if (parents.length) raw.laneParents = parents
+    else delete raw.laneParents
   }
   raw.categories = cats
   return { ok: true }
