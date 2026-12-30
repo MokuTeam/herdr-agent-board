@@ -141,6 +141,12 @@ sender's own signed words), never the text. Updating a hub is a restart on the n
 schema moves on by itself, and boards reconnect. An older hub refuses a database a newer one moved
 on, so copy `hub.db` aside before the update if you may want to go back.
 
+NetSuite session sharing (#1343). A board's `hello` may also carry `ns: 1`, a field of its own and not a
+ninth word of `caps`: `cleanCaps` drops the whole list past eight, so a ninth cap would cost an older
+board all the others, while an older reader simply drops a field it does not know. The hub keeps it per
+member (`peer.ns`, schema 4) and passes it on in the roster and with presence; anything but the number 1
+counts as none. No board says it yet.
+
 Files (#371). A board's `hello` also carries `box: { key, sig }`, its X25519 key and its Ed25519
 signature over it; the hub keeps it only when that signature verifies (schema 3: `peer.box`) and
 passes it on in the roster and with presence, as caps. Its `welcome` says `files: { max, quota }`.

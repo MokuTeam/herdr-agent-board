@@ -322,6 +322,8 @@ export interface RosterPeer {
   caps?: string[]
   /** The peer's box key (#371); absent from an older hub or board. Checked by each board. */
   box?: BoxClaim
+  /** The peer's board takes NetSuite session sharing (#1343, version 1); absent from an older board or hub. */
+  ns?: 1
 }
 
 /** What a hub that keeps files says in its welcome (#371): its limits, in bytes. */
@@ -331,13 +333,13 @@ export interface HubFiles {
 }
 
 export type Frame =
-  | { t: 'hello'; v: number; peer: string; client: string; caps?: string[]; box?: BoxClaim }
+  | { t: 'hello'; v: number; peer: string; client: string; caps?: string[]; box?: BoxClaim; ns?: 1 }
   | { t: 'challenge'; hub: string; nonce: string }
   | { t: 'auth'; sig: string }
   | { t: 'join'; invite: string; name: string; sig: string }
   | { t: 'welcome'; peer: string; name: string; hub: string; files?: HubFiles }
   | { t: 'roster'; peers: RosterPeer[] }
-  | { t: 'presence'; peer: string; online: boolean; at: number; caps?: string[]; box?: BoxClaim }
+  | { t: 'presence'; peer: string; online: boolean; at: number; caps?: string[]; box?: BoxClaim; ns?: 1 }
   | { t: 'send'; env: Envelope }
   | { t: 'deliver'; env: Envelope }
   | { t: 'state'; id: string; state: DeliveryState; at: number; ack?: Ack }

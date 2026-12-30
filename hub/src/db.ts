@@ -20,6 +20,8 @@ export interface PeerRow {
   caps: string | null
   /** The peer's box claim as JSON (#371), verified by the hub when it came; null without one. */
   box: string | null
+  /** 1 when the peer's board said it takes NetSuite session sharing (#1343); null before, or without it. */
+  ns: number | null
 }
 
 export type BlobState = 'uploading' | 'ready' | 'gone'
@@ -150,6 +152,8 @@ export const MIGRATIONS: readonly string[] = [
   CREATE INDEX blob_owner_state ON blob (owner, state);
   CREATE INDEX blob_live ON blob (expires_at) WHERE state IN ('uploading', 'ready');
   `,
+  // #1343: whether each board says it takes NetSuite session sharing (its hello's `ns`), for the roster.
+  `ALTER TABLE peer ADD COLUMN ns INTEGER`,
 ]
 
 export type MessageState = 'queued' | 'delivered' | 'acked' | 'expired'
@@ -254,6 +258,8 @@ export interface HubDb {
   setCaps(id: string, caps: string[] | null): boolean
   /** Keeps a peer's verified box claim as JSON (#371), null for none; true when that changed. */
   setBox(id: string, box: string | null): boolean
+  /** Keeps whether a peer's board takes NetSuite session sharing (#1343); true when that changed. */
+  setNs(id: string, ns: boolean): boolean
   /** Revokes a peer; false when there is none, or it is revoked already. */
   revokePeer(id: string, at: number): boolean
   // invites
@@ -380,6 +386,12 @@ export function openDb(path: string): HubDb {
     setBox: (id, box) => {
       if ((peerRow.get(id)?.box ?? null) === box) return false
       db.query('UPDATE peer SET box = ? WHERE id = ?').run(box, id)
+      return true
+    },
+    setNs: (id, ns) => {
+      const now = ns ? 1 : null
+      if ((peerRow.get(id)?.ns ?? null) === now) return false
+      db.query('UPDATE peer SET ns = ? WHERE id = ?').run(now, id)
       return true
     },
     blob: id => db.query<BlobRow, [string]>('SELECT * FROM blob WHERE id = ?').get(id),

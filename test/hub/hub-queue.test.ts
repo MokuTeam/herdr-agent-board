@@ -472,3 +472,34 @@ test('caps: kept from hello, sent in the roster and with presence, changed on a 
   assert.deepEqual([back.online, back.caps], [true, ['threads']])
   assert.equal(h.db.peer(B.pub)?.caps, '["threads"]')
 })
+
+test('ns: kept from hello, sent in the roster and with presence, changed on a reconnect; none from an older board (#1343)', async () => {
+  const a = await h.join(A, 'anna', undefined, ['threads'], { ns: 1 })
+  const b = await h.join(B, 'ben', undefined, ['threads'])
+  // Anna said it, Ben did not: Anna sees Ben's presence without it, Ben sees Anna's roster entry with it.
+  const p = await a.take('presence')
+  assert.equal(p.peer, B.pub)
+  assert.equal(p.ns, undefined)
+  const r = (await b.take('roster')).peers
+  assert.equal(r.find(x => x.peer === A.pub)?.ns, 1)
+  assert.equal(r.find(x => x.peer === B.pub)?.ns, undefined)
+  assert.deepEqual(r.find(x => x.peer === A.pub)?.caps, ['threads'])
+  assert.equal(h.db.peer(A.pub)?.ns, 1)
+  assert.equal(h.db.peer(B.pub)?.ns, null)
+  // Ben's board is upgraded and reconnects: Anna learns it with the presence, and the roster keeps it.
+  b.close()
+  await b.closed
+  await h.offline(B.pub)
+  a.frames.length = 0
+  await h.login(B, ['threads'], { ns: 1 })
+  const back = await a.take('presence')
+  assert.deepEqual([back.online, back.ns, back.caps], [true, 1, ['threads']])
+  assert.equal(h.db.peer(B.pub)?.ns, 1)
+  // Anything but the number 1 counts as none, and a board that stops saying it loses the mark.
+  const c = await h.login(B, ['threads'], { ns: true })
+  assert.equal(h.db.peer(B.pub)?.ns, null)
+  assert.equal(
+    c.frames.some(f => f.t === 'roster' && f.peers.some(x => x.ns !== undefined && x.peer === B.pub)),
+    false,
+  )
+})

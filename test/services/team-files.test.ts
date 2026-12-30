@@ -269,6 +269,14 @@ describe('box keys', () => {
     expect(await verifyBox(me, hello?.box)).toBe(true)
   })
 
+  test('the hello does not say `ns` yet: the board declares NetSuite session sharing only with its last pull request (#1343)', async () => {
+    // A guard, not a fix: it passes on main too. PR 8 of #1343 turns the declaration on and changes it.
+    const s = setup()
+    s.svc.start()
+    const { ws } = await handshake(s)
+    expect(ws.of('hello')[0]).not.toHaveProperty('ns')
+  })
+
   test('an older hub (no files in its welcome): a post with a file is refused, text goes as before', async () => {
     const s = setup()
     s.svc.start()

@@ -656,7 +656,10 @@ export function parseFrame(text: string): Frame | null {
   switch (v.t) {
     case 'hello':
       if (typeof v.v !== 'number' || !isStr(v.peer) || !isStr(v.client)) return null
-      return withBox(withCaps({ t: 'hello' as const, v: v.v, peer: v.peer, client: v.client }, v.caps), v.box)
+      return withNs(
+        withBox(withCaps({ t: 'hello' as const, v: v.v, peer: v.peer, client: v.client }, v.caps), v.box),
+        v.ns,
+      )
     case 'challenge':
       return isStr(v.hub) && isStr(v.nonce) ? { t: 'challenge', hub: v.hub, nonce: v.nonce } : null
     case 'auth':
@@ -678,7 +681,10 @@ export function parseFrame(text: string): Frame | null {
         : null
     case 'presence':
       if (!isStr(v.peer) || typeof v.online !== 'boolean' || typeof v.at !== 'number') return null
-      return withBox(withCaps({ t: 'presence' as const, peer: v.peer, online: v.online, at: v.at }, v.caps), v.box)
+      return withNs(
+        withBox(withCaps({ t: 'presence' as const, peer: v.peer, online: v.online, at: v.at }, v.caps), v.box),
+        v.ns,
+      )
     case 'send':
     case 'deliver':
       return isRecord(v.env) ? { t: v.t, env: v.env as unknown as Envelope } : null
@@ -753,7 +759,20 @@ const isRosterPeer = (v: unknown): v is RosterPeer =>
 
 /** A roster entry as kept: its known fields, caps only when they read as caps (#216), a box of a box's shape (#371). */
 const rosterPeer = (p: RosterPeer): RosterPeer =>
-  withBox(withCaps({ peer: p.peer, name: p.name, online: p.online, last_seen: p.last_seen }, p.caps), p.box)
+  withNs(
+    withBox(withCaps({ peer: p.peer, name: p.name, online: p.online, last_seen: p.last_seen }, p.caps), p.box),
+    p.ns,
+  )
+
+/**
+ * `o` with `ns: 1` when `raw` is exactly 1 (#1343: the board takes NetSuite session sharing, version 1);
+ * without the key for anything else. A field of its own, not a ninth cap: `cleanCaps` drops the whole
+ * list past MAX_CAPS, so a ninth word would cost an older board all the others, while an unknown
+ * field of a frame is dropped here alone.
+ */
+function withNs<T extends object>(o: T, raw: unknown): T & { ns?: 1 } {
+  return raw === 1 ? { ...o, ns: 1 } : o
+}
 
 /** `o` with `caps` when `raw` reads as caps; without the key otherwise. */
 function withCaps<T extends object>(o: T, raw: unknown): T & { caps?: string[] } {

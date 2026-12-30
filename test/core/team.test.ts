@@ -350,6 +350,36 @@ test('caps: read from hello, presence and roster entries; junk is no caps (#216)
   assert.equal(hasThreads(undefined), false)
 })
 
+test('ns: a field of its own in hello, presence and roster entries, exactly 1; the caps stay whole (#1343)', () => {
+  const P = 'A'.repeat(43)
+  const caps = ['threads', 'channels', 'replies', 'files', 'agents', 'reactions', 'assistant', 'work']
+  // The problem it avoids: a ninth cap makes cleanCaps drop the whole list, the eight with it.
+  assert.equal(cleanCaps([...caps, 'ns']), undefined)
+  assert.deepEqual(cleanCaps(caps), caps)
+  const hello = { t: 'hello', v: 1, peer: 'p', client: 'c', caps }
+  assert.deepEqual(parseFrame(JSON.stringify({ ...hello, ns: 1 })), { ...hello, ns: 1 })
+  assert.deepEqual(parseFrame(JSON.stringify(hello)), hello)
+  const presence = { t: 'presence', peer: P, online: true, at: 1, caps: ['threads'] }
+  assert.deepEqual(parseFrame(JSON.stringify({ ...presence, ns: 1 })), { ...presence, ns: 1 })
+  const entry = { peer: P, name: 'a', online: true, last_seen: null }
+  assert.deepEqual(parseFrame(JSON.stringify({ t: 'roster', peers: [{ ...entry, ns: 1 }] })), {
+    t: 'roster',
+    peers: [{ ...entry, ns: 1 }],
+  })
+  // Only the number 1 counts: other versions, strings, booleans and objects read as none.
+  for (const bad of [0, 2, '1', true, null, {}, [1]]) {
+    assert.deepEqual(parseFrame(JSON.stringify({ ...hello, ns: bad })), hello, JSON.stringify(bad))
+    assert.deepEqual(parseFrame(JSON.stringify({ ...presence, ns: bad })), presence, JSON.stringify(bad))
+    assert.deepEqual(parseFrame(JSON.stringify({ t: 'roster', peers: [{ ...entry, ns: bad }] })), {
+      t: 'roster',
+      peers: [entry],
+    })
+  }
+  // A reader that does not know the field keeps only what it knows: an unknown field of the same
+  // kind is dropped with the caps intact, as an older board drops `ns`.
+  assert.deepEqual(parseFrame(JSON.stringify({ ...hello, zz: 1 })), hello)
+})
+
 // #217: no canonical JSON for the envelope. The ready payload string is signed and passed on as it
 // is; the signature is checked before the string is parsed.
 describe('an envelope is opened by its signature over the payload string (#217)', () => {
