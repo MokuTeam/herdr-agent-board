@@ -153,8 +153,9 @@ export function Sheet(slots: SheetSlots) {
   const open = ui.open
   const itemOf = (key: string | null) => (key ? data?.items.find(i => i.key === key) : undefined)
   const live = itemOf(open)
-  const [selection, setSelection] = useState({ opened: ui.opened, item: ui.selected ?? live })
-  if (selection.opened !== ui.opened) setSelection({ opened: ui.opened, item: ui.selected ?? live })
+  const [selection, setSelection] = useState({ open, opened: ui.opened, item: ui.selected ?? live })
+  if (selection.open !== open || selection.opened !== ui.opened)
+    setSelection({ open, opened: ui.opened, item: ui.selected ?? live })
   const target = selection.item
   const valid = target && live && sameTarget(target, live)
   const shown = useShown(open, valid ? live : target?.key === open ? target : undefined)
