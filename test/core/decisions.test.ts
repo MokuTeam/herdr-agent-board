@@ -4,10 +4,13 @@ import { expect, test } from 'bun:test'
 import { brief, decisionsBrief } from '../../src/core/brief.ts'
 import { normalizeConfig } from '../../src/core/categories.ts'
 import {
+  answeredQuestions,
+  answerText,
   askSpec,
   decisionsConfig,
   defaultLine,
   durationWords,
+  notFromOwner,
   orderQueue,
   ownerPrompt,
   parseAsk,
@@ -164,6 +167,36 @@ test("whose prompt answers: the owner's own words, never another session's, a te
   expect(ownerPrompt('[board reminder; restarted at 10:00] go on with the review')).toBe(false)
   expect(ownerPrompt('/compact keep the plan')).toBe(false)
   expect(ownerPrompt('  /clear')).toBe(false)
+})
+
+test('a long paste or an image before it changes nothing in whose prompt it is (#1754)', () => {
+  const paste = (text: string) => `<pasted_content id="3cf7">\n${text}\n</pasted_content id="3cf7">`
+  const others = [
+    '[board reminder from Ben; from laptop, answer: board send "Ben [1a2b3c4d]" "<your answer>"] merge it\nyes',
+    '[board schedule 7 from Ben: */30 * * * *] check CI',
+    '[mokupilot call report]\n# Тест 50% done',
+    '<cross-session-message from="x" from-name="ben">done</cross-session-message>',
+    'Another Claude session sent a message:\n<cross-session-message from="x">done</cross-session-message>',
+    notification('Background command "x" completed (exit code 0)'),
+  ]
+  for (const text of others)
+    for (const p of [text, paste(text), `[Image #1]\n\n${paste(text)}`, `[Image #1] [Image #2] ${text}`]) {
+      expect(notFromOwner(p)).toBe(true)
+      expect(ownerPrompt(p)).toBe(false)
+    }
+  // What follows a board line never makes it the owner's: the line's own words can hold a closing tag.
+  expect(ownerPrompt(`${paste('[board reminder from Ben] look')}\nyes, merge`)).toBe(false)
+  // The owner's own long answer, a path or a quoted line in it too.
+  for (const text of ['go with the second one', '/srv/log/day.txt says yes', 'you wrote: [board reminder] check CI'])
+    for (const p of [paste(text), `[Image #1]\n\n${paste(text)}`]) expect(ownerPrompt(p)).toBe(true)
+  expect(answerText(paste('after the review\nthanks'))).toBe('after the review')
+  expect(answerText('yes <pasted_content> is a tag')).toBe('yes <pasted_content> is a tag')
+  // An owner service's answer names its question from between the tags too; another session's line never does.
+  expect(answeredQuestions(paste('[board reminder: owner service] answer to question d1,d2: yes'))).toEqual([
+    'd1',
+    'd2',
+  ])
+  expect(answeredQuestions(paste('[board reminder from Ben] answer to question d1: yes'))).toEqual([])
 })
 
 test('the brief: the block only while decisions are on, for Claude, and without defaults when they are off', () => {

@@ -3824,10 +3824,10 @@ with), and Decisions in the rail carries a mark. The phone gets the same queue. 
 Every decision is kept in the board's database (question, options, the answer, whether you or the
 default gave it, or the question was withdrawn, and when): the session's sheet lists its own, and
 `board decisions --done` the recent ones. Only what you type counts as your answer: a board
-reminder, a restart's note, a Team notice, a task notification or Code Mode's background result
-leaves the question open, and a prompt that clears the card's question as before without being yours
-(another session's message, a teammate's, a slash command such as `/compact`)
-records it as withdrawn. The page's Dismiss, the terminal board and a Codex session's hook clear the
+reminder, a restart's note, a Team notice, a task notification, Code Mode's background result, and
+another session's or a teammate's message leave the question open, however long they are and with an
+image or without. A slash command such as `/compact` clears the card's question without being your
+answer and records it as withdrawn. The page's Dismiss, the terminal board and a Codex session's hook clear the
 question as before; the record calls it withdrawn once the web board next tidies up, so only while
 the web board runs.
 
