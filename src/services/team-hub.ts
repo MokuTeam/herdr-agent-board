@@ -489,10 +489,13 @@ export interface TeamService {
   /** What this board calls a peer: its roster's name, its pins', else the short fingerprint (#216). */
   nameOf(peer: string): string
   /**
-   * Changes who handles a thread, whether it is muted (#216) or hidden from the list (#1718);
-   * false when there is no such thread, or it is one that is never hidden (general, a channel).
+   * Changes a thread’s handler, wake policy, mute or visibility on this board. Returns false for
+   * unknown threads, hiding general or a channel, or setting a wake policy on a pair.
    */
-  setThread(key: string, change: { handler?: SessionRef | null; muted?: boolean; hidden?: boolean }): boolean
+  setThread(
+    key: string,
+    change: { handler?: SessionRef | null; muted?: boolean; hidden?: boolean; mentionsOnly?: boolean },
+  ): boolean
   /**
    * Adds members to a channel this board started (#355): peers of the roster. They get its posts
    * from the next one on, the list with them; what was said before stays with who was there.
@@ -2412,6 +2415,9 @@ export function createTeam({
         const t = Object.hasOwn(threads, key) ? threads[key] : undefined
         if (!t) return false
         if (change.hidden && (t.id === GENERAL || t.members)) return false
+        if (change.mentionsOnly !== undefined && t.scope !== TEAM) return false
+        if (change.mentionsOnly === true) t.mentionsOnly = true
+        else if (change.mentionsOnly === false) delete t.mentionsOnly
         if (change.handler !== undefined) t.handler = change.handler
         if (change.muted !== undefined) t.muted = change.muted
         if (change.hidden === true) t.hidden = true

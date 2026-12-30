@@ -76,6 +76,15 @@ test('inbox, thread --json and --read, mutes and watch, on a running board', asy
   await send('release notes?', { id: TOPIC, title: 'Release \u00b7 notes', group: true })
   await until(2)
 
+  const path = `/api/team/threads/team/${TOPIC}`
+  const topicRow = async () => ((await (await fetch(url + path)).json()) as { thread: unknown }).thread
+  expect((await post(url, `${path}/mentions`, {})).status).toBe(200)
+  expect(await topicRow()).toHaveProperty('mentionsOnly', true)
+  expect(await unread()).toBe(2)
+  expect((await post(url, `${path}/all`, {})).status).toBe(200)
+  expect(await topicRow()).not.toHaveProperty('mentionsOnly')
+  expect((await post(url, '/api/team/threads/team/general/mentions', {})).status).toBe(404)
+
   // inbox: the board's words with a member's title quoted, no message text.
   const pair = `general:${anna.pub.slice(0, 10)} · with anna · general · 1 unread`
   const topic = `${TOPIC.slice(0, 8)} · team chat · "Release · notes" · 1 unread`
@@ -190,6 +199,7 @@ test('#880: teamWait wakes on unread addressed threads for self and keeps inbox 
   const ownerSvcMsg = '33333333-3333-4333-8333-333333333333'
   const ownerSvcKey = 'owner-service-11111111-1111-4111-8111-111111111111'
   const claudeKey = '3f2a1b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b'
+  let handlerUnread = false
   const server = Bun.serve({
     port: 0,
     hostname: '127.0.0.1',
@@ -200,6 +210,7 @@ test('#880: teamWait wakes on unread addressed threads for self and keeps inbox 
         return Response.json({
           threads: {
             'team/general': 2,
+            [`team/${otherId}`]: 1,
             [`team/${mutedId}`]: 1,
             [`${peer}/${otherId}`]: 1,
             [`${peer}/general`]: 0,
@@ -219,6 +230,14 @@ test('#880: teamWait wakes on unread addressed threads for self and keeps inbox 
             lastAt: 4000,
             peerName: null,
             addressed: [{ key: 'service-juno', message: junoMsg }],
+          },
+          {
+            key: `team/${otherId}`,
+            scope: 'team',
+            id: otherId,
+            handler: { key: 'service-juno' },
+            mentionsOnly: true,
+            handlerUnread,
           },
           {
             key: `team/${mutedId}`,
@@ -276,6 +295,12 @@ test('#880: teamWait wakes on unread addressed threads for self and keeps inbox 
     ) as { threads: Record<string, unknown>[] }
     expect(asJson.threads).toHaveLength(1)
     expect(asJson.threads[0]).toMatchObject({ key: 'team/general', addressed: junoMsg })
+
+    handlerUnread = true
+    const mentioned = JSON.parse(
+      await teamWait(ctx, { json: true, timeoutMs: 1000, self: async () => ({ key: 'service-juno' }) }),
+    ) as { threads: Record<string, unknown>[] }
+    expect(mentioned.threads).toContainEqual(expect.objectContaining({ key: `team/${otherId}`, unread: 1 }))
 
     // Different session key formats: pane-<id> and owner-service-<uuid> wake; unaddressed Claude UUID does not.
     const paneJson = JSON.parse(

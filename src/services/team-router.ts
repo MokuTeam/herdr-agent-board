@@ -85,7 +85,7 @@ import { isServiceKey } from '../core/team-services.ts'
 import type { Reads } from '../core/team-unread.ts'
 import type { DirectoryEntry } from '../core/team-wire.ts'
 import type { Config } from '../core/types.ts'
-import type { InboundEvent, PostResult, PostTarget, ReactResult, TeamService } from './team-hub.ts'
+import type { InboundEvent, PostResult, PostTarget, ReactResult, TeamService, ThreadView } from './team-hub.ts'
 
 /** A session as the router needs it: its card key, name and lane. */
 export interface RouterItem {
@@ -273,6 +273,8 @@ export interface TeamRouter {
   syncDirectory(): Promise<number>
   /** The lane_name drafts read again, after a lane's name was marked an everyday word (#1676). */
   recheckDrafts(): void
+  /** Unread mentions and replies for a handler using wait. Direct handles go through addressedUnread. */
+  handlerUnread(threads: ThreadView[]): Set<string>
   /**
    * Unread messages that addressed a live session by its handle (#880), by thread key: each
    * session whose handle still reaches it for the sender (Agents on, lane shared, not archived)
@@ -473,9 +475,8 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
    * Whether a channel's message is for `session`, which handles it (#1674): it has an address of this board or of
    * an agent of it anywhere in it, or answers what that session wrote. True when its text is not to be found.
    */
-  function meantFor(session: string, e: InboundEvent): boolean {
-    const said = readAllInbox()[e.from]?.find(i => i.id === e.id)
-    if (e.at || !said) return true
+  function meantFor(session: string, said: InboxItem | undefined): boolean {
+    if (said?.at || !said) return true
     const words = [mentionWord(team.view()?.me.name ?? ''), ...Object.values(readDirectoryState().aliases)]
     if (addressesIn(said.text).some(a => words.some(w => w.toLowerCase() === a.who))) return true
     const { replyTo } = said
@@ -885,7 +886,8 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
       const known = items()
       const listener = resolveListener(s, known)
       // Every message counts, marked or not: the mark is the sender's own word.
-      const recent = (readAllInbox()[e.from] ?? []).filter(i => i.receivedAt >= t - HOUR)
+      const inbox = readAllInbox()[e.from] ?? []
+      const recent = inbox.filter(i => i.receivedAt >= t - HOUR)
       if (recent.length > limits().inboundHour) {
         changeAgents(x => {
           x.paused[e.from] = t + HOUR
@@ -945,8 +947,17 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
       if (known.some(i => i.key === target.key && i.service)) return
       const base = { who, agent: e.via === 'agent', ref, team: isTeam, route: !handler }
       const later = limits().channelGapMin
-      const waits = later > 0 && !!handler && (rec?.members?.length ?? 0) > 2 && !meantFor(target.key, e)
-      notify(target, e.thread, (count: number) => noticeText({ ...base, count }), t, false, waits ? later : 0)
+      const only = isTeam && !!handler && rec?.mentionsOnly
+      const delay = later > 0 && !!handler && (rec?.members?.length ?? 0) > 2
+      const other =
+        (only || delay) &&
+        !e.at &&
+        !meantFor(
+          target.key,
+          inbox.find(i => i.id === e.id),
+        )
+      if (only && other) return
+      notify(target, e.thread, (count: number) => noticeText({ ...base, count }), t, false, other ? later : 0)
     },
 
     recheckDrafts() {
@@ -1103,6 +1114,27 @@ export function createTeamRouter({ team, cfg, items, schedule, now = Date.now, l
       const next = syncing.then(syncOnce, syncOnce)
       syncing = next.catch(() => 0)
       return next
+    },
+
+    handlerUnread(threads) {
+      const handlers = new Map<string, string>()
+      for (const t of threads) if (t.scope === TEAM && t.mentionsOnly && t.handler) handlers.set(t.key, t.handler.key)
+      const hits = new Set<string>()
+      if (!handlers.size) return hits
+      const reads = peekReads()
+      const { peers } = readAgents()
+      for (const [from, list] of Object.entries(readAllInbox())) {
+        for (const i of list) {
+          const key = i.thread
+          if (!key || i.held || hits.has(key)) continue
+          const session = handlers.get(key)
+          if (!session || i.receivedAt <= (reads ? Math.max(reads.since, reads.threads[key] ?? 0) : 0)) continue
+          // As in `inbound`: an address at the start is a session's own only for a writer with Agents on.
+          const direct = !!peers[from]?.on && (!!i.at || !!shortOf(i.text))
+          if (!direct && meantFor(session, i)) hits.add(key)
+        }
+      }
+      return hits
     },
 
     addressedUnread(givenReads) {

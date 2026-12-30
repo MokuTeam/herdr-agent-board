@@ -254,6 +254,14 @@ describe('team on, against a hub in this process', () => {
       403,
       { error: 'origin' },
     ])
+    for (const op of ['mentions', 'all']) {
+      const path = `/api/team/threads/team/general/${op}`
+      expect(await answer(post(url, path, {}, {}))).toEqual([403, { error: 'header' }])
+      expect(await answer(post(url, path, {}, { 'x-board': '1', origin: 'http://evil.example' }))).toEqual([
+        403,
+        { error: 'origin' },
+      ])
+    }
     expect(await answer(post(url, '/api/team/trust', { peer: anna.pub }, {}))).toEqual([403, { error: 'header' }])
     expect((await post(url, '/api/team/send', { to: 'nobody', text: 'hi' })).status).toBe(400)
     expect((await post(url, '/api/team/send', { to: anna.pub, text: ' ' })).status).toBe(400)
