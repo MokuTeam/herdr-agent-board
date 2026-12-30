@@ -7,7 +7,7 @@
 
 import { isRecord } from '../../adapters/json-store.ts'
 import { t } from '../../core/lang.ts'
-import { type NodeReveal, nodeRevealOf, RELAY_ERRORS } from '../../core/master-relay.ts'
+import { type NodeReveal, type NotificationClick, nodeRevealOf, RELAY_ERRORS } from '../../core/master-relay.ts'
 import { nodeKey } from '../../core/nodes.ts'
 import type { BoardState } from '../board-state.ts'
 import { json, type Route } from '../http.ts'
@@ -15,9 +15,11 @@ import { type Broadcaster, namedEvent } from '../sse.ts'
 
 export const REVEAL_MS = 15_000
 
+type Click = NotificationClick & { device?: string }
+
 export interface RevealState {
   /** A notification click asked for this session. */
-  asked(key: string): void
+  asked(key: string, click?: Click): void
   /**
    * What a page that connects now is told besides the board: the session asked for within
    * REVEAL_MS, once. A page in a minimized or covered window keeps no stream, and connects again
@@ -27,15 +29,15 @@ export interface RevealState {
 }
 
 export function revealState(now: () => number = Date.now): RevealState {
-  let revealing: { key: string; at: number } | null = null
+  let revealing: { key: string; at: number; click?: Click | undefined } | null = null
   return {
-    asked(key) {
-      revealing = { key, at: now() }
+    asked(key, click) {
+      revealing = { key, at: now(), click }
     },
     greet() {
       const r = revealing
       revealing = null
-      return r && now() - r.at < REVEAL_MS ? namedEvent('reveal', { key: r.key }) : ''
+      return r && now() - r.at < REVEAL_MS ? namedEvent('reveal', { key: r.key, ...r.click }) : ''
     },
   }
 }
@@ -68,10 +70,14 @@ export function revealRoute(
           ? board.items().find(i => i.pane === String(body.pane))
           : undefined
       if (!item) return json(404, { ok: false, error: t('err.gone') })
-      state.asked(item.key)
-      events.event('reveal', { key: item.key })
+      const click =
+        body.pane && typeof body.clickedAt === 'number' && Number.isSafeInteger(body.clickedAt)
+          ? { clickedAt: body.clickedAt, session: item.session, ...(item.device && { device: item.device }) }
+          : undefined
+      state.asked(item.key, click)
+      events.event('reveal', { key: item.key, ...click })
       // The master's pages hear it as they can; this answer does not wait for them.
-      if (up) void up({ key: item.key }).catch(() => null)
+      if (up) void up({ key: item.key, ...(click && { click }) }).catch(() => null)
       return json(200, { ok: true, key: item.key, pages: events.size() })
     },
   }
@@ -142,7 +148,8 @@ export function nodeRevealAnswer(raw: unknown, device: string, deps: NodeRevealD
   }
   const item = deps.findAny(key)
   if (!item) return json(404, { ok: false, error: t('err.gone') })
-  deps.state.asked(item.key)
-  deps.events.event('reveal', { key: item.key })
+  const click = what.click && { ...what.click, device }
+  deps.state.asked(item.key, click)
+  deps.events.event('reveal', { key: item.key, ...click })
   return json(200, { ok: true, key: item.key, pages: deps.events.size() })
 }

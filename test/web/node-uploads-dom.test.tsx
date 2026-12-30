@@ -174,7 +174,7 @@ test('attaching a file in a node session uploads with ?key= and sends the node p
   expect(localUpload?.url).toBe('/api/upload')
   expect(h.controls.attachments[0]?.path).toBe(LOCAL_PATH)
 
-  // Switching away while a node upload is still in flight drops it cleanly and never leaks its path to the next session.
+  // Switching away parks the node upload. Its completion must leave the local files untouched.
   let finishSlow: (r: Response) => void = () => {}
   globalThis.fetch = ((url: string) => {
     requests.push({ url, method: 'POST' })
@@ -188,12 +188,19 @@ test('attaching a file in a node session uploads with ?key= and sends the node p
   })
   expect(requests.at(-1)?.url).toBe(`/api/upload?key=${encodeURIComponent(NODE_KEY)}`)
   await h.render(LOCAL_KEY)
-  expect(h.controls.attachments).toEqual([])
+  expect(h.controls.attachments.map(a => a.path)).toEqual([LOCAL_PATH])
   await act(async () => {
     finishSlow(Response.json({ ok: true, path: NODE_PATH }))
     await new Promise(r => setTimeout(r, 20))
   })
-  expect(h.controls.attachments).toEqual([])
+  expect(h.controls.attachments.map(a => a.path)).toEqual([LOCAL_PATH])
+
+  await h.render(NODE_KEY)
+  expect(h.controls.attachments[0]?.path).toBe(NODE_PATH)
+  await act(async () => h.controls.discard())
+  await h.render(LOCAL_KEY)
+  expect(h.controls.attachments.map(a => a.path)).toEqual([LOCAL_PATH])
+  await act(async () => h.controls.discard())
 
   // Dropping/pasting while the sheet is closing (open === null) does not upload to master.
   const beforeClosed = requests.length

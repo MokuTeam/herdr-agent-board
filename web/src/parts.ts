@@ -65,6 +65,7 @@ export class Part<M> {
 export const settingsPart = new Part(partFiles('settings'), () => import('./parts/settings.ts'))
 /** The other side panels, and the owner's confirmation window, which shares its words with Team. */
 export const panelsPart = new Part(partFiles('panels'), () => import('./parts/panels.ts'))
+export const pastePicturePart = new Part(partFiles('paste-picture'), () => import('./parts/paste-picture.tsx'))
 /** The winter, and the other seasons with the sky (#1460): never ahead, only where one is on (components/SeasonLayer.tsx). */
 export const winterPart = new Part(partFiles('winter'), () => import('./parts/winter.ts'))
 export const seasonsPart = new Part(partFiles('seasons'), () => import('./parts/seasons.ts'))

@@ -56,3 +56,47 @@ test('storage errors do not send anything', () => {
   assert.equal(drafts.read('a'), null)
   assert.equal(drafts.save('a', 'text')?.text, 'text')
 })
+
+test('recover an unambiguous legacy draft only once, never over a scoped draft (#1774)', () => {
+  const data = new Map<string, string>()
+  const book = draftBook({
+    getItem: k => data.get(k) ?? null,
+    setItem: (k, v) => void data.set(k, v),
+    removeItem: k => void data.delete(k),
+  })
+  const original = book.save('sid', 'legacy')
+  book.recover('sid', '@one:sid', false)
+  assert.equal(book.read('@one:sid'), null)
+  assert.deepEqual(book.read('sid'), original)
+  book.recover('sid', '@two:sid', true)
+  assert.equal(book.read('@two:sid'), null)
+  book.save('second', 'old')
+  book.recover('second', '@one:second', true)
+  assert.equal(book.read('@one:second')?.text, 'old')
+  book.clear('@one:second')
+  book.recover('second', '@one:second', true)
+  assert.equal(book.read('@one:second'), null)
+  book.save('third', 'old')
+  book.save('@one:third', 'new')
+  book.recover('third', '@one:third', true)
+  assert.equal(book.read('@one:third')?.text, 'new')
+})
+
+test('an ambiguous bare SID stays untouched when the local session is edited or discarded (#1774)', () => {
+  const data = new Map<string, string>()
+  const storage = {
+    getItem: (k: string) => data.get(k) ?? null,
+    setItem: (k: string, v: string) => void data.set(k, v),
+    removeItem: (k: string) => void data.delete(k),
+  }
+  const old = draftBook(storage).save('sid', 'unknown')
+  const book = draftBook(storage, true)
+  book.recover('sid', 'sid', false)
+  assert.equal(book.read('sid'), null)
+  book.save('sid', 'local only')
+  assert.equal(book.read('sid')?.text, 'local only')
+  book.clear('sid')
+  assert.deepEqual(draftBook(storage).read('sid'), old)
+  book.recover('sid', '@node:sid', true)
+  assert.equal(book.read('@node:sid'), null)
+})

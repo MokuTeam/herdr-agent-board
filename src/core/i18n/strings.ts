@@ -192,6 +192,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'mobile.readOnly': 'No fresh data from herdr: sending and going to sessions wait until it is back',
     'attention.unseen': 'Not viewed',
     'attention.next': 'Next',
+    'toast.openChat': 'Notification for {name}. Your current chat is still open.',
     'attention.nextHint': 'Open the next card that needs you (N). Opening it does not accept a result.',
     'attention.waitAge': 'Waiting: {age}',
     'attention.activityAge': 'Last activity: {age}',
@@ -1170,6 +1171,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'mobile.readOnly': 'Нет свежих данных от herdr: отправка и переход к сессиям подождут, пока они вернутся',
     'attention.unseen': 'Не просмотрено',
     'attention.next': 'Дальше',
+    'toast.openChat': 'Уведомление от {name}. Текущий чат остаётся открыт.',
     'attention.nextHint':
       'Открыть следующую карточку, которой нужно внимание (N). Открыть не значит принять результат.',
     'attention.waitAge': 'Ожидает: {age}',

@@ -76,6 +76,7 @@ export interface ComposerDeps {
   page(): ComposerPage
   setText(text: string): void
   /** Drops the box's files, previews and all. */
+  selectFiles?(owner: string): void
   clearFiles(): void
   /** Empties the box's files but keeps their previews: the message's bubble and "Edit" keep them. */
   releaseFiles(): void
@@ -326,7 +327,8 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
       // Files belong to the session they were added for, never to the next one; the same one
       // opened again keeps them.
       const it = page.selected ?? page.item(key)
-      if ((!target || !it || !sameTarget(target, it)) && page.files.length) {
+      if (deps.selectFiles && it) deps.selectFiles(replyTarget(it))
+      else if ((!target || !it || !sameTarget(target, it)) && page.files.length) {
         deps.clearFiles()
         deps.toast(page.t('toast.attachDropped'))
       }

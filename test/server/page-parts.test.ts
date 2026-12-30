@@ -178,9 +178,24 @@ describe('the board’s own page', () => {
     }
   })
 
+  test('the phone attachment picker loads only on demand (#1774)', () => {
+    const file = named('part-paste-picture')
+    expect(file).toBeTruthy()
+    expect(page.later()).not.toContain(file)
+    expect(sourcesOf(page.map())).not.toContain('web/src/models/clipboard-image.ts')
+    expect(sourcesOf(String(page.file('part-paste-picture.js.map')))).toContain('web/src/models/clipboard-image.ts')
+  })
+
   test('app.js knows the files of each part, the one two parts share too', () => {
     const parts = partsOf()
-    expect(Object.keys(parts).sort()).toEqual(['lane-choices', 'panels', 'seasons', 'settings', 'winter'])
+    expect(Object.keys(parts).sort()).toEqual([
+      'lane-choices',
+      'panels',
+      'paste-picture',
+      'seasons',
+      'settings',
+      'winter',
+    ])
     // Bun has app.js preload what a part imports, by a list of its own: no name there may be another one.
     const code = [page.js(), ...Object.values(parts).flatMap(own => own.map(address => String(page.file(address))))]
     for (const [address] of code.join('\n').matchAll(/part-[\w-]+\.js\?v=[\w-]+/g))

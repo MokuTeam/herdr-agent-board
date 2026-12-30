@@ -25,6 +25,7 @@ export interface Draft {
 export type DraftStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
 
 export interface DraftBook {
+  recover(legacy: string, session: string, unique: boolean): void
   read(session: string | null | undefined): Draft | null
   save(session: string | null | undefined, text: string): Draft | null
   clear(session: string | null | undefined, expectedId?: string | null): void
@@ -38,13 +39,28 @@ const isDraft = (value: unknown): value is Draft =>
   'id' in value &&
   typeof value.id === 'string'
 
-export function draftBook(storage: DraftStorage): DraftBook {
+export function draftBook(storage: DraftStorage, scopeLocal = false): DraftBook {
   const prefix = 'board.draft.'
+  const address = (session: string) =>
+    scopeLocal && !session.startsWith('@') ? `board.localDraft.${session}` : prefix + session
   return {
+    recover(legacy, session, unique) {
+      // Legacy records have no owner metadata. Keep the original even after a successful copy.
+      try {
+        const raw = storage.getItem(prefix + legacy)
+        if (!raw) return
+        const old: unknown = JSON.parse(raw)
+        if (!isDraft(old)) return
+        const marker = `board.draftRecovery.${legacy}`
+        if (storage.getItem(marker) === old.id) return
+        if (unique && storage.getItem(address(session)) === null) storage.setItem(address(session), raw)
+        storage.setItem(marker, old.id)
+      } catch {}
+    },
     read(session) {
       if (!session) return null
       try {
-        const value: unknown = JSON.parse(storage.getItem(prefix + session) ?? 'null')
+        const value: unknown = JSON.parse(storage.getItem(address(session)) ?? 'null')
         return isDraft(value) ? value : null
       } catch {
         return null
@@ -54,7 +70,7 @@ export function draftBook(storage: DraftStorage): DraftBook {
       if (!session) return null
       const draft = { text, id: newDraftId() }
       try {
-        storage.setItem(prefix + session, JSON.stringify(draft))
+        storage.setItem(address(session), JSON.stringify(draft))
       } catch {}
       return draft
     },
@@ -63,7 +79,7 @@ export function draftBook(storage: DraftStorage): DraftBook {
       const value = this.read(session)
       if (expectedId && value?.id !== expectedId) return
       try {
-        storage.removeItem(prefix + session)
+        storage.removeItem(address(session))
       } catch {}
     },
   }

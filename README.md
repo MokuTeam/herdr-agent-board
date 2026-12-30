@@ -504,11 +504,15 @@ raised when it is already open.
 
 To land on one session, from a desktop notification's click handler (the board's own
 [notifications](#notifications) do this) say: `bun src/entrypoints/web-open.ts --pane <herdr pane id>`.
-The board's window comes up and opens that session's sheet (a page in a minimized or covered window
-is told as it connects again, within 15 s); with no board window, a new one opens on it
+The board's window comes up and opens that session's sheet. A focused editor, draft or attachment
+keeps the current conversation open and offers an Open button. A later selection wins over a
+delayed notification. Switching chats keeps files with their original session in this page.
+A page in a minimized or covered window
+is told as it connects again, within 15 s. With no board window, a new one opens on it
 (`#session=<key>` in its address). It does not start the board: exit code 3 means the board does not
 run or has no session in that pane, so the handler can go to the pane in herdr instead. The same
-goes to the board as `POST /api/reveal` with `{ "pane": "<id>" }` or `{ "key": "<session>" }`.
+goes to the board as `POST /api/reveal` with `{ "pane": "<id>", "clickedAt": <unix-ms> }`.
+A plain pane or key request without the click time only scrolls to the card while another chat is open.
 
 - Lanes by category, columns by state, live over Server-Sent Events. A column with no card on
   show narrows to its head (name and count) and the others share its room, gliding as it fills

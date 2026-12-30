@@ -11,6 +11,7 @@ import { useHoldReload } from './useHoldReload.ts'
 import { useLatest } from './useLatest.ts'
 
 export interface AttachmentsApi {
+  select(owner: string): void
   list: readonly Attachment[]
   add(files: readonly File[]): void
   remove(id: number): void
@@ -33,15 +34,25 @@ export function useAttachments(sessionKey?: string | null): AttachmentsApi {
   // The list as of now, for uploads that finish later.
   const current = useRef(list)
   const seq = useRef(0)
-  useHoldReload(list.length > 0)
+  const parked = useRef(new Map<string, readonly Attachment[]>())
+  useHoldReload(list.length > 0 || parked.current.size > 0)
 
   const [controls] = useState(() => {
     const commit = (next: readonly Attachment[]) => {
       current.current = next
       setList(next)
     }
-    const update = (id: number, fields: Partial<Attachment>) =>
-      commit(current.current.map(a => (a.id === id ? { ...a, ...fields } : a)))
+    let owner = ''
+    const update = (id: number, fields: Partial<Attachment>) => {
+      const patch = (a: Attachment) => (a.id === id ? { ...a, ...fields } : a)
+      for (const [key, files] of parked.current) {
+        if (files.some(a => a.id === id)) {
+          parked.current.set(key, files.map(patch))
+          return
+        }
+      }
+      commit(current.current.map(patch))
+    }
 
     // In a phone's browser the network may still be waking when the page comes back from the
     // picker: an upload that did not get through is tried again, three times a second apart.
@@ -68,6 +79,14 @@ export function useAttachments(sessionKey?: string | null): AttachmentsApi {
     }
 
     return {
+      select(next: string) {
+        if (owner === next) return
+        if (current.current.length) parked.current.set(owner, current.current)
+        owner = next
+        const files = parked.current.get(owner)
+        parked.current.delete(owner)
+        commit(files ?? [])
+      },
       add(files: readonly File[]): void {
         const { t, canEdit, toast, sessionKey } = latest.current
         // A phone's browser comes back from the photo picker or the camera before the board's live

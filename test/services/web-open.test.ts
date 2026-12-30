@@ -53,7 +53,7 @@ test('the board’s window comes up and shows the session, a page in it open or 
     expect(await openWeb(board.cfg, { pane: 'w1:p1', window: win })).toEqual({ ok: true, url, key: 's1' })
     expect(did).toEqual(['raise'])
     expect(board.asked).toHaveLength(1)
-    expect(board.asked[0]?.body).toEqual({ pane: 'w1:p1' })
+    expect(board.asked[0]?.body).toMatchObject({ pane: 'w1:p1', clickedAt: expect.any(Number) })
     expect(board.asked[0]?.headers['x-board']).toBe('1')
   }
 })

@@ -4,6 +4,7 @@
 // the foot of the thread at once (the outbox: its bubble, Retry and Edit).
 
 import { type RefObject, useLayoutEffect, useRef, useState } from 'react'
+import type { Item } from '../../../src/core/types.ts'
 import type { SessionDetail } from '../api/client.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
 import type { Asked } from '../models/asked.ts'
@@ -11,6 +12,7 @@ import type { Attachment } from '../models/composer.ts'
 import { type AnswerState, composerSession, type OutboxEntry } from '../models/composer-session.ts'
 import type { DetailValue } from '../models/detail-resource.ts'
 import { draftBook } from '../models/drafts.ts'
+import { draftKey, sameTarget } from '../models/sheet.ts'
 import { quoteDraft } from '../models/todos.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
 import { useAttachments } from './useAttachments.ts'
@@ -60,11 +62,14 @@ export interface ComposerControls {
 }
 
 // localStorage may be missing or refuse (a private window): the draft book's try/catch takes it.
-const drafts = draftBook({
-  getItem: key => localStorage.getItem(key),
-  setItem: (key, value) => localStorage.setItem(key, value),
-  removeItem: key => localStorage.removeItem(key),
-})
+const drafts = draftBook(
+  {
+    getItem: key => localStorage.getItem(key),
+    setItem: (key, value) => localStorage.setItem(key, value),
+    removeItem: key => localStorage.removeItem(key),
+  },
+  true,
+)
 
 /**
  * A task's "To chat" (#202): its point quoted at the top of the session's draft, which its sheet
@@ -81,6 +86,7 @@ export function quoteInDraft(session: string | null, text: string): void {
 export function useComposer(
   reload: (key: string) => void,
   detail: DetailValue<SessionDetail> | null = null,
+  target?: Item,
 ): ComposerControls {
   const t = useT()
   const board = useBoardContext()
@@ -117,6 +123,7 @@ export function useComposer(
         }
       },
       setText: show,
+      selectFiles: owner => latest.current.attachments.select(owner),
       clearFiles: () => latest.current.attachments.clear(),
       releaseFiles: () => latest.current.attachments.release(),
       restoreFiles: files => latest.current.attachments.restore(files),
@@ -136,9 +143,32 @@ export function useComposer(
 
   useHoldReload(session.unsent(key => !!board.data?.items.some(i => i.key === key)))
 
-  const { open, opened, compose } = board.ui
+  const { opened, compose } = board.ui
+  const selected = target ?? board.ui.selected ?? board.data?.items.find(i => i.key === board.ui.open)
+  const open = selected ? board.ui.open : null
   // biome-ignore lint/correctness/useExhaustiveDependencies: an opening is when to take the session's draft, not something it reads
-  useLayoutEffect(() => session.opened(open, compose), [open, opened, session])
+  useLayoutEffect(() => {
+    const data = board.data
+    if (open && selected && data && !data.stale && board.connected) {
+      const legacy = selected.session || selected.key
+      const owners = data.items.filter(i => (i.session || i.key) === legacy)
+      const scoped = draftKey(selected)
+      const complete = !data.devices?.some(d => d.kind !== null && d.link?.state !== 'online')
+      // Another device may have left the board since this browser last saw its card.
+      const conflict =
+        owners.length > 1 ||
+        Object.keys(board.ui.viewed).some(
+          key => key !== selected.key && (key === legacy || (key.startsWith('@') && key.endsWith(`:${legacy}`))),
+        )
+      if (scoped && (complete || conflict))
+        drafts.recover(
+          legacy,
+          scoped,
+          !conflict && owners.length === 1 && !!owners[0] && sameTarget(owners[0], selected),
+        )
+    }
+    session.opened(open, compose)
+  }, [open, opened, session])
   // The open session's detail as this draw has it.
   const openDetail = open !== null && detail?.key === open ? detail.data : null
   // The open session's thread has some of them now, or they waited long enough: they go for good.
