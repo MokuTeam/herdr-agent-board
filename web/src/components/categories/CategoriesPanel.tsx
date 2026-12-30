@@ -15,6 +15,7 @@ import {
   paletteAfter,
   profileChoices,
 } from '../../models/categories.ts'
+import { laneTree } from '../../models/lane-picks.ts'
 import { reducedMotion } from '../../models/spring.ts'
 import { sendError } from '../../models/team.ts'
 import { confirmError, ownerPost } from '../../models/team-confirm.ts'
@@ -120,12 +121,7 @@ export function CategoriesPanel({ open, focus, onClose, onOpen }: CategoriesPane
   const shown = useHeld(data, !!drag)
   const moves = useHeld(ui.moves, !!drag)
   const projects = shown?.categories ?? []
-  const groups = new Map<string, BoardCategory[]>()
-  for (const c of projects) {
-    const name = c.nodeOnly ? '' : (c.group ?? '')
-    if (!groups.has(name)) groups.set(name, [])
-    groups.get(name)?.push(c)
-  }
+  const groups = laneTree(projects)
   for (const name of empty) if (!groups.has(name)) groups.set(name, [])
   const loose = groups.get('') ?? []
   groups.delete('')

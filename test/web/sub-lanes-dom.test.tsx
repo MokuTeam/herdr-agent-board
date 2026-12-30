@@ -615,7 +615,7 @@ describe('the categories panel', () => {
     expect(page.one(`${source} .cat-settings`).hidden).toBe(false)
     await page.click(more)
     await key(page.one('.cat-actions button'), 'ArrowDown')
-    expect(document.activeElement?.textContent).toBe('No group')
+    expect(document.activeElement?.textContent).toBe('Top level')
     await page.click('.cat-actions button[aria-pressed="false"]')
     expect(sent(calls)).toEqual([['/api/categories', 'POST', '1', { op: 'move', id: 'acme', group: '', before: null }]])
     expect(page.one(source).closest('.cat-section')?.getAttribute('data-group')).toBe('Studio')
@@ -663,7 +663,7 @@ describe('the categories panel', () => {
     expect(calls).toEqual([])
     await page.click(`${row} .cat-del`)
     expect(sent(calls)).toEqual([['/api/categories', 'POST', '1', { op: 'sub-delete', id: 'acme', sub: 'web' }]])
-    expect(toasts).toEqual(['Part “Web” deleted'])
+    expect(toasts).toEqual(['Sub-lane “Web” deleted'])
     await act(async () => page.root.unmount())
   })
 
@@ -852,7 +852,7 @@ describe('the categories panel', () => {
     await enter(api, 'c:/work/ACME/')
     expect([note(), api.value]).toEqual(["Already the lane's folder", 'c:/work/ACME/'])
     await enter(api, 'C:\\WORK\\zevra')
-    expect([note(), api.value]).toEqual(['Already the folder of part “Web”', 'C:\\WORK\\zevra'])
+    expect([note(), api.value]).toEqual(['Already the folder of sub-lane “Web”', 'C:\\WORK\\zevra'])
     expect(calls).toEqual([])
     // A folder inside the lane's: the sub-lane's, as the server resolved it.
     await enter(api, 'c:\\work\\acme\\portal')
@@ -863,7 +863,7 @@ describe('the categories panel', () => {
     await leave(page)
   })
 
-  test('Add a part opens the draft with focus. No draft on a plain opening', async () => {
+  test('Add a sub-lane opens the draft with focus. No draft on a plain opening', async () => {
     const page = await mount(list({ id: 'acme', part: 'subs' }), on())
     await act(async () => {
       await Bun.sleep(45)

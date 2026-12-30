@@ -6,17 +6,43 @@
 import { splitLane } from '../../../src/core/sub-lanes.ts'
 
 /** The lanes on show in the order they were picked; empty: every lane. */
-export type LanePicks = readonly string[] & { readonly group?: string }
+export type LanePicks = readonly string[] & { readonly group?: string; readonly parentId?: string }
 
-type Lane = { id: string; group?: string; alwaysShow?: boolean }
+type Lane = { parentId?: string; nodeOnly?: boolean; id: string; group?: string; alwaysShow?: boolean }
+
+/** Both the toolbar and the editor walk the same two edges. The last
+ * edge is always the native lane/sub address, never a visual parent's key. */
+export function laneTree<T extends Lane>(categories: readonly T[]) {
+  const roots = new Map<string, T[]>()
+  const titles = new Map<string, string>()
+  for (const lane of categories)
+    if (!lane.nodeOnly && lane.parentId && lane.group) titles.set(lane.parentId, lane.group)
+  for (const c of categories) {
+    const title = c.nodeOnly ? '' : ((c.parentId ? titles.get(c.parentId) : c.group) ?? '')
+    const children = roots.get(title) ?? []
+    children.push(c)
+    roots.set(title, children)
+  }
+  return roots
+}
 
 /** A node can draw its own lanes before the main board's arrive. Empty picks show All
  * while keeping the name. Keep the same filter for effects until the ordered IDs change. */
 export function groupPicks(group: string, categories?: readonly Lane[], previous?: LanePicks): LanePicks {
-  const ids = categories?.filter(c => c.group === group).map(c => c.id) ?? []
-  if (previous?.group === group && previous.length === ids.length && ids.every((id, i) => previous[i] === id))
+  const key = previous?.parentId ?? `parent:legacy:${group}`
+  const current = categories?.find(c => !c.nodeOnly && c.parentId === key)?.group
+  const title = current ?? group
+  const members = laneTree(categories ?? []).get(title) ?? []
+  const parentId = members[0]?.parentId ?? previous?.parentId
+  const ids = members.map(c => c.id)
+  if (
+    previous?.group === title &&
+    previous.parentId === parentId &&
+    previous.length === ids.length &&
+    ids.every((id, i) => previous[i] === id)
+  )
     return previous
-  return Object.assign(ids, { group })
+  return Object.assign(ids, { group: title, ...(parentId && { parentId }) })
 }
 
 export const groupId = (group: string): string => `group:${group}`
@@ -104,7 +130,9 @@ export function parseLanes(text: string): LanePicks {
       if (Array.isArray(value) && value.every(id => typeof id === 'string'))
         return [...new Set(value.filter(id => id !== '' && id !== 'all'))]
       if (value && typeof value === 'object' && 'group' in value && typeof value.group === 'string' && value.group)
-        return groupPicks(value.group)
+        return 'parentId' in value && typeof value.parentId === 'string' && value.parentId.startsWith('parent:')
+          ? Object.assign([], { group: value.group, parentId: value.parentId })
+          : groupPicks(value.group)
     } catch {
       // A lane id, as before.
     }
@@ -114,6 +142,6 @@ export function parseLanes(text: string): LanePicks {
 
 /** Keep a group by name. Even a one-lane group can gain more lanes. */
 export function lanesText(picks: LanePicks): string {
-  if (picks.group) return JSON.stringify({ group: picks.group })
+  if (picks.group) return JSON.stringify({ group: picks.group, parentId: picks.parentId })
   return picks.length === 0 ? 'all' : picks.length === 1 ? (picks[0] ?? 'all') : JSON.stringify(picks)
 }

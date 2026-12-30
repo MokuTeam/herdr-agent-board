@@ -180,3 +180,32 @@ test('a picked project frames its parts in either layout, including grouped proj
     }
   }
 })
+
+test('a saved visual choice follows the stable key across a rename and a missing snapshot', () => {
+  const named = categories.map(c => (c.group === 'Forest' ? { ...c, parentId: 'parent:1' } : c))
+  const picked = boardUi(initial(), { type: 'pickGroup', group: 'Forest', categories: named })
+  const text = lanesText(picked.filter)
+  expect(JSON.parse(text)).toEqual({ group: 'Forest', parentId: 'parent:1' })
+  const gone = settle(text, [])
+  expect([...gone]).toEqual([])
+  const renamed = named.map(c => (c.group === 'Forest' ? { ...c, group: 'Wood' } : c))
+  const restored = settle(lanesText(gone), renamed)
+  expect([...restored]).toEqual(['fir', 'oak'])
+  expect(restored.group).toBe('Wood')
+  expect(row(restored, renamed).map(o => o.id)).toContain('group:Wood')
+  expect([...settle(text, categories)]).toEqual(['fir', 'oak'])
+})
+
+test('a first rename preserves old named picks, with native sub-lane addresses in the third row', () => {
+  const tree = categories.map(c =>
+    c.group === 'Forest'
+      ? { ...c, group: 'Wood', parentId: 'parent:legacy:Forest', subLanes: [{ ...lane('leaf'), title: 'Leaf' }] }
+      : c,
+  )
+  const restored = settle('{"group":"Forest"}', tree)
+  expect([...restored]).toEqual(['fir', 'oak'])
+  const options = laneOptions(tree, items, ['fir'], of, translator('en'), () => '')
+  expect(options.map(o => o.id)).toContain('fir/leaf')
+  expect(options.every(o => o.id.split('/').length <= 2)).toBe(true)
+  expect(lanesText(settle('fir/leaf', tree))).toBe('fir/leaf')
+})

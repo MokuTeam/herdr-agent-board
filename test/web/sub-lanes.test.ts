@@ -410,7 +410,7 @@ describe('menus', () => {
     ])
   })
 
-  test("the lane's menu offers Add a part unless disabled, for a lane in the settings", () => {
+  test("the lane's menu offers Add a sub-lane unless disabled, for a lane in the settings", () => {
     const ctx = { t: en, canMutate: true, canEdit: true, filter: [] }
     const menuIds = (c: Parameters<typeof laneMenu>[1], cat = ACME) =>
       laneMenu(cat, c).flatMap(i => ('id' in i ? [i.id] : []))
@@ -420,7 +420,7 @@ describe('menus', () => {
     expect(menuIds(ctx, { ...OTHER, nodeOnly: true })).not.toContain('subLanes')
     expect(menuIds({ ...ctx, subLanes: true }, { ...OTHER, configured: false })).not.toContain('subLanes')
     const item = laneMenu(ACME, { ...ctx, subLanes: true }).find(i => 'id' in i && i.id === 'subLanes')
-    expect(item && 'label' in item && item.label).toBe('Add a part')
+    expect(item && 'label' in item && item.label).toBe('Add a sub-lane')
     const gray = laneMenu(ACME, { ...ctx, canEdit: false, subLanes: true }).find(i => 'id' in i && i.id === 'subLanes')
     expect(gray && 'disabled' in gray && gray.disabled).toBe(true)
   })

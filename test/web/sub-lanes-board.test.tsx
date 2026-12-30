@@ -372,7 +372,7 @@ describe('menus', () => {
     }
   })
 
-  test("the lane's menu, from its head or a sub-lane's: Add a part opens the panel", () => {
+  test("the lane's menu, from its head or a sub-lane's: Add a sub-lane opens the panel", () => {
     const w = world(
       '<section class="lane" data-cat="acme"><div class="lane-bar"><header class="lane-head" id="head">Acme</header></div>' +
         '<div class="sub-group" data-sub="web"><button class="sub-head" id="sub">Web</button></div></section>',
