@@ -75,12 +75,15 @@ export function CaseHead({ head, sessions }: { head: ThreadRow; sessions: readon
         </p>
       )}
       {head.state && (
-        <div className="wt-case-state">
-          <span className="wt-case-label">
-            {t('wt.case.state')} · {when(head.state.at)} · {stateBy(head.state.by)}
-          </span>
-          <p>{head.state.text}</p>
-        </div>
+        <details className="wt-case-state">
+          <summary>{t('wt.case.state')}</summary>
+          <div>
+            <span className="wt-case-label">
+              {when(head.state.at)} · {stateBy(head.state.by)}
+            </span>
+            <p>{head.state.text}</p>
+          </div>
+        </details>
       )}
       {sessions.length > 0 && (
         <details className="wt-case-sessions">
