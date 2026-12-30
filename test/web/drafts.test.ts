@@ -91,6 +91,13 @@ test('an ambiguous bare SID stays untouched when the local session is edited or 
   }
   const old = draftBook(storage).save('sid', 'unknown')
   const book = draftBook(storage, true)
+  book.observe(
+    [
+      { key: 'a', session: 'sid' },
+      { key: '@node:a', session: 'sid', device: 'node' },
+    ],
+    true,
+  )
   book.recover('sid', 'sid', false)
   assert.equal(book.read('sid'), null)
   book.save('sid', 'local only')
@@ -99,4 +106,60 @@ test('an ambiguous bare SID stays untouched when the local session is edited or 
   assert.deepEqual(draftBook(storage).read('sid'), old)
   book.recover('sid', '@node:sid', true)
   assert.equal(book.read('@node:sid'), null)
+})
+
+test('a collision before the first chat survives incomplete snapshots, reconnect and reload (#1774)', () => {
+  for (const sid of ['sa', 'a']) {
+    const data = new Map<string, string>()
+    const storage = {
+      getItem: (k: string) => data.get(k) ?? null,
+      setItem: (k: string, v: string) => void data.set(k, v),
+      removeItem: (k: string) => void data.delete(k),
+    }
+    const key = `board.draft.${sid}`
+    const raw = JSON.stringify({ id: 'pre-device', text: 'unknown' })
+    data.set(key, raw)
+    const a = { key: 'a', session: sid }
+    const b = { key: '@node:a', device: 'node', session: sid }
+    const book = draftBook(storage, true)
+    book.observe([a, b], true)
+    book.observe([a], false)
+    const reload = draftBook(storage, true)
+    reload.observe([a], true)
+    reload.recover(sid, sid, true)
+    assert.equal(reload.read(sid), null)
+    reload.observe([a, b], true)
+    reload.recover(sid, `@node:${sid}`, true)
+    assert.equal(reload.read(`@node:${sid}`), null)
+    assert.equal(data.get(key), raw)
+  }
+})
+
+test('only a complete and consistent history can supply a legacy draft (#1774)', () => {
+  const item = { key: '@node:a', device: 'node', session: 'a' }
+  const storage = new Map<string, string>()
+  const book = () =>
+    draftBook(
+      {
+        getItem: k => storage.get(k) ?? null,
+        setItem: (k, v) => void storage.set(k, v),
+        removeItem: k => void storage.delete(k),
+      },
+      true,
+    )
+  const raw = JSON.stringify({ id: 'pre-device', text: 'legacy' })
+  storage.set('board.draft.a', raw)
+  let first = book()
+  first.recover('a', '@node:a', true)
+  assert.equal(first.read('@node:a'), null)
+  first.observe([item], true)
+  first.recover('a', '@node:a', true)
+  assert.equal(first.read('@node:a')?.text, 'legacy')
+  first = book()
+  first.observe([{ key: 'a', session: 'a' }], true)
+  assert.equal(first.blocked('pre-device'), true)
+  assert.equal(first.read('@node:a'), null)
+  assert.equal(storage.get('board.draft.a'), raw)
+  first.save('@node:a', 'fresh')
+  assert.equal(first.read('@node:a')?.text, 'fresh')
 })

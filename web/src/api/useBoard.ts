@@ -1,6 +1,7 @@
 // The live board: the event stream plus an uncached snapshot (models/lifecycle.ts), suspended
 // while the page is hidden, offline or not drawn (models/drawn.ts) and resumed when it is back.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { drafts } from '../models/drafts.ts'
 import { watchDrawn } from '../models/drawn.ts'
 import { boardConnection } from '../models/lifecycle.ts'
 import { nextRetryMs, remotePage, UNPAIRED } from '../models/remote-page.ts'
@@ -97,6 +98,15 @@ export function useBoard(): LiveBoard {
       },
       data(value) {
         if (!isBoardPayload(value)) return
+        const board: BoardPayload = value
+        const complete =
+          !value.stale &&
+          !value.devices?.some(
+            d =>
+              d.kind !== null &&
+              (d.link?.state !== 'online' || !d.payloadAt || !board.items.some(i => i.device === d.id)),
+          )
+        drafts.observe(value.items, complete)
         latest = value
         setData(value)
       },

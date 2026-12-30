@@ -358,6 +358,7 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
         return
       const it = key ? page.item(key) : undefined
       if (!key || open !== key || !it || !target || !sameTarget(target, it)) return
+      if (draft && drafts.blocked(draft.id)) return
       save(page.text)
       // The draft stays stored until the session has the message: a reload before that keeps it.
       const request = draft ?? drafts.save(draftKey(it), page.text)
@@ -423,6 +424,10 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
     answer: answerOf,
 
     cards() {
+      if (draft && drafts.blocked(draft.id)) {
+        draft = null
+        deps.setText('')
+      }
       let forgot = false
       for (const [of, { owner, asked }] of answered) {
         const key = owner.key

@@ -11,8 +11,8 @@ import type { Asked } from '../models/asked.ts'
 import type { Attachment } from '../models/composer.ts'
 import { type AnswerState, composerSession, type OutboxEntry } from '../models/composer-session.ts'
 import type { DetailValue } from '../models/detail-resource.ts'
-import { draftBook } from '../models/drafts.ts'
-import { draftKey, sameTarget } from '../models/sheet.ts'
+import { drafts } from '../models/drafts.ts'
+import { draftKey } from '../models/sheet.ts'
 import { quoteDraft } from '../models/todos.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
 import { useAttachments } from './useAttachments.ts'
@@ -60,16 +60,6 @@ export interface ComposerControls {
   removeFile(id: number): void
   outbox: OutboxControls
 }
-
-// localStorage may be missing or refuse (a private window): the draft book's try/catch takes it.
-const drafts = draftBook(
-  {
-    getItem: key => localStorage.getItem(key),
-    setItem: (key, value) => localStorage.setItem(key, value),
-    removeItem: key => localStorage.removeItem(key),
-  },
-  true,
-)
 
 /**
  * A task's "To chat" (#202): its point quoted at the top of the session's draft, which its sheet
@@ -151,21 +141,11 @@ export function useComposer(
     const data = board.data
     if (open && selected && data && !data.stale && board.connected) {
       const legacy = selected.session || selected.key
-      const owners = data.items.filter(i => (i.session || i.key) === legacy)
       const scoped = draftKey(selected)
-      const complete = !data.devices?.some(d => d.kind !== null && d.link?.state !== 'online')
-      // Another device may have left the board since this browser last saw its card.
-      const conflict =
-        owners.length > 1 ||
-        Object.keys(board.ui.viewed).some(
-          key => key !== selected.key && (key === legacy || (key.startsWith('@') && key.endsWith(`:${legacy}`))),
-        )
-      if (scoped && (complete || conflict))
-        drafts.recover(
-          legacy,
-          scoped,
-          !conflict && owners.length === 1 && !!owners[0] && sameTarget(owners[0], selected),
-        )
+      const conflict = Object.keys(board.ui.viewed).some(
+        key => key !== selected.key && (key === legacy || (key.startsWith('@') && key.endsWith(`:${legacy}`))),
+      )
+      if (scoped) drafts.recover(legacy, scoped, !conflict)
     }
     session.opened(open, compose)
   }, [open, opened, session])

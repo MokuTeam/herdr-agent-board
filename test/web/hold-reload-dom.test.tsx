@@ -64,6 +64,7 @@ class FakeStream {
 /** The version the board runs, its sessions, whether it takes a message, and how often the page reloaded. */
 let version = 'a'
 let items = [item({ key: 's1' })]
+let messages = 0
 let takes = true
 let reloads = 0
 
@@ -150,6 +151,7 @@ beforeAll(async () => {
     if (one) return Response.json({ thread: one, lines: [] })
     if (url.endsWith('/card')) return Response.json({ ok: true })
     if (url.includes('upload')) return Response.json({ ok: true, path: '/uploads/2026-12-24/plan.pdf' })
+    if (url.endsWith('/message')) messages++
     if (url.endsWith('/message'))
       return Response.json(takes ? { ok: true } : { error: 'no' }, { status: takes ? 200 : 500 })
     return new Promise<Response>(() => {})
@@ -251,6 +253,7 @@ beforeEach(async () => {
   version = 'a'
   items = [item({ key: 's1' })]
   channels = []
+  messages = 0
   takes = true
   reloads = 0
   localStorage.clear()
@@ -485,4 +488,22 @@ test('Reload now does not wait', async () => {
   waits()
   await act(async () => line()?.querySelector('button')?.click())
   expect(reloads).toBe(1)
+})
+
+test('a missing duplicate does not make a legacy draft safe to send on first open (#1774)', async () => {
+  const local = item({ key: 'a', session: 'a' })
+  const remote = item({ key: '@node:a', device: 'node', session: 'a' })
+  const raw = JSON.stringify({ id: 'pre-device', text: 'ambiguous' })
+  localStorage.setItem('board.draft.a', raw)
+  items = [local, remote]
+  await comes()
+  items = [local]
+  await comes()
+  await act(async () => page.board.dispatch({ type: 'open', key: 'a' }))
+  const opened = page.composer.text
+  items = [local, remote]
+  await comes()
+  await act(async () => page.composer.send())
+  expect([opened, page.composer.text, messages]).toEqual(['', '', 0])
+  expect(localStorage.getItem('board.draft.a')).toBe(raw)
 })
