@@ -48,12 +48,12 @@ test('drafts go by the Claude session, else by the card', () => {
 
 test('the detail is read again when what the card says changes', () => {
   const a = item({ key: 'a', activity: 5, status: 'working', column: 'work', doing: 'x' })
-  expect(detailStamp(a)).toBe('5|working|work|undefined|x|other||')
+  expect(detailStamp(a)).toBe('[null,"a"]|5|working|work|undefined|x|other||')
   expect(detailStamp({ ...a, wait: 'review' })).not.toBe(detailStamp(a))
   expect(detailStamp({ ...a, name: 'renamed' })).toBe(detailStamp(a))
   // A helper at work changes the sheet too, while the session itself may wait for it.
   const helping = { ...a, helpers: { running: 1, total: 1, workflows: 0, live: [], at: 9 } }
-  expect(detailStamp(helping)).toBe('5|working|work|undefined|x|other|9|1')
+  expect(detailStamp(helping)).toBe('[null,"a"]|5|working|work|undefined|x|other|9|1')
   expect(detailStamp({ ...helping, helpers: { ...helping.helpers, at: 10 } })).not.toBe(detailStamp(helping))
 })
 
@@ -61,6 +61,16 @@ describe('a new board and the open session’s detail', () => {
   const a = item({ key: 'a', activity: 5, status: 'working', column: 'work' })
   const fresh = { stale: false, items: [a] }
   const turn = { before: { stale: false }, board: fresh, key: 'a', stamp: detailStamp(a), status: 'ready' as const }
+  test('a reused key and its restoration reload detail even with an unchanged status (#1764)', () => {
+    for (const replacement of [
+      { ...a, session: 'other' },
+      { ...a, device: 'node' },
+    ]) {
+      const board = { ...fresh, items: [replacement] }
+      expect(detailOnBoard({ ...turn, board })?.kind).toBe('load')
+      expect(detailOnBoard({ ...turn, stamp: detailStamp(replacement) })?.kind).toBe('load')
+    }
+  })
   test('nothing new on its card: nothing to read', () => {
     expect(detailOnBoard(turn)).toBe(null)
   })
