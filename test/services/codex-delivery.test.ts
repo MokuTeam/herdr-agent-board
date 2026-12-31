@@ -3,6 +3,7 @@ import { expect, onTestFinished, test } from 'bun:test'
 import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { codexUserEcho } from '../../src/core/codex.ts'
 import { codexTookIn, codexTyped } from '../../src/services/codex-delivery.ts'
 
 test('a rollout without the message is read again once its size or time is another, or more of it counts', () => {
@@ -34,4 +35,24 @@ test('a rollout without the message is read again once its size or time is anoth
   expect(codexTookIn(path, typed)).toBe(false)
   put('go on', 2000)
   expect(codexTookIn(path, typed)).toBe(true)
+
+  // Line breaks lost on the way in (#1786); other words are another message, also for an entry of an older version.
+  const lines = codexTyped('The window is back.\n\nWhat is next:\n1. build', null, at)
+  put('The window is back.What is next:\n1. build', 3000)
+  expect(codexTookIn(path, { digest: lines.digest, at })).toBe(false)
+  put('The window is back.What is next:\n1. build', 4000)
+  expect(codexTookIn(path, lines)).toBe(true)
+  put('The window is back.What is next:\n2. build', 5000)
+  expect(codexTookIn(path, lines)).toBe(false)
+})
+
+test('a message with a line break lost on the way in is its echo, another one is not (#1786)', () => {
+  const line = (text: string): string =>
+    JSON.stringify({
+      type: 'response_item',
+      payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] },
+    })
+  expect(codexUserEcho(line('One.Two'), 'One.\n\nTwo')).toBe(true)
+  expect(codexUserEcho(line('One.Three'), 'One.\n\nTwo')).toBe(false)
+  expect(codexUserEcho('{"type":"event_msg"}', '')).toBe(false)
 })
