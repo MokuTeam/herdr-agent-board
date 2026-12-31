@@ -18,7 +18,7 @@ import {
   type TaskNotice,
   taskNotice,
 } from './notices.ts'
-import { withoutPasteTags } from './paste-tags.ts'
+import { withoutPasteTags } from './paste.ts'
 import { DEFAULT_PROMPT_FILTERS, type PromptFilter } from './prompt-filters.ts'
 import type { TurnPlace } from './thread-pages.ts'
 import {

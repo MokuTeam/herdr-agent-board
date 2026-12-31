@@ -33,7 +33,7 @@ Your brief names a key ("work in thread atlas-13"). Report there, not to whoever
 
 ## When you hand work out
 
-- `thread` (`op: "new"`, `title: "<title>"`, optional `to: "<session>"`, `parent: "<key>"`) makes a thread in your lane; `to` gives it to a session by name and marks it `doing` (`board thread new --lane <id>` for another lane).
+- `thread` (`op: "new"`, `title: "<title>"`, optional `text: "<what the work is>"`, `to: "<session>"`, `parent: "<key>"`) makes a thread in your lane; `text` is its first note (`--text`), `to` gives it to a session by name and marks it `doing` (`board thread new --lane <id>` for another lane). A `summary` or `files` go with `post`.
 - Put the key in the worker's brief and say how to report: "Work in thread atlas-13: post your status and result there with the `thread` MCP tool (`op: "post"`, `files` for a report; or `board thread post` as fallback), send me nothing else."
 - A session you have just started has no name on the board yet: give the thread to its pane as `spawn-agent` printed it (`board thread set atlas-13 --assignee pane-<id>`). It goes to the session that starts in that terminal and to no other; when none does, you hear it once and hand the thread to another one. On a paired device a pane is known a few seconds after `spawn-agent` printed it: refused with "no session", try again.
 - The session you give it to hears that, and what you post there later: new instructions go into the thread, not into a message as well. It hears them when it is awake; `notify` (`--notify`) wakes it.

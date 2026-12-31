@@ -181,8 +181,8 @@ export function quickLookEngine(deps: EngineDeps): QuickLook {
   let from: From = { dx: 0, dy: 0, s: 0.2 }
 
   // An image zooms (components/files/zoom.ts), and a PDF's pages (zoomable); the footer shows the
-  // scale and a button in to 100% or back to fit. A step, another look and the close drop it, as
-  // each opening starts fitted.
+  // scale. A new look starts fitted, while gallery steps share a manual scale.
+  let galleryScale: number | undefined
   let zoom: { el: Element; control: ImageZoom } | null = null
   const zoomNow = new Store<ZoomFoot>(NO_ZOOM)
   let shownZoom = ''
@@ -224,6 +224,7 @@ export function quickLookEngine(deps: EngineDeps): QuickLook {
   const isOpen = () => openNow.get()
 
   function lookAt(target: LookTarget, el: Element | null | undefined): void {
+    galleryScale = undefined
     dropZoom()
     if (isOpen()) {
       const report = nav.view()
@@ -326,6 +327,7 @@ export function quickLookEngine(deps: EngineDeps): QuickLook {
     selectImage(index) {
       const top = nav.view().top
       if (top?.kind !== 'file' || !top.gallery?.items[index] || top.gallery.index === index) return
+      if (zoom) galleryScale = zoom.control.galleryScale?.()
       dropZoom()
       nav.selectImage(index)
     },
@@ -363,8 +365,17 @@ export function quickLookEngine(deps: EngineDeps): QuickLook {
       const stage = img.parentElement
       if (data.kind === 'image' && size.w && size.h && stage) {
         dropZoom()
+        const top = nav.view().top
         const vector = /\.svg$/i.test(data.path ?? '')
-        zoom = { el: img, control: zoomImage(stage, img, { size, vector, onChange: zoomBar }) }
+        zoom = {
+          el: img,
+          control: zoomImage(stage, img, {
+            size,
+            vector,
+            initialScale: top?.kind === 'file' && top.gallery ? galleryScale : undefined,
+            onChange: zoomBar,
+          }),
+        }
       }
       return own
     },
@@ -390,14 +401,12 @@ export function quickLookEngine(deps: EngineDeps): QuickLook {
         e.preventDefault()
         e.stopImmediatePropagation()
         if (!e.repeat) close()
+        return
       } else if ((e.key === 'Backspace' && !typing) || (e.key === 'ArrowLeft' && e.altKey)) {
         e.preventDefault()
         e.stopImmediatePropagation()
         back()
-      } else if (zoom && !typing && zoom.control.key(e)) {
-        // A zoomed image keeps its pan keys. At fit the gallery takes them.
-        e.preventDefault()
-        e.stopImmediatePropagation()
+        return
       } else if (
         !typing &&
         !e.altKey &&
@@ -407,10 +416,16 @@ export function quickLookEngine(deps: EngineDeps): QuickLook {
         (e.key === 'ArrowLeft' || e.key === 'ArrowRight')
       ) {
         const top = nav.view().top
-        if (top?.kind !== 'file' || !top.gallery) return
+        if (top?.kind === 'file' && top.gallery) {
+          e.preventDefault()
+          e.stopImmediatePropagation()
+          engine.selectImage(top.gallery.index + (e.key === 'ArrowLeft' ? -1 : 1))
+          return
+        }
+      }
+      if (zoom && !typing && zoom.control.key(e)) {
         e.preventDefault()
         e.stopImmediatePropagation()
-        engine.selectImage(top.gallery.index + (e.key === 'ArrowLeft' ? -1 : 1))
       }
     },
     stop: () => void motion.stop(),

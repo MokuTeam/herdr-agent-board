@@ -844,9 +844,16 @@ export function teamRoutes(
         const lasts = team.lasts?.() ?? {}
         const shared = work?.on() ? work.topics() : {}
         const addressed = router?.addressedUnread() ?? {}
+        const threads = team.threads()
+        let hits: Set<string> | undefined
         return json(200, {
-          threads: team.threads().map(t => {
-            const withLast = Object.hasOwn(lasts, t.key) ? { ...t, last: lasts[t.key] } : t
+          threads: threads.map(t => {
+            let row: typeof t & { handlerUnread?: boolean } = t
+            if (router && t.scope === TEAM && t.mentionsOnly && t.handler) {
+              hits ??= router.handlerUnread(threads)
+              row = { ...t, handlerUnread: hits.has(t.key) }
+            }
+            const withLast = Object.hasOwn(lasts, t.key) ? { ...row, last: lasts[t.key] } : row
             const withWork = Object.hasOwn(shared, t.key) ? { ...withLast, work: shared[t.key] } : withLast
             return Object.hasOwn(addressed, t.key) ? { ...withWork, addressed: addressed[t.key] } : withWork
           }),
@@ -955,7 +962,7 @@ export function teamRoutes(
     },
     {
       method: 'POST',
-      path: /^\/api\/team\/threads\/([^/]+)\/([^/]+)\/(assign|release|mute|unmute|hide|unhide)$/,
+      path: /^\/api\/team\/threads\/([^/]+)\/([^/]+)\/(assign|release|mute|unmute|hide|unhide|mentions|all)$/,
       async handle(_req, ctx) {
         if (!team.view() || !router) return undefined
         const refused = ctx.refuse('board-header') ?? ctx.refuse('origin')
@@ -963,6 +970,12 @@ export function teamRoutes(
         const [scope = '', id = '', op] = ctx.params
         if (!isTarget(scope) || !isThreadId(id)) return json(400, { ok: false, error: 'thread' })
         const key = threadKey(scope, id)
+        if (op === 'mentions' || op === 'all') {
+          if (scope !== TEAM) return json(400, { ok: false, error: 'thread' })
+          return team.setThread(key, { mentionsOnly: op === 'mentions' })
+            ? json(200, { ok: true })
+            : json(404, { ok: false, error: 'thread' })
+        }
         if (op === 'mute' || op === 'unmute')
           return team.setThread(key, { muted: op === 'mute' })
             ? json(200, { ok: true })

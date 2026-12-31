@@ -5,6 +5,7 @@
 import { switchedOff } from './feature-switch.ts'
 import { withoutFront } from './message-front.ts'
 import { codeModeEvent, isNotice } from './notices.ts'
+import { fromFirstWords, withoutPasteTags } from './paste.ts'
 import { oneLine } from './work-threads.ts'
 
 export interface DecisionsConfig {
@@ -200,30 +201,36 @@ export const defaultLine = (ms: number, label: string): string =>
 /** The tag the default goes with: `[board reminder from decisions]`. */
 export const DECISIONS_FROM = { key: 'decisions', name: 'decisions' } as const
 
-// Prompts no person typed that the hook still counts as the user's on main (it clears the ask):
-// another session's message, a teammate's, an agent's. A Telegram message (<channel>) is the owner's.
-const PEER_TAG = /^\s*<(?:task-notification|cross-session-message|agent-message|teammate-message)\b/
+// Another session's message (with Claude Code's line before it or without), its notice on one sent, a teammate's,
+// an agent's. A Telegram message (<channel>) is the owner's.
+const PEER_TAG =
+  /^\s*(?:\[Cross-session |(?:Another Claude session sent a message:\s*)?<(?:task-notification|cross-session-message|agent-message|teammate-message)\b)/
 // A slash command (such as /compact or /clear) typed into the session; it never
 // answers a question (an option never starts with /, core/decisions.ts askSpec).
 const SLASH = /^\s*\//
 
 /**
- * Whether a prompt that cleared the card's ask (the hook: not a board reminder, a restart's note, a
- * call's results or a task notification) is the owner's own answer: not another session's or
- * teammate's message, not Code Mode's background result, not a slash command. Those clear the ask as
- * on main, and the decision is recorded as withdrawn, never as the owner's.
+ * Whether somebody other than the owner sent a prompt (#1754): the board (a reminder, another session's message, a
+ * thread, a call's results), a background task, Code Mode, another session, a teammate or an agent. It leaves the
+ * card's question open.
  */
-export const ownerPrompt = (text: unknown): boolean =>
-  !isNotice(text) && !codeModeEvent(text) && !PEER_TAG.test(String(text ?? '')) && !SLASH.test(String(text ?? ''))
+export const notFromOwner = (text: unknown): boolean =>
+  isNotice(text) || codeModeEvent(text) || PEER_TAG.test(fromFirstWords(text))
 
-/** An answer as the record keeps it: the first line of the prompt's own words, clipped. */
-export const answerText = (text: unknown): string =>
-  oneLine(
-    withoutFront(String(text ?? ''))
-      .split(/\r?\n/)
-      .find(l => l.trim()) ?? '',
-    200,
-  )
+/**
+ * Whether a prompt is the owner's own answer: not somebody else's (notFromOwner) and not a slash command, which
+ * clears the ask as on main, the decision recorded as withdrawn, never as the owner's.
+ */
+export const ownerPrompt = (text: unknown): boolean => !notFromOwner(text) && !SLASH.test(String(text ?? ''))
+
+/**
+ * An answer as the record keeps it: the first line of the prompt's own words, clipped, without paste tags or a
+ * line of image marks.
+ */
+export const answerText = (text: unknown): string => {
+  const words = withoutPasteTags(withoutFront(String(text ?? '')))
+  return oneLine(words.split(/\r?\n/).find(l => l.replace(/\[Image #\d+\]/g, '').trim()) ?? words, 200)
+}
 
 /** One question in the queue (the page's Decisions panel, `board decisions`). */
 export interface DecisionView {
@@ -321,7 +328,7 @@ export const answerLine = (ids: readonly string[], words: string): string =>
 
 /** The questions such a line answers; none for any other prompt. */
 export const answeredQuestions = (prompt: unknown): string[] =>
-  ANSWERS.exec(String(prompt ?? '').trim())?.[1]?.split(',') ?? []
+  ANSWERS.exec(fromFirstWords(prompt))?.[1]?.split(',') ?? []
 
 /** An answer's words on one line, nothing in them able to read as a line of the board's own (#1402). */
 export const serviceWords = (v: unknown): string =>

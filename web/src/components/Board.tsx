@@ -13,6 +13,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import type { BoardCategory } from '../../../src/core/payload.ts'
 import type { Item } from '../../../src/core/types.ts'
 import { type Archive, flyFromArchive } from '../hooks/useArchive.ts'
 import { useBoardView } from '../hooks/useBoardView.ts'
@@ -88,7 +89,7 @@ export function Board({
   const root = useRef<HTMLElement>(null)
   const dropPlace = useRef<HTMLDivElement>(null)
   const lanes = data ? lanesOf({ ...data, categories }, visible, ui.filter, ui.moves, ui) : []
-  const folds = useSubFolds(data?.subLanes === true)
+  const folds = useSubFolds(data?.subLanes === true, data?.stale ? undefined : data?.categories)
   usePersisted('board.idleCollapsed', ui.idleCollapsed ? '1' : '0')
   const idle = { collapsed: ui.idleCollapsed, onToggle: () => dispatch({ type: 'toggleIdle' }) }
   // Both the toolbar and the stacked labels can expand Idle. Only limit fades on that commit.
@@ -136,7 +137,7 @@ export function Board({
 
   function open(key: string, compose = false, browser = false): void {
     if (onOpen) onOpen(key, { compose, ...(browser && { browser }) })
-    else dispatch({ type: 'open', key, compose, ...(browser && { browser }) })
+    else dispatch({ type: 'open', key, compose, selected: itemOf(key), ...(browser && { browser }) })
   }
 
   function onCardClick(e: MouseEvent<HTMLElement>, key: string): void {
@@ -210,10 +211,24 @@ export function Board({
  * The sub-lanes folded in this browser (#1251), read once sub-lanes are on; a fold or an unfold is
  * saved at once. Off: none, and nothing is read.
  */
-function useSubFolds(on: boolean): { folded: ReadonlySet<string>; toggle(key: string): void } {
+function useSubFolds(
+  on: boolean,
+  categories: BoardCategory[] | undefined,
+): { folded: ReadonlySet<string>; toggle(key: string): void } {
   const saved = useMemo(() => (on ? loadSubFolds() : NO_SUB_FOLDS), [on])
   const [own, setOwn] = useState<ReadonlySet<string> | null>(null)
-  const folded = on ? (own ?? saved) : NO_SUB_FOLDS
+  const source = on ? (own ?? saved) : NO_SUB_FOLDS
+  const folded = useMemo(() => {
+    if (!categories?.length || !source.size) return source
+    const known = new Set(categories.flatMap(c => c.subLanes?.map(s => foldKey(c.id, s.id)) ?? []))
+    const current = new Set([...source].filter(key => known.has(key)))
+    return current.size === source.size ? source : current
+  }, [categories, source])
+  useEffect(() => {
+    if (folded === source) return
+    saveSubFolds(folded)
+    setOwn(folded)
+  }, [folded, source])
   return {
     folded,
     toggle(key) {

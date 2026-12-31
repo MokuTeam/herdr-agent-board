@@ -1,7 +1,7 @@
 // Sub-lanes on the board (#1251): which are folded in this browser, kept in localStorage as
 // board.subFolds (a JSON list of "lane/sub", models/board-view.ts foldKey). What is not such a list
 // reads as nothing folded.
-import { storage } from '../state/storage.ts'
+import { laneStorageKey, storage } from '../state/storage.ts'
 import { withFold } from './segment-fold.ts'
 
 /** Where the folds are kept. */
@@ -16,7 +16,7 @@ export const NO_SUB_FOLDS: ReadonlySet<string> = new Set()
 
 /** The sub-lanes folded, as saved. */
 export function loadSubFolds(store: FoldStore = storage): ReadonlySet<string> {
-  const raw = store.read(SUB_FOLDS_KEY)
+  const raw = store.read(laneStorageKey(SUB_FOLDS_KEY))
   if (!raw) return NO_SUB_FOLDS
   try {
     const parsed: unknown = JSON.parse(raw)
@@ -27,7 +27,7 @@ export function loadSubFolds(store: FoldStore = storage): ReadonlySet<string> {
 }
 
 export function saveSubFolds(folded: ReadonlySet<string>, store: FoldStore = storage): void {
-  store.set(SUB_FOLDS_KEY, JSON.stringify([...folded]))
+  store.set(laneStorageKey(SUB_FOLDS_KEY), JSON.stringify([...folded]))
 }
 
 /** The folds with `key` folded, or unfolded when it was. */

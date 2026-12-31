@@ -91,7 +91,7 @@ body.dragging .sub-group.sub-empty .sub-head { opacity: 0.6; }
 }
 
 /* The lanes control: a sub-lane right after its lane, smaller and quieter. */
-.lane-tab.lane-sub { padding: 0 6px; font-size: 11.5px; color: var(--label-3); }
+.lane-tab.lane-sub { padding: 0 6px; font-size: 11.5px; color: var(--label-2); }
 .lane-tab.lane-sub .lane-dot { width: 5px; height: 5px; border-radius: 50%; }
 .lane-tab.lane-sub.on { color: var(--label); }
 

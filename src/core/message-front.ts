@@ -3,7 +3,7 @@
 // reads them as they are; the thread draws them as a small quote, and a card's note goes without them.
 // The lines are in the board's language and read in every language: the thread and the board may
 // speak another one by then. Pure; the page has it too.
-import { withoutPasteTags } from './paste-tags.ts'
+import { withoutPasteTags } from './paste.ts'
 import type { Lang } from './types.ts'
 
 /** Whose words are meant: the owner's or the session's. */

@@ -687,6 +687,8 @@ export interface ThreadRecord {
    * changes. An incoming message clears it; never sent anywhere. Absent: in the list.
    */
   hidden?: boolean
+  /** Local to this board. Wake the shared thread's handler only for mentions and replies. */
+  mentionsOnly?: boolean
   /** `me`, or the peer that started it. */
   by: string
   createdAt: number

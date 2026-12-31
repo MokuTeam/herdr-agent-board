@@ -31,7 +31,7 @@ import {
 } from '../core/board-slices.ts'
 import { browserViewOn } from '../core/browser-view.ts'
 import { besideParents } from '../core/call-agent.ts'
-import { categoryInfo, colorHex, laneGroup, laneRank, PALETTE, subLanesIn, validColor } from '../core/categories.ts'
+import { categoryInfo, colorHex, laneRank, PALETTE, subLanesIn, validColor } from '../core/categories.ts'
 import { isCodexItem } from '../core/codex.ts'
 import { type BoardCodexLimit, pickCodexLimits } from '../core/codex-limits.ts'
 import { compactDefaultText } from '../core/compact.ts'
@@ -40,6 +40,7 @@ import { type DeviceMarker, isDefaultMarker } from '../core/device-marker.ts'
 import { foldModeOf } from '../core/fold-mode.ts'
 import { housekeepingConfig } from '../core/housekeeping.ts'
 import { LANGUAGES } from '../core/i18n/translator.ts'
+import { laneParents } from '../core/lane-tree.ts'
 import { lang, t } from '../core/lang.ts'
 import { claudeProgram, commandText } from '../core/launch/spawn-args.ts'
 import type { Limits } from '../core/limits.ts'
@@ -493,11 +494,14 @@ export function createBoardState({
     const subsOn = !disabled && subLanesOn(cfg)
     const workdeskLine = workdesk?.()
     const dialogLine = workdeskDialog?.()
+    const parents = new Map<string, { id: string; title: string }>()
+    for (const parent of laneParents(cfg.categories, cfg.laneParents).values())
+      for (const id of parent.children) parents.set(id, parent)
     const categories = ids
       .sort((a, b) => laneRank(cfg, a) - laneRank(cfg, b) || a.localeCompare(b))
       .map(id => {
         const c = categoryInfo(cfg, id)
-        const group = laneGroup(c.group)
+        const parent = parents.get(id)
         const configured = cfg.categories.some(x => x.id === id)
         return {
           id,
@@ -507,7 +511,7 @@ export function createBoardState({
           paths: c.paths ?? [],
           configured,
           fallback: id === 'other',
-          ...(group && { group }),
+          ...(parent && { group: parent.title, ...(parent.id.startsWith('parent:') && { parentId: parent.id }) }),
           ...(c.laneMaster && { laneMaster: c.laneMaster }),
           ...(c.alwaysShow === true && { alwaysShow: true }),
           // The lane's usual profile, when the config gives it one.

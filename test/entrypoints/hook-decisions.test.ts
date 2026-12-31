@@ -1,9 +1,9 @@
 // The hook's side of decisions (#487): a prompt that clears a card's ask closes its open decision,
-// as the owner's answer only for the owner's own words. A board reminder, a Team notice, a task
-// notification and Code Mode's background result (source poll_event) leave the ask and the decision
-// as on main, and so does a restart's note the board types; another session's message, a Code Mode
-// envelope without that source and a slash command (the board's own /compact) clear the ask as on
-// main, and the decision is recorded as withdrawn, never as the owner's.
+// as the owner's answer only for the owner's own words. What anybody else sends (a board reminder, a
+// Team notice, a restart's note, a task notification, Code Mode's background result, another session's
+// or a teammate's message; short, or long and between paste tags, #1754) leaves the ask and the decision
+// open. A slash command (the board's own /compact) clears the ask, and the decision is recorded as
+// withdrawn, never as the owner's.
 import { expect, setDefaultTimeout, test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -18,6 +18,11 @@ setDefaultTimeout(20_000)
 
 const SID = '11111111-2222-4333-8444-555555555555'
 const spec: AskSpec = { question: 'Merge now?', options: ['yes', 'no'], recommend: 1, defaultMs: 3_600_000 }
+
+/** A long pasted text as Claude Code hands it to the hook. */
+const paste = (text: string): string => `<pasted_content id="3cf7">\n${text}\n</pasted_content id="3cf7">`
+/** How a message another session sent with `board send` starts. */
+const FROM_BEN = '[board reminder from Ben; from laptop, answer: board send "Ben [1a2b3c4d]" "<your answer>"]'
 
 /** `fn` with this process pointed at the sandbox's config and state folders. */
 function inBox<T>(box: Sandbox, fn: () => T): T {
@@ -93,8 +98,23 @@ for (const [what, text, extra] of [
     '<event kind="repl-eval" at="2026-11-21T10:00:00Z">ok</event>',
     { source: 'poll_event' },
   ],
+  [
+    'a Code Mode envelope without poll_event (#445)',
+    '<event kind="repl-eval" at="2026-11-21T10:00:00.5Z">yes</event>',
+    {},
+  ],
+  [
+    "another session's message",
+    '<cross-session-message from="x" from-name="ben">yes, merge</cross-session-message>',
+    {},
+  ],
+  ["a teammate's message", '<teammate-message teammate_id="t1">merge it</teammate-message>', {}],
+  ["an agent's message", '<agent-message from="cleo">merge it</agent-message>', {}],
+  ["another session's long message, between paste tags", paste(`${FROM_BEN} yes, merge it\nand rebase`), {}],
+  ["another session's long message with an image", `[Image #1]\n\n${paste(`${FROM_BEN} yes, merge it`)}`, {}],
+  ["a call's results, between paste tags", paste('[mokupilot call report]\n# Тест 50% yes'), {}],
 ] as const) {
-  test(`${what}: the ask and the decision stay open, as the ask does on main`, async () => {
+  test(`${what}: the ask and the decision stay open`, async () => {
     const { box, id } = await setUp()
     await prompt(box, text, extra)
     expect(cardOf(box)?.ask).toBe('Merge now?')
@@ -103,21 +123,20 @@ for (const [what, text, extra] of [
   })
 }
 
-for (const [what, text] of [
-  ["another session's message", '<cross-session-message from="x" from-name="ben">yes, merge</cross-session-message>'],
-  ["a teammate's message", '<teammate-message teammate_id="t1">merge it</teammate-message>'],
-  ["an agent's message", '<agent-message from="cleo">merge it</agent-message>'],
-  ['a Code Mode envelope without poll_event (#445)', '<event kind="repl-eval" at="2026-11-21T10:00:00.5Z">yes</event>'],
-  ["the board's own /compact", '/compact keep the plan for #487'],
-] as const) {
-  test(`${what}: the ask goes as on main, the decision is withdrawn, never the owner's`, async () => {
-    const { box, id } = await setUp()
-    await prompt(box, text)
-    expect(cardOf(box)?.ask).toBeUndefined()
-    expect(cardOf(box)?.decision).toBeUndefined()
-    expect(rowOf(box, id)).toMatchObject({ answer: null, answeredBy: 'withdrawn', via: 'cleared' })
-  })
-}
+test("the board's own /compact: the ask goes, the decision is withdrawn, never the owner's", async () => {
+  const { box, id } = await setUp()
+  await prompt(box, '/compact keep the plan for #487')
+  expect(cardOf(box)?.ask).toBeUndefined()
+  expect(cardOf(box)?.decision).toBeUndefined()
+  expect(rowOf(box, id)).toMatchObject({ answer: null, answeredBy: 'withdrawn', via: 'cleared' })
+})
+
+test("the owner's own long answer, between paste tags: it closes the question, kept without the tag (#1754)", async () => {
+  const { box, id } = await setUp()
+  await prompt(box, paste('no, wait for the review\nthanks'))
+  expect(cardOf(box)?.ask).toBeUndefined()
+  expect(rowOf(box, id)).toMatchObject({ answer: 'no, wait for the review', answeredBy: 'owner', via: 'prompt' })
+})
 
 test("a node's card (#781): the decision its master holds leaves with the ask; this computer's database is not made for it", async () => {
   const box = await sandbox()
@@ -169,21 +188,25 @@ test("a node's card (#784): the owner's words to the question its master holds a
   expect(existsSync(join(box.env.LOCALAPPDATA as string, 'herdr/plugins/agent-board/board.db'))).toBe(false)
 })
 
-test("a node's card (#784): another session's message or a slash command clears it as before, nothing noted", async () => {
-  for (const text of ['<cross-session-message from="cleo">merge it</cross-session-message>', '/compact']) {
-    const box = await nodeCard()
-    await prompt(box, text)
-    expect(cardOf(box)?.ask).toBeUndefined()
-    expect(cardOf(box)?.decisionAnswer).toBeUndefined()
-  }
+test("a node's card (#784): a slash command clears it as before, nothing noted", async () => {
+  const box = await nodeCard()
+  await prompt(box, '/compact')
+  expect(cardOf(box)?.ask).toBeUndefined()
+  expect(cardOf(box)?.decisionAnswer).toBeUndefined()
 })
 
-test("a node's card (#784): a board reminder leaves the ask and its decision, nothing noted", async () => {
-  const box = await nodeCard()
-  await prompt(box, '[board reminder] check CI')
-  expect(cardOf(box)?.ask).toBe('Merge now?')
-  expect(cardOf(box)?.decision).toMatchObject({ id: 'd1', master: true })
-  expect(cardOf(box)?.decisionAnswer).toBeUndefined()
+test("a node's card (#784): what the board or another session sends leaves the ask and its decision, nothing noted", async () => {
+  for (const text of [
+    '[board reminder] check CI',
+    paste(`${FROM_BEN} yes, merge it`),
+    '<cross-session-message from="cleo">merge it</cross-session-message>',
+  ]) {
+    const box = await nodeCard()
+    await prompt(box, text)
+    expect(cardOf(box)?.ask).toBe('Merge now?')
+    expect(cardOf(box)?.decision).toMatchObject({ id: 'd1', master: true })
+    expect(cardOf(box)?.decisionAnswer).toBeUndefined()
+  }
 })
 
 // An owner service's answer (#1402) on a node's card: the line names the question it answers.

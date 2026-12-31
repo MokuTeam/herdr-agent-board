@@ -394,6 +394,7 @@ button.team-quote:hover { background: color-mix(in srgb, var(--accent) 14%, tran
 .team-agents[open] summary h3::after { content: " ⌄"; }
 .team-agents > * + * { margin-top: 8px; }
 .team-switch-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.team-wake-row { justify-content: flex-end; font-size: 12.5px; color: var(--label-2); }
 .team-agent { display: flex; flex-direction: column; gap: 6px; padding: 8px 12px; border-radius: 8px; background: var(--fill-2); }
 .team-agent.off { opacity: 0.6; }
 .team-lanes { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }

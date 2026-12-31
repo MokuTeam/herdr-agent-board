@@ -106,6 +106,7 @@ export interface TeamSource {
   /** A lane's name marked an everyday word, from a draft held for it (#1676). */
   markWord(lane: string, word: string): Promise<void>
   discardDraft(id: string): Promise<void>
+  mentionsOnly(key: string, on: boolean): Promise<void>
   /** Mutes a thread or lets it be heard again. */
   mute(key: string, muted: boolean): Promise<void>
   /** Puts a topic out of the list or back (#1718); false when the board refused. */
@@ -335,6 +336,11 @@ export function teamSource(deps: TeamDeps): TeamSource {
       return true
     },
     discardDraft: id => change(`/api/team/draft/${encodeURIComponent(id)}/discard`, {}),
+    mentionsOnly(key, on) {
+      const parts = keyParts(key)
+      if (parts?.scope !== 'team') return Promise.resolve()
+      return change(`/api/team/threads/team/${encodeURIComponent(parts.id)}/${on ? 'mentions' : 'all'}`, {})
+    },
     mute(key, muted) {
       const parts = keyParts(key)
       if (!parts) return Promise.resolve()
@@ -449,6 +455,7 @@ export function useTeam(open: boolean): TeamNow & Omit<TeamSource, 'now' | 'sync
     sendDraft: source.sendDraft,
     markWord: source.markWord,
     discardDraft: source.discardDraft,
+    mentionsOnly: source.mentionsOnly,
     mute: source.mute,
     hide: source.hide,
     setAgents: source.setAgents,

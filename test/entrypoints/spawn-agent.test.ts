@@ -2546,3 +2546,39 @@ test('spawn-agent --lane: bare, the lane itself while sub-lanes are on, so an ol
     assert.deepEqual([card?.category, card?.subLane], [lane, kept], JSON.stringify({ on, lane }))
   }
 }, 60_000)
+
+test('visual parents are absent from spawn addresses under every switch setting', async () => {
+  for (const subLanes of [true, { on: true }, false, undefined])
+    for (const lane of ['a', 'a/b']) {
+      const box = await sandbox()
+      box.state(STATE)
+      const dir = join(box.dir, 'work')
+      mkdirSync(dir)
+      boardConfig(box, {
+        port: 9,
+        wakeUrl: FAKE_WAKE,
+        subLanes,
+        laneParents: [{ id: 'parent:1', title: 'Top', children: ['a'] }],
+        categories: [{ id: 'a', group: 'Top', title: 'A', color: 'blue', paths: [], subLanes: [{ id: 'b' }] }],
+      })
+      const r = await runSpawn(box, [
+        '--name',
+        'Worker',
+        '--cwd',
+        dir,
+        '--workspace',
+        'wA',
+        '--session-id',
+        SID,
+        '--lane',
+        lane,
+      ])
+      if (!subLanes && lane.includes('/')) {
+        assert.notEqual(r.code, 0)
+        continue
+      }
+      assert.equal(r.code, 0, r.stderr)
+      const card = cardOf(box, SID)
+      assert.deepEqual([card?.category, card?.subLane], ['a', lane === 'a' ? undefined : 'b'])
+    }
+}, 60000)

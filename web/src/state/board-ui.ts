@@ -7,7 +7,15 @@ import type { ColumnId, Item, LaunchView } from '../../../src/core/types.ts'
 import { type AttentionItem, recordView, type Seen } from '../models/attention.ts'
 import { type BoardEdit, type BoardEdits, NO_EDITS, withEdit } from '../models/board-edits.ts'
 import { NO_MOVES, type PendingMoves, settleMoves, withMove, withoutMove } from '../models/board-view.ts'
-import { groupPicks, type LanePicks, onlyLane, parseLanes, toggledLane, withLane } from '../models/lane-picks.ts'
+import {
+  groupPicks,
+  type LaneChoices,
+  type LanePicks,
+  onlyLane,
+  parseLanes,
+  toggledLane,
+  withLane,
+} from '../models/lane-picks.ts'
 import { keepsLocal } from '../models/launch.ts'
 
 /** A toast's button (Return, after an archive), which also closes it. */
@@ -49,6 +57,9 @@ export interface BoardUi {
    * board.filter: models/lane-picks.ts).
    */
   filter: LanePicks
+  interim?: [string, LanePicks][] | undefined
+  parentChoices: LaneChoices
+  laneChoices: LaneChoices
   /** Browser preference for showing the open group below the other tabs. */
   twoLaneRows: boolean
   /**
@@ -72,6 +83,7 @@ export interface BoardUi {
   /** Results viewed in this browser (board.viewed). */
   viewed: Seen
   /** The key of the session in the sheet. */
+  selected?: Item | undefined
   open: string | null
   /** The last session key opened via Next / N, so the round continues after the sheet closes. */
   lastAttention?: string
@@ -100,10 +112,10 @@ export interface BoardUi {
 
 export type BoardAction =
   /** That lane alone ('all': every lane): "Show only", a digit key. */
-  | { type: 'filter'; id: string }
+  | { type: 'filter'; id: string; categories?: BoardCategory[] | undefined }
   | { type: 'pickGroup'; group: string; categories: BoardCategory[] }
   /** Select a member alone from a group, otherwise toggle it ('all': every lane). */
-  | { type: 'toggleLane'; id: string }
+  | { type: 'toggleLane'; id: string; categories?: BoardCategory[] | undefined }
   /** The lane joins those on show unless it is on show already (a session started there). */
   | { type: 'showLane'; id: string }
   | { type: 'profile'; id: string }
@@ -113,7 +125,14 @@ export type BoardAction =
   | { type: 'laneRows'; two: boolean }
   | { type: 'toggleSleepers' }
   | { type: 'toggleIdle' }
-  | { type: 'open'; key: string | null; compose?: boolean; browser?: boolean; attention?: boolean }
+  | {
+      type: 'open'
+      key: string | null
+      selected?: Item | undefined
+      compose?: boolean
+      browser?: boolean
+      attention?: boolean
+    }
   | { type: 'viewed'; item: AttentionItem }
   | { type: 'limits'; open: boolean }
   | ({ type: 'toast'; text: string; error: boolean } & ToastOptions)
@@ -121,7 +140,16 @@ export type BoardAction =
   | { type: 'toastHide'; token: number }
   | { type: 'move'; key: string; cat: string | null; column: ColumnId | null; sub?: string | null; at: number }
   | { type: 'unmove'; key: string }
-  | { type: 'settle'; categories?: BoardCategory[]; items: Item[]; launches?: LaunchView[]; now: number }
+  | {
+      type: 'settle'
+      saved?: Pick<BoardUi, 'laneChoices' | 'parentChoices'>
+      fresh?: boolean
+      subLanes?: boolean
+      categories?: BoardCategory[]
+      items: Item[]
+      launches?: LaunchView[]
+      now: number
+    }
   | { type: 'busy'; key: string; label: string | null }
   | { type: 'edit'; edit: BoardEdit }
   | { type: 'launched'; launch: LaunchView }
@@ -145,6 +173,8 @@ export function parseSeen(text: string): Seen {
 export function initialUi(read: (key: string, fallback: string) => string): BoardUi {
   return {
     filter: parseLanes(read('board.filter', 'all')),
+    parentChoices: {},
+    laneChoices: {},
     twoLaneRows: read('board.laneRows', '1') === '2',
     profile: read('board.profile', 'all'),
     query: '',
@@ -202,10 +232,11 @@ export function boardUi(state: BoardUi, action: BoardAction): BoardUi {
     case 'toggleIdle':
       return { ...state, idleCollapsed: !state.idleCollapsed }
     case 'open':
-      if (action.key === null) return { ...state, open: null }
+      if (action.key === null) return { ...state, open: null, selected: undefined }
       return {
         ...state,
         open: action.key,
+        selected: action.selected,
         opened: state.opened + 1,
         compose: !!action.compose,
         browser: !!action.browser,

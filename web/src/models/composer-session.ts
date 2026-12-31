@@ -13,7 +13,7 @@
 import { frontLines, isCommand, type Said, withFront } from '../../../src/core/message-front.ts'
 import { type MessageReaction, toTell } from '../../../src/core/message-reactions.ts'
 import type { Item, Translator } from '../../../src/core/types.ts'
-import { type Asked, askedKey, askedOf, typed } from './asked.ts'
+import { type Asked, askedKey, askedOf, replyTarget, typed } from './asked.ts'
 import { type Attachment, canSubmit, isUploading, sentText, uploadedPaths } from './composer.ts'
 import type { Draft, DraftBook } from './drafts.ts'
 import {
@@ -25,7 +25,7 @@ import {
   sentKey,
   unsettled,
 } from './outbox.ts'
-import { draftKey } from './sheet.ts'
+import { draftKey, sameTarget } from './sheet.ts'
 
 /** `code: 'stale'`: herdr says a dialog holds the session, its screen shows none (#164). */
 export type SendResult = { ok: true } | { ok: false; error: string; code?: string }
@@ -34,6 +34,7 @@ export type SendResult = { ok: true } | { ok: false; error: string; code?: strin
 export interface OutboxEntry {
   /** The id of the draft it was sent from: the request's id, and the bubble's. */
   id: string
+  target?: Item
   text: string
   /** The lines before its words: the reactions told with it, the message it answers. */
   front?: string | undefined
@@ -68,6 +69,8 @@ export interface OutboxEntry {
 export type AnswerState = { state: 'sending' | 'sent' } | { state: 'failed'; error: string }
 
 export interface ComposerPage {
+  /** Snapshot at selection, used only to bind a new draft. */
+  selected?: Item | undefined
   /** The open session's key, null once the sheet closed. */
   open: string | null
   /** The box's text. */
@@ -169,14 +172,14 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
   const { drafts } = deps
   let draft: Draft | null = null // as last saved
   let identity: string | null = null // the session it is saved under
-  let filesFor: string | null = null // the session the files were added for; outlives a close
+  let target: Item | undefined // also owns the files through a close
   let open: string | null = null // the session open as of the last opening
   let onTheirWay: ReadonlySet<string> = new Set()
   const outbox = new Map<string, readonly OutboxEntry[]>() // session -> the board's messages its thread does not show yet
   // The questions a session took an answer to, kept after the bubble is gone.
-  const answered = new Map<string, { key: string; asked: Asked }>()
+  const answered = new Map<string, { owner: Item; asked: Asked }>()
   const told = new Set<string>() // the reactions told by messages the sessions took, until the detail says so too
-  const answerId = (key: string, asked: Asked): string => `${key}\n${askedKey(asked)}`
+  const answerId = (owner: Item, asked: Asked): string => `${replyTarget(owner)}\n${askedKey(asked)}`
 
   function save(text: string): void {
     const key = open && identity
@@ -234,7 +237,7 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
     const page = deps.page()
     const key = page.open
     const entry = key ? find(key, id) : undefined
-    if (!key || !entry) return
+    if (!key || !entry || (entry.target && (!target || !sameTarget(target, entry.target)))) return
     put(
       key,
       entries(key).filter(e => e !== entry),
@@ -280,7 +283,7 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
       // A command went without the message the box answers: that one stays, its draft with it.
       if (onShow && deps.page().reply) save(deps.page().text)
       for (const id of entry.told ?? []) told.add(id)
-      if (entry.asked) answered.set(answerId(key, entry.asked), { key, asked: entry.asked })
+      if (entry.asked) answered.set(answerId(it, entry.asked), { owner: it, asked: entry.asked })
       patch(key, id, { state: 'sent', sentAt: deps.now() })
       // A pane with no Claude session has no transcript to show it in.
       if (!it.session)
@@ -328,8 +331,10 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
       if (it?.attention !== 'question') continue
       for (const e of list) {
         if (!e.refused || !e.asked || askedKey(askedOf(it)) === askedKey(e.asked)) continue
-        const now = typed.get(key)?.text
-        typed.set(key, { of: askedKey(e.asked), text: now ? `${e.text}\n${now}` : e.text })
+        if (!e.target || !sameTarget(it, e.target)) continue
+        const owner = replyTarget(it)
+        const now = typed.get(owner)?.text
+        typed.set(owner, { of: askedKey(e.asked), text: now ? `${e.text}\n${now}` : e.text })
         put(
           key,
           entries(key).filter(x => x.id !== e.id),
@@ -341,8 +346,10 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
   }
 
   function answerOf(key: string, asked: Asked): AnswerState | null {
-    const of = answerId(key, asked)
-    const entry = entries(key).find(e => e.asked && answerId(key, e.asked) === of)
+    const owner = deps.page().item(key)
+    if (!owner) return null
+    const of = answerId(owner, asked)
+    const entry = entries(key).find(e => e.asked && e.target && answerId(e.target, e.asked) === of)
     if (entry) return entry.state === 'failed' ? { state: 'failed', error: entry.error } : { state: entry.state }
     return answered.has(of) ? { state: 'sent' } : null
   }
@@ -357,14 +364,14 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
       }
       // Files belong to the session they were added for, never to the next one; the same one
       // opened again keeps them.
-      if (filesFor !== key && page.files.length) {
+      const it = page.selected ?? page.item(key)
+      if ((!target || !it || !sameTarget(target, it)) && page.files.length) {
         deps.clearFiles()
         deps.toast(page.t('toast.attachDropped'))
       }
       if (open && open !== key) save(page.text)
-      filesFor = key
+      target = it
       open = key
-      const it = page.item(key)
       identity = draftKey(it) || key
       draft = drafts.read(draftKey(it))
       // A message on its way, or not sent, is in the thread: not in the box as well.
@@ -394,7 +401,7 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
       if (!canSubmit({ canMutate: page.canMutate, key, sending, text, files, uploading: isUploading(page.files) }))
         return
       const it = key ? page.item(key) : undefined
-      if (!key || !it) return
+      if (!key || open !== key || !it || !target || !sameTarget(target, it)) return
       save(page.text)
       // The draft stays stored until the session has the message: a reload before that keeps it.
       const request = draft ?? drafts.save(draftKey(it), page.text, page.reply)
@@ -404,6 +411,7 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
       const said = withFront(before.front ?? '', text)
       // It leaves the box for the foot of the thread at once, written as the server types it.
       const entry: OutboxEntry = {
+        target: it,
         id: request.id,
         text,
         ...before,
@@ -428,12 +436,24 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
       const page = deps.page()
       const key = page.open
       const text = words.trim()
-      if (!page.canMutate || !key || !text || onTheirWay.has(key) || !page.item(key) || answerOf(key, asked))
+      const live = key && page.item(key)
+      if (
+        !page.canMutate ||
+        !key ||
+        key !== open ||
+        !text ||
+        onTheirWay.has(key) ||
+        !live ||
+        !target ||
+        !sameTarget(target, live) ||
+        answerOf(key, asked)
+      )
         return null
       const id = `answer-${deps.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
       const before = frontFor(key, text, null)
       const said = withFront(before.front ?? '', text)
       const entry: OutboxEntry = {
+        target,
         id,
         text,
         ...before,
@@ -455,15 +475,19 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
 
     cards() {
       let forgot = false
-      for (const [of, { key, asked }] of answered) {
+      for (const [of, { owner, asked }] of answered) {
+        const key = owner.key
         const it = deps.page().item(key)
+        if (it && !sameTarget(owner, it)) continue
         if (it?.attention === 'question' && askedKey(askedOf(it)) === askedKey(asked)) continue
         answered.delete(of)
         // Its bubble may still be at the foot: it no longer stands for an answer.
         put(
           key,
           entries(key).map(e =>
-            e.state === 'sent' && e.asked && answerId(key, e.asked) === of ? { ...e, asked: undefined } : e,
+            e.state === 'sent' && e.asked && e.target && answerId(e.target, e.asked) === of
+              ? { ...e, asked: undefined }
+              : e,
           ),
         )
         forgot = true
@@ -482,7 +506,11 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
       deps.focus()
     },
 
-    waiting: (key, open, detail) => (key ? shown(key, open, detail) : []),
+    waiting: (key, open, detail) => {
+      if (!key) return []
+      const list = shown(key, open, detail)
+      return key === open ? list.filter(e => !e.target || (target && sameTarget(target, e.target))) : list
+    },
 
     settle() {
       const { open: key, detail } = deps.page()
@@ -498,8 +526,11 @@ export function composerSession(deps: ComposerDeps): ComposerSession {
     async retry(id, anyway = false) {
       const page = deps.page()
       const key = page.open
-      if (!key || !find(key, id)) return
-      if (page.canMutate && !onTheirWay.has(key)) return deliver(key, id, anyway)
+      const entry = key && find(key, id)
+      if (!key || !entry || (entry.target && (!target || !sameTarget(target, entry.target)))) return
+      const live = page.item(key)
+      if (page.canMutate && live && target && sameTarget(target, live) && !onTheirWay.has(key))
+        return deliver(key, id, anyway)
     },
 
     edit,

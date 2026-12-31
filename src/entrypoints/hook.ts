@@ -54,11 +54,11 @@ import {
   decisionAnswerFor,
   decisionsConfig,
   heldByMaster,
+  notFromOwner,
 } from '../core/decisions.ts'
 import { heldQuestionOf } from '../core/held-question.ts'
 import { briefFlags, staleFlagsLine, withMasterFlags } from '../core/master-flags.ts'
 import { nodeConfig } from '../core/nodes.ts'
-import { isNotice } from '../core/notices.ts'
 import { type Profile, profileReport } from '../core/profiles.ts'
 import { secretsConfig, usableSinks, withDefaultStore } from '../core/secrets.ts'
 import { teamConfig } from '../core/team.ts'
@@ -206,23 +206,23 @@ async function main(): Promise<void> {
     return
   }
   // The user wrote to the session: whatever it asked them is answered. A reminder from the board's
-  // scheduler or a background task reporting back is not the user, so its ask stays. A column the
-  // user dragged the card to has done its job either way: the session works again, which drops
-  // the pin anyway (services/board.ts pinOf).
-  const fromBoard = isNotice(input.prompt)
+  // scheduler, another session's message or a background task reporting back is not the user, so its
+  // ask stays. A column the user dragged the card to has done its job either way: the session works
+  // again, which drops the pin anyway (services/board.ts pinOf).
+  const fromOther = notFromOwner(input.prompt)
   // What the agent asked to be done in its browser (services/desktop.ts askBrowser): the user talks
   // as they do it ("where is that button?"), which does not answer it; handing the browser back does.
   const inBrowser = (c: typeof card): boolean => !!c?.ask && c.askBrowser !== undefined && c.askBrowser === c.askSince
   // An owner service's answer (#1402) clears the question it names, and no other: a node's card.
   const named = answeredQuestions(input.prompt)
   const clears = (c: typeof card): boolean =>
-    !fromBoard || named.includes(cardDecisionOf(c?.decision)?.id ?? '') || named.includes(askEntryOf(c) ?? '')
+    !fromOther || named.includes(cardDecisionOf(c?.decision)?.id ?? '') || named.includes(askEntryOf(c) ?? '')
   // A card with an open decision (#487) loses it with its ask; only such a card has one.
   const answered = (c: typeof card): CardPatch | null =>
     c?.pin || (c?.ask && clears(c))
       ? {
           ...(clears(c) &&
-            (fromBoard || !inBrowser(c)) && {
+            (fromOther || !inBrowser(c)) && {
               ask: '',
               askSince: '',
               ...(c?.decision !== undefined && { decision: '' }),
@@ -254,7 +254,7 @@ async function main(): Promise<void> {
   // from the cards as read: the board, seeing a card without it, would take it for one left behind.
   // A node's card (#784): the owner's answer to the question its master holds, noted on the card.
   const typed = new Map<typeof card, DecisionAnswer>()
-  if (event === 'UserPromptSubmit' && !fromBoard) {
+  if (event === 'UserPromptSubmit' && !fromOther) {
     for (const c of [card, boardKey ? boardCard : null]) {
       if (!c?.ask || c.decision === undefined) continue
       // A node's card (#781) carries the decision its master holds: the card loses it below, which
@@ -280,8 +280,8 @@ async function main(): Promise<void> {
     const piNote = boardKey ? typed.get(boardCard) : undefined
     if (piNote) piPatch.decisionAnswer = piNote
     // The owner wrote: a confirmation not typed yet is not for this conversation any more (#1647).
-    if (!fromBoard && card?.confirming) patch.confirming = ''
-    if (!fromBoard && boardKey && boardCard?.confirming) piPatch.confirming = ''
+    if (!fromOther && card?.confirming) patch.confirming = ''
+    if (!fromOther && boardKey && boardCard?.confirming) piPatch.confirming = ''
     if (boardKey && Object.keys(piPatch).length) writeCard(boardKey, piPatch)
   }
   const briefVersion = briefVersionFor('Claude')

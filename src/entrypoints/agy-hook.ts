@@ -19,10 +19,9 @@ import { AGY_AGENT, isAgySession } from '../core/agy.ts'
 import { BRIEF_VERSION, brief, waitReminder } from '../core/brief.ts'
 import { calendarConfig } from '../core/calendar.ts'
 import { CONTINUATION_HEADER } from '../core/codex.ts'
-import { answeredQuestions, askEntryOf, cardDecisionOf, decisionsConfig } from '../core/decisions.ts'
+import { answeredQuestions, askEntryOf, cardDecisionOf, decisionsConfig, notFromOwner } from '../core/decisions.ts'
 import { briefFlags, staleFlagsLine, withMasterFlags } from '../core/master-flags.ts'
 import { nodeConfig } from '../core/nodes.ts'
-import { isNotice } from '../core/notices.ts'
 import { secretsConfig, usableSinks } from '../core/secrets.ts'
 import { teamConfig } from '../core/team.ts'
 import { todosConfig, todosNews } from '../core/todos.ts'
@@ -152,12 +151,12 @@ async function main(): Promise<void> {
     // An owner service's answer (#1402) is a board line that clears the question it names, on a node.
     const ids = answeredQuestions(input.lastUserInput)
     const named = ids.includes(cardDecisionOf(card?.decision)?.id ?? '') || ids.includes(askEntryOf(card) ?? '')
-    if (!isNotice(input.lastUserInput) || named)
+    if (!notFromOwner(input.lastUserInput) || named)
       Object.assign(patch, { ask: '', askSince: '', ...(named && { decision: '' }) })
   }
 
   // The owner wrote: a confirmation not typed yet is not for this conversation any more (#1647).
-  if (isNewTurn && card?.confirming && !isNotice(input.lastUserInput)) patch.confirming = ''
+  if (isNewTurn && card?.confirming && !notFromOwner(input.lastUserInput)) patch.confirming = ''
 
   const cfg = loadConfig()
   // On a node (#775): the features its master has on; without `node` nothing is read and these are cfg's own.

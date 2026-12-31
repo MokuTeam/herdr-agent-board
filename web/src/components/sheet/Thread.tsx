@@ -10,6 +10,7 @@
 import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { attachedText, channelLabel } from '../../../../src/core/channel-message.ts'
 import { frontOf } from '../../../../src/core/message-front.ts'
+import { parseNodeKey } from '../../../../src/core/node-key.ts'
 import { isCall, isReminder, isTask } from '../../../../src/core/notices.ts'
 import type { QueuedPrompt } from '../../../../src/core/queue.ts'
 import type { ConversationTurn, NoticeTurn, UserTurn } from '../../../../src/core/transcript.ts'
@@ -78,13 +79,36 @@ export function Thread({ conversation, placeOf, older, item, links = NO_LINKS, h
   const parts = threadParts(conversation, item, t, { helper })
   const used = new Set<string>()
   const sameTime = sameTimeOrdinals(parts)
+  // A local reply can repeat an upload URL announced by a paired session.
+  // The reminder is only a hint. Quick Look verifies the entry before routing.
+  const sources = new Map<string, string>()
   return parts.map((part, n) => {
+    if (part.kind === 'notice' && isReminder(part.turn) && part.turn.from === 'threads') {
+      const ref = / in ([a-z0-9-]+) #(\d+):/.exec(part.turn.name)
+      if (ref)
+        for (const [url] of part.turn.name.matchAll(/https?:\/\/[^\s)]+\/uploads\/[^\s)]+/g))
+          sources.set(url, `${ref[1]}#${ref[2]}`)
+    }
+    const hints =
+      part.kind === 'message' && part.turn.text?.includes('/uploads/')
+        ? [...sources].filter(([url]) => part.turn.text.includes(url))
+        : []
+
     // A task can report twice at one time under one id: the second keeps its own key.
     const wanted = (placeOf && placeKey(part, placeOf, runs.current)) || keyOf(part, n, sameTime[n] ?? 0)
     const key = used.has(wanted) ? `${wanted}-${n}` : wanted
     used.add(key)
     if (part.kind === 'gap') return <OlderLine key={key} before={part.before} older={older} />
-    return <ThreadTurn key={key} part={part} item={item} links={links} helper={helper} />
+    return (
+      <ThreadTurn
+        uploadHints={hints.length ? JSON.stringify(hints) : undefined}
+        key={key}
+        part={part}
+        item={item}
+        links={links}
+        helper={helper}
+      />
+    )
   })
 }
 
@@ -171,6 +195,7 @@ const noticeId = (m: NoticeTurn): string | null =>
   !isReminder(m) && m.detail ? `notice-${isTask(m) ? m.id : undefined}-${m.at}` : null
 
 interface TurnProps {
+  uploadHints?: string | undefined
   part: Exclude<ThreadPart, { kind: 'gap' }>
   item: ThreadItem
   links: ThreadLinks
@@ -193,7 +218,7 @@ function useSettle(text: string | null): RefObject<HTMLDivElement | null> {
   return ref
 }
 
-function ThreadTurn({ part, item, links, helper }: TurnProps) {
+function ThreadTurn({ uploadHints, part, item, links, helper }: TurnProps) {
   const t = useT()
   const settle = useSettle(part.kind === 'message' && part.turn.role === 'user' ? part.turn.text : null)
   if (part.kind === 'ask') return <AskedTurn turn={part.turn} live={part.live} onResize={links.onResize} />
@@ -209,9 +234,11 @@ function ThreadTurn({ part, item, links, helper }: TurnProps) {
     const words = front ? front.words : text
     return (
       <div
+        data-at={links.onQuote && at ? at : undefined}
+        data-upload-key={words?.includes('/uploads/') && item.key && parseNodeKey(item.key) ? item.key : undefined}
+        data-upload-hints={uploadHints}
         ref={settle}
         className={classNames('msg', role, turn.role === 'user' && turn.via && 'via')}
-        data-at={links.onQuote && at ? at : undefined}
       >
         {front && <FrontLines front={front} onOpen={links.onQuote} />}
         {words ? (

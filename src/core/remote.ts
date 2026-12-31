@@ -155,7 +155,7 @@ export const ownerWinter = (path: string): boolean => path === '/api/winter'
  * a desk (isOwnerLogin); never a Tailscale user `remote.allow` lets in.
  */
 const OWNER_TEAM =
-  /^\/api\/team(?:\/(?:thread\/[^/]+|threads(?:\/[^/]+\/[^/]+(?:\/(?:mute|unmute|hide|unhide))?)?|send|upload|react|draft\/[^/]+\/(?:send|discard)|read|unread))?$/
+  /^\/api\/team(?:\/(?:thread\/[^/]+|threads(?:\/[^/]+\/[^/]+(?:\/(?:mute|unmute|hide|unhide|mentions|all))?)?|send|upload|react|draft\/[^/]+\/(?:send|discard)|read|unread))?$/
 
 export const ownerTeam = (path: string): boolean => OWNER_TEAM.test(path)
 

@@ -93,6 +93,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'detail.refreshing': 'Refreshing the conversation…',
     'detail.readAt': 'Last read at {time}',
     'detail.missing': 'This session is no longer on the board. Your draft is kept; session actions are unavailable.',
+    'detail.targetChanged': 'The session does not match the chat you opened. Sending is blocked. Your draft is kept.',
     'detail.missingShort': 'Session unavailable',
     'detail.noTranscript': 'The conversation could not be loaded.',
     'attention.noneShort': 'None in this view',
@@ -1078,6 +1079,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'detail.refreshing': 'Обновляю переписку…',
     'detail.readAt': 'Последнее чтение в {time}',
     'detail.missing': 'Сессии больше нет на доске. Черновик сохранён; действия с сессией недоступны.',
+    'detail.targetChanged': 'Сессия не совпадает с открытым чатом. Отправка заблокирована. Черновик сохранён.',
     'detail.missingShort': 'Сессия недоступна',
     'detail.noTranscript': 'Переписка не загружена.',
     'attention.noneShort': 'Нет в этом виде',
@@ -1445,7 +1447,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'err.cat.exists': 'Категория {id} уже есть',
     'err.cat.missing': 'Нет категории {id}',
     'err.cat.emptyTitle': 'Пустое название',
-    'err.cat.other': '{title} нужна как запасная дорожка',
+    'err.cat.other': '{title} нужен как запасной лейн',
     'err.language': 'Нет языка {lang}',
     'err.foldWaiting': 'Нет такого способа сворачивать: {mode}',
     'err.configUnreadable':
@@ -1788,7 +1790,7 @@ export const STRINGS: Record<Lang, Dictionary> = {
 
     'cats.title': 'Категории',
     'cats.about':
-      'Дорожки доски. Сессия попадает в дорожку по выбору агента, а пока он не выбрал, по папке. Потяни за ручку, чтобы поменять порядок.',
+      'Лейны доски. Сессия попадает в лейн по выбору агента, а пока он не выбрал, по папке. Потяни за ручку, чтобы поменять порядок.',
     'cats.new': 'Категория',
     'cats.failed': 'Не удалось сохранить изменения. Попробуй ещё раз.',
     'cats.count': ['{n} категория', '{n} категории', '{n} категорий'],

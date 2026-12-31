@@ -8,7 +8,7 @@ import { MAX_BG_TASK_DETAIL } from './bg-task.ts'
 import { isLaunchSlug, slugName } from './launch/names.ts'
 import type { LostAccess } from './lost-access.ts'
 import { boardNotice } from './notices.ts'
-import { withoutPasteTags } from './paste-tags.ts'
+import { withoutPasteTags } from './paste.ts'
 import {
   type ConversationTurn,
   cleanPrompt,

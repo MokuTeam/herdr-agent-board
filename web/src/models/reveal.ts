@@ -48,7 +48,7 @@ export function listenForReveals(
 
 /**
  * What showing `key` takes: null when the board has no such session; else its card is brought in
- * view, and its sheet opens unless it is the one open.
+ * view, and its sheet opens only if no conversation is open.
  */
 export function revealStep(
   key: string,
@@ -56,7 +56,7 @@ export function revealStep(
   open: string | null,
 ): { openSheet: boolean } | null {
   if (!items.some(i => i.key === key)) return null
-  return { openSheet: open !== key }
+  return { openSheet: open === null }
 }
 
 /** A calendar event a reminder's Open on the desktop asked the board to show (#335); `n` tells two asks apart. */
