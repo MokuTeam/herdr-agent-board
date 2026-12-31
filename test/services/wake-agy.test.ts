@@ -700,6 +700,32 @@ test('sleep dismisses the agy feedback survey with 0 when idle or done, logs it,
   }
 })
 
+test("the end of a terminal's answer in the box holds back neither sleep nor Telegram; other text does (#1781)", async () => {
+  const cleared = (w: World) =>
+    w.io.on(
+      a => a[1] === 'send-keys' && a[3] === 'ctrl+u',
+      () => {
+        w.io.inputBoxes['w5:p9'] = agyScreen()
+      },
+    )
+  const keys = (w: World) => w.io.calls.filter(a => a[1] === 'send-keys').map(a => a[3])
+  const w = world({ screen: agyScreen('> 26;2$y') })
+  cleared(w)
+  expect(await deliverLive(w.io, 'w5:p9', 'hello', w.deps)).toEqual({ ok: true })
+  expect(keys(w)).toEqual(['ctrl+u'])
+  w.io.inputBoxes['w5:p9'] = agyScreen('> 26;2$y')
+  expect(await createWakeEngine(w.deps).sleep(ID)).toMatchObject({ ok: true })
+  expect(keys(w)).toEqual(['ctrl+u', 'ctrl+u'])
+  expect(w.log).toContain("cleared the end of a terminal's answer from the input box of Gemini Dev (w5:p9)")
+
+  const own = world({ screen: agyScreen('> why 26;2$y') })
+  expect(await deliverLive(own.io, 'w5:p9', 'hello', own.deps)).toEqual(DRAFT)
+  expect((await createWakeEngine(own.deps).sleep(ID)).ok).toBe(false)
+  const stays = world({ screen: agyScreen('> 26;2$y') })
+  expect(await deliverLive(stays.io, 'w5:p9', 'hello', stays.deps)).toEqual(DRAFT)
+  expect(stays.io.calls.some(a => a[1] === 'prompt')).toBe(false)
+})
+
 test('delivery and the reaper accept a coloured agy mode hint and protect a typed copy', async () => {
   const hint = 'Auto mode: edits & safe commands auto-approved (shift+tab to cycle)'
   const w = world({ screen: agyScreen(`> ${hint}`), reaper: { enabled: true, idleMinutes: 5 } })

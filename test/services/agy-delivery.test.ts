@@ -91,6 +91,65 @@ test('a draft blocks even a direct send', async () => {
   expect(writes(box)).toEqual([])
 })
 
+const SURVEY = [" How's the CLI experience so far? Help us improve:", ' [1] Good  [2] Fine  [3] Bad  [0] Skip']
+const surveyAt = (draft = '', lines = SURVEY) => ({
+  text: ['────────────', `> ${draft}`, '────────────', ...lines, '? for shortcuts'].join('\n'),
+})
+const REPLY = '26;2$y'
+
+for (const [why, reads, keys] of [
+  ['the feedback survey', [surveyAt(), surveyAt(), boxAt()], ['0']],
+  [
+    'the survey wrapped by a narrow pane',
+    Array(2).fill(surveyAt('', [" How's the CLI experience so far?", ' Help us improve:', SURVEY[1] ?? ''])),
+    ['0'],
+  ],
+  ["the end of a terminal's answer", [boxAt(REPLY), boxAt(REPLY), boxAt()], ['ctrl+u']],
+  ['both', [surveyAt(REPLY), surveyAt(REPLY), surveyAt(), boxAt()], ['ctrl+u', '0']],
+] as const)
+  test(`${why} is cleared and the message goes in (#1779, #1781)`, async () => {
+    const box = await sandbox()
+    fixture(box, [...reads, boxAt()], after('agent prompt', agent('working')))
+    expect(await send(box)).toEqual({ ok: true })
+    expect(writes(box)).toEqual([...keys, text])
+  })
+
+test('what does not go away is typed over by nobody (#1779, #1781)', async () => {
+  for (const [screen, key, held] of [
+    [boxAt(REPLY), 'ctrl+u', { draft: true }],
+    [surveyAt(), '0', { dialog: true }],
+  ] as const) {
+    const box = await sandbox()
+    fixture(box, [screen])
+    expect(await send(box)).toMatchObject({ ok: false, ...held })
+    expect(writes(box)).toEqual([key])
+  }
+})
+
+test('text typed while the box is cleared stays there', async () => {
+  const box = await sandbox()
+  fixture(box, [boxAt(REPLY), boxAt(REPLY), boxAt('my own words')])
+  expect(await send(box)).toMatchObject({ ok: false, draft: true })
+  expect(writes(box)).toEqual(['ctrl+u'])
+})
+
+test('nothing is cleared in a box with other words, in a session at work or gone, or by a probe', async () => {
+  for (const [screen, status, session, opts] of [
+    [boxAt(`see ${REPLY}`), 'idle', sid, {}],
+    [surveyAt('my own words'), 'idle', sid, {}],
+    [boxAt(REPLY), 'working', sid, {}],
+    [surveyAt(), 'working', sid, {}],
+    [boxAt(REPLY), 'idle', 'replacement', {}],
+    [boxAt(REPLY), 'idle', sid, { probe: true }],
+    [surveyAt(), 'idle', sid, { probe: true }],
+  ] as const) {
+    const box = await sandbox()
+    fixture(box, [screen], agent(status, session))
+    expect(await send(box, opts)).toMatchObject({ ok: false })
+    expect(writes(box)).toEqual([])
+  }
+})
+
 for (const [why, reads] of [
   ['a vanished prompt', [boxAt(), boxAt(tail)]],
   ['a short ambiguous fragment', [boxAt('100%')]],

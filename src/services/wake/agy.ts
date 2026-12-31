@@ -16,7 +16,7 @@ import { isRecord } from '../../adapters/json-store.ts'
 import { cliWakeHerdr, type WakeHerdr } from '../../adapters/wake-herdr.ts'
 import { AGY_AGENT } from '../../core/agy.ts'
 import { CODEX_AGENT, codexLockKeys, codexOpenElsewhere, codexPromptAt } from '../../core/codex.ts'
-import { agyDraft, agyFeedbackSurvey } from '../../core/dialogs/agy-dialogs.ts'
+import { agyDraft } from '../../core/dialogs/agy-dialogs.ts'
 import { codexHooksMenu } from '../../core/dialogs/codex-input.ts'
 import { stripAnsi } from '../../core/dialogs/input-box.ts'
 import { stillTyped } from '../../core/launch/spawn-args.ts'
@@ -32,6 +32,7 @@ import {
 import type { FreedPlace, FreeRules } from '../../core/wake/freed.ts'
 import { CANNOT_WAKE, clearKeyFor } from '../../core/wake/rules.ts'
 import { RESUME_REFUSED } from '../../core/wake/screens.ts'
+import { type AgyWayPane, agyWayHeld, clearAgyWay } from '../agy-way.ts'
 import { atPrompt, freePane, type Timing, type WakeOutcome, waitPrompt, withPane } from './pane-ops.ts'
 import { type WakePermit, wakePermit } from './permit.ts'
 import { defaultTabOps, openTab, type TabOps, type TabPlace } from './tabs.ts'
@@ -93,9 +94,6 @@ const TYPE_AFTER_RENAME_MS = 500
 const READY_POLL_MS = 1000
 /** How many looks, READY_POLL_MS apart, Codex has to leave its lock screen after `r`. */
 const LOCK_RETRY_LOOKS = 5
-/** How long putAgyToSleep waits for the prompt after dismissing the HaTS feedback survey. */
-const SURVEY_DISMISS_WAIT_MS = 3000
-const SURVEY_DISMISS_POLL_MS = 200
 
 const ERRORS = {
   refused: RESUME_REFUSED,
@@ -106,7 +104,7 @@ const ERRORS = {
 
 const stalled = (err: unknown): boolean => isRecord(err) && /agent_prompt_stalled/.test(`${err.code} ${err.message}`)
 
-function clock(t: Timing = {}): Required<Timing> {
+export function clock(t: Timing = {}): Required<Timing> {
   return {
     sleep: ms => (t.sleep ? t.sleep(ms) : new Promise(resolve => setTimeout(resolve, ms))),
     now: () => (t.now ? t.now() : Date.now()),
@@ -178,23 +176,12 @@ async function exitAgy(
   return !session || (await atPrompt(io, pane)) ? 'free' : 'left'
 }
 
-async function dismissSurvey(
-  io: WakeHerdr,
-  pane: string,
-  name: string,
-  screen: string,
-  c: Required<Timing>,
-): Promise<string> {
-  await io.sendText(pane, '0')
-  c.log(`dismissed feedback survey in ${name} (${pane})`)
-  let next = screen
-  for (const deadline = c.now() + SURVEY_DISMISS_WAIT_MS; c.now() < deadline; ) {
-    await c.sleep(SURVEY_DISMISS_POLL_MS)
-    next = await io.inputBox(pane).catch(() => next)
-    if (!agyFeedbackSurvey(next) && agyDraft(next) !== null) return next
-  }
-  return next
-}
+/** A wake's herdr as clearAgyWay asks it. */
+export const wayOf = (io: WakeHerdr, pane: string): AgyWayPane => ({
+  read: () => io.inputBox(pane),
+  type: text => io.sendText(pane, text),
+  key: key => io.sendKeys(pane, key),
+})
 
 /**
  * Puts the Antigravity session in `target.pane` to sleep: only one herdr shows there on that
@@ -230,8 +217,8 @@ export async function putAgyToSleep(
     if (!ops.codex && ops.hasRunningHelpers(session))
       return no(`${name} is not idle (subagents or background tasks are still running)`)
     let screen = await ops.herdr.inputBox(pane)
-    if (!ops.codex && agyFeedbackSurvey(screen)) {
-      screen = await dismissSurvey(ops.herdr, pane, name, screen, c)
+    if (!ops.codex && agyWayHeld(screen)) {
+      screen = await clearAgyWay(wayOf(ops.herdr, pane), `${name} (${pane})`, screen, c)
       const after = await ops.herdr.pane(pane)
       if (after?.agent !== kind || after.agent_session?.value !== session) return no(`no running session named ${pane}`)
       if (after.agent_status !== 'idle' && after.agent_status !== 'done') return no(`${name} is not idle`)

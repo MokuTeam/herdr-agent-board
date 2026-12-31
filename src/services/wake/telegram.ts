@@ -24,6 +24,8 @@ import type { TelegramTarget } from '../../core/wake/config.ts'
 import { isRouteResult, MAX_ROUTE_ITEMS, type RouteResult, remoteMachineHint } from '../../core/wake/node-route.ts'
 import { formatPrompt, type RouteItem, type RouteTarget, resolve } from '../../core/wake/route.ts'
 import type { TelegramStatus } from '../../core/wake/status.ts'
+import { agyWayHeld, clearAgyWay } from '../agy-way.ts'
+import { clock, wayOf } from './agy.ts'
 import type { WakeEngine } from './engine.ts'
 import { type Timing, type WakeOutcome, waitReady, withPane } from './pane-ops.ts'
 
@@ -210,7 +212,10 @@ export async function deliverLive(
   // A pi or agy session only ever gets here woken from its sleep (#178, #631): its own input box.
   if (agent.kind === 'pi' || agent.kind === AGY_AGENT) {
     if (agent.status === 'blocked') return BLOCKED
-    const draft = agent.kind === AGY_AGENT ? agyDraft(await herdr.inputBox(pane)) : piDraft(await herdr.screen(pane))
+    let screen = agent.kind === AGY_AGENT ? await herdr.inputBox(pane) : await herdr.screen(pane)
+    if (agent.kind === AGY_AGENT && (agent.status === 'idle' || agent.status === 'done') && agyWayHeld(screen))
+      screen = await clearAgyWay(wayOf(herdr, pane), pane, screen, clock(timing))
+    const draft = agent.kind === AGY_AGENT ? agyDraft(screen) : piDraft(screen)
     if (draft === null) return DIALOG
     if (draft) return DRAFT
     await herdr.prompt(pane, text)

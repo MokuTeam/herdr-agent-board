@@ -9,8 +9,10 @@ const ESCAPES = /\x1b\[([0-9;?]*)([A-Za-z])|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x
 const RULE = /^\s*─{8,}/
 const DIALOG_FOOTER = /\b(?:enter to (?:continue|confirm|select|submit)|esc(?:ape)? to close)\b|↑↓|↑\/↓/i
 const FOOTER_TASK_RE = /(?:^|·)\s*(\d+)\s+(?:background\s+)?task\(s\)(?:\s*(?:·|$)|\s{2,})/i
-const SURVEY_QUESTION = /^\s*How's the CLI experience so far\? Help us improve:\s*$/
-const SURVEY_OPTIONS = /^\s*\[1\]\s+Good\s+\[2\]\s+Fine\s+\[3\]\s+Bad\s+\[0\]\s+Skip\s*$/
+const unspaced = (text: string): string => text.replace(/\s+/g, '')
+const SURVEY = unspaced("How's the CLI experience so far? Help us improve: [1] Good [2] Fine [3] Bad [0] Skip")
+// The end of a terminal's answer to a mode query (DECRPM, `ESC[?2026;2$y`), one or several of them (#1781).
+const REPLY_TAIL = /^(?:\[?\??\d{0,4};[0-4]\$y)+$/
 const STATUS_BAR = /\?\s+for shortcuts\b/i
 const MODE_PLACEHOLDERS = new Set([
   'Auto mode: edits & safe commands auto-approved (shift+tab to cycle)',
@@ -60,13 +62,18 @@ function inputLine(line: string): { text: string; hasDefault: boolean } {
 }
 
 const isStatusBar = (line: string): boolean =>
-  !SURVEY_OPTIONS.test(line) && STATUS_BAR.test(line) && !/^\s*[❯→>]/.test(line) && !DIALOG_FOOTER.test(line)
+  STATUS_BAR.test(line) && !/^\s*[❯→>]/.test(line) && !DIALOG_FOOTER.test(line)
 
-function hasSurveyPair(plainLines: readonly string[]): boolean {
-  for (let i = 1; i < plainLines.length; i++) {
-    if (SURVEY_QUESTION.test(plainLines[i - 1] ?? '') && SURVEY_OPTIONS.test(plainLines[i] ?? '')) return true
+/** The first line of the survey that ends on line `end`, however a narrow pane wraps it (#1779); -1 when none does. */
+function surveyStart(plain: readonly string[], end: number): number {
+  let seen = ''
+  for (let i = end; i >= 0; i--) {
+    const line = unspaced(plain[i] ?? '')
+    seen = line + seen
+    if (!line || !SURVEY.endsWith(seen)) return -1
+    if (seen === SURVEY) return i
   }
-  return false
+  return -1
 }
 
 function findInputBox(
@@ -94,21 +101,33 @@ function findInputBox(
   return null
 }
 
-/**
- * What the user has typed into Antigravity CLI's input box: '' when empty or showing only a placeholder,
- * typed text otherwise, or null when no complete current input box is visible (a dialog,
- * picker, or incomplete capture).
- */
-export function agyDraft(ansiScreen: unknown): string | null {
+/** What the current input box holds and whether the feedback survey is under it; null with no such box, or a dialog. */
+function currentBox(ansiScreen: unknown): { draft: string; survey: boolean } | null {
   const lines = String(ansiScreen ?? '').split(/\r?\n/)
   const plain = lines.map(stripAnsi)
   const box = findInputBox(lines, plain, lines.length - 1)
   if (!box) return null
   const footerPlain = plain.slice(box.end + 1)
   const footer = footerPlain.join('\n')
-  if (/^\s*[❯→]/m.test(footer) || DIALOG_FOOTER.test(footer) || hasSurveyPair(footerPlain)) return null
-  return box.draft
+  if (/^\s*[❯→]/m.test(footer) || DIALOG_FOOTER.test(footer)) return null
+  return { draft: box.draft, survey: footerPlain.some((_, i) => surveyStart(footerPlain, i) >= 0) }
 }
+
+/**
+ * What the user has typed into Antigravity CLI's input box: '' when empty or showing only a placeholder,
+ * typed text otherwise, or null when no complete current input box is visible (a dialog,
+ * picker, or incomplete capture).
+ */
+export function agyDraft(ansiScreen: unknown): string | null {
+  const box = currentBox(ansiScreen)
+  return box && !box.survey ? box.draft : null
+}
+
+/**
+ * Whether the input box holds the end of a terminal's answer and nothing else (#1781): `26;2$y`, which
+ * nobody typed. Seen after a wake on Windows. Also with the feedback survey under the box.
+ */
+export const agyReplyTail = (ansiScreen: unknown): boolean => REPLY_TAIL.test(currentBox(ansiScreen)?.draft ?? '')
 
 /**
  * Whether Antigravity CLI's HaTS feedback survey ("How's the CLI experience so far? Help us
@@ -125,8 +144,8 @@ export function agyFeedbackSurvey(ansiScreen: unknown): boolean {
   let end = skipBlanks(plain.length - 1)
   if (end >= 0 && isStatusBar(plain[end] ?? '')) end = skipBlanks(end - 1)
   if (end >= 0 && RULE.test(plain[end] ?? '')) end = skipBlanks(end - 1)
-  if (end < 1 || !SURVEY_OPTIONS.test(plain[end] ?? '') || !SURVEY_QUESTION.test(plain[end - 1] ?? '')) return false
-  const qIdx = end - 1
+  const qIdx = surveyStart(plain, end)
+  if (qIdx < 0) return false
   const box = findInputBox(lines, plain, qIdx - 1)
   if (box) {
     const gap = plain.slice(box.end + 1, qIdx)
