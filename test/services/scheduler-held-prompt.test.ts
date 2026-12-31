@@ -279,6 +279,21 @@ test('unsent text past the wait of a stuck session (#1389): the sender hears of 
   expect(read(box, 'd5d5d5')).toMatchObject({ stuck: true, stuckWhy: 'draft' })
 })
 
+test('a ping behind unsent text by the session picked in Settings: one line, also with thread news beside it (#1782)', async () => {
+  const box = await sandbox()
+  herdrWith(box, 'done', 'half a thought')
+  const threads = { key: 'threads', name: 'threads' }
+  put(box, message('d7d7d1', { by: 'threads-notify', from: threads, pinger: from }))
+  put(box, message('d7d7d2', { by: 'threads', from: threads }))
+  await scheduler(box, 300, { BOARD_STUCK_MS: '1500' }, { wake: { enabled: false, alertTo: from } })
+  await until(() => prompts(box, 'p2').length === 1)
+  await until(() => read(box, 'd7d7d1')?.stuck === true)
+  await Bun.sleep(600)
+  expect(prompts(box, 'p2')).toHaveLength(1)
+  expect(prompts(box, 'p2')[0]).toContain('its input box has held the same unsent text')
+  expect(read(box, 'd7d7d1')?.stuckTold).toEqual(['s2'])
+})
+
 test('another text in the box is another stretch: the sender is told again for it', async () => {
   const box = await sandbox()
   herdrWith(box, 'done', 'first thought')
