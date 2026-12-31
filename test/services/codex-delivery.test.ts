@@ -40,7 +40,6 @@ test('a rollout without the message is read again once its size or time is anoth
   const lines = codexTyped('The window is back.\n\nWhat is next:\n1. build', null, at)
   put('The window is back.What is next:\n1. build', 3000)
   expect(codexTookIn(path, { digest: lines.digest, at })).toBe(false)
-  put('The window is back.What is next:\n1. build', 4000)
   expect(codexTookIn(path, lines)).toBe(true)
   put('The window is back.What is next:\n2. build', 5000)
   expect(codexTookIn(path, lines)).toBe(false)

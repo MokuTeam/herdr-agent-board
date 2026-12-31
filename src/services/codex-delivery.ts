@@ -76,7 +76,7 @@ export function codexTookIn(
     if (!path || !st?.isFile()) return false
     const { size, mtimeMs } = st
     const said = (text: string): boolean => digestOf(text) === digest || digestOf(codexWords(text)) === words
-    const key = `${digest} ${path}`
+    const key = `${digest} ${words} ${path}`
     const last = missed.get(key)
     if (last?.size === size && last.mtimeMs === mtimeMs && at >= last.at && until <= last.until) return false
     for (const bytes of LATER_WINDOWS) {
