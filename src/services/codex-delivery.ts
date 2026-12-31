@@ -5,7 +5,7 @@ import { type FileHandle, open, readFile, stat } from 'node:fs/promises'
 import { readTail } from '../adapters/claude-home.ts'
 import { knobMs, pause } from '../adapters/pacing.ts'
 import { cliWakeHerdr } from '../adapters/wake-herdr.ts'
-import { CODEX_AGENT, codexSaidBetween, codexUserEcho, sameCodexRun } from '../core/codex.ts'
+import { CODEX_AGENT, codexSaidBetween, codexUserEcho, codexWords, sameCodexRun } from '../core/codex.ts'
 import { t } from '../core/lang.ts'
 import type { Item } from '../core/types.ts'
 import type { ActionResult } from './actions.ts'
@@ -48,15 +48,16 @@ async function firstPromptIn(path: string | null, text: string): Promise<boolean
 
 /**
  * What was typed into a Codex, kept on its schedule entry until the rollout shows it (#1151): the text's digest,
- * when it went in, `until` when the same text went in once more (what shows after that is no proof of this one),
+ * that of its `words` alone (#1786; none from an older version), when it went in, `until` when the same text went in once more (what shows after that is no proof of this one),
  * and the session, once it has an id.
  */
-export type CodexTyped = { digest: string; at: number; until?: number; session?: string }
+export type CodexTyped = { digest: string; words?: string; at: number; until?: number; session?: string }
 
 const digestOf = (text: string): string => createHash('sha256').update(text.trim()).digest('hex')
 
 export const codexTyped = (text: string, session: string | null | undefined, at = Date.now()): CodexTyped => ({
   digest: digestOf(text),
+  words: digestOf(codexWords(text)),
   at,
   ...(session && { session }),
 })
@@ -68,18 +69,19 @@ const MISSED_MAX = 500
 /** Whether the rollout at `path` took that message in, however late. Reads only; false also when it cannot say. */
 export function codexTookIn(
   path: string | null,
-  { digest, at, until = Infinity }: Omit<CodexTyped, 'session'>,
+  { digest, words, at, until = Infinity }: Omit<CodexTyped, 'session'>,
 ): boolean {
   try {
     const st = path ? statSync(path) : null
     if (!path || !st?.isFile()) return false
     const { size, mtimeMs } = st
-    const key = `${digest} ${path}`
+    const said = (text: string): boolean => digestOf(text) === digest || digestOf(codexWords(text)) === words
+    const key = `${digest} ${words} ${path}`
     const last = missed.get(key)
     if (last?.size === size && last.mtimeMs === mtimeMs && at >= last.at && until <= last.until) return false
     for (const bytes of LATER_WINDOWS) {
       const lines = readTail(path, size, bytes).split('\n')
-      const took = codexSaidBetween(lines, text => digestOf(text) === digest, at, until)
+      const took = codexSaidBetween(lines, said, at, until)
       if (took) {
         missed.delete(key)
         return true

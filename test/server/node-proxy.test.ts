@@ -218,7 +218,7 @@ describe('a node card through the master', () => {
         await new Promise(resolve => setTimeout(resolve, 700))
         return null
       }
-      const held = entry(pair.master.box, { id: 'd1d2d5', key, text: 'late', next: Date.now() - 1000 })
+      const held = entry(pair.master.box, { id: 'd1d2d5', key, text: 'late.\n\nVery', next: Date.now() - 1000 })
       await until(() => asked >= 2)
       expect(JSON.parse(readFileSync(held, 'utf8')).why).toBe('delivery-unknown')
       if (version === 'this version') {
@@ -226,7 +226,11 @@ describe('a node card through the master', () => {
         const line = {
           timestamp: new Date(typedAt + 100).toISOString(),
           type: 'response_item',
-          payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: '[board reminder] late' }] },
+          payload: {
+            type: 'message',
+            role: 'user',
+            content: [{ type: 'input_text', text: '[board reminder] late.Very' }],
+          },
         }
         writeFileSync(
           join(codexHome, rollouts, `rollout-2026-12-20T09-00-00-${SID}.jsonl`),

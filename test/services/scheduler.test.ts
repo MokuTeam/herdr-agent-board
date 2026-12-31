@@ -658,9 +658,12 @@ describe('startScheduler', () => {
       expect(prompts(box)).toHaveLength(1)
     })
 
-    test('two equal messages: one seen is no proof of the other', async () => {
+    test.each([
+      ['equal', 'Go on'],
+      ['equal but for a line break (#1786)', 'Go\non'],
+    ])('two messages, %s: one seen is no proof of the other', async (_what, first) => {
       const { box, said, start } = await codexBox()
-      put(box, { id: 'c0de15', key: SID, text: 'Go on', next: Date.now() - 1000 })
+      put(box, { id: 'c0de15', key: SID, text: first, next: Date.now() - 1000 })
       start({ BOARD_CODEX_SETTLE_MS: '2500', BOARD_CODEX_DELIVERY_MS: '500' })
       await until(() => prompts(box).length === 1)
       await until(() => read(box, 'c0de15')?.why === 'delivery-unknown')

@@ -240,7 +240,7 @@ export function nodeDoorRoutes(o: NodeDoorSources): Route[] {
       async handle(_req, ctx) {
         // `age`, `until`: how many ms ago the master sent it, and the same text once more. This node's own
         // clock says when that was, as it wrote the rollout.
-        const { session, digest, age, until } = await ctx.body()
+        const { session, digest, words, age, until } = await ctx.body()
         if (
           !o.codexTook ||
           typeof session !== 'string' ||
@@ -253,7 +253,13 @@ export function nodeDoorRoutes(o: NodeDoorSources): Route[] {
           return json(400, { error: 'invalid Codex receipt query' })
         const now = Date.now()
         // The way here took time too, which `age` does not have.
-        const typed = { session, digest, at: now - age - RECEIPT_MARGIN_MS, ...(ago(until) && { until: now - until }) }
+        const typed = {
+          session,
+          digest,
+          ...(typeof words === 'string' && { words }),
+          at: now - age - RECEIPT_MARGIN_MS,
+          ...(ago(until) && { until: now - until }),
+        }
         return json(200, { found: o.codexTook(typed) })
       },
     },

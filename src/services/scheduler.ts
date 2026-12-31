@@ -1990,7 +1990,9 @@ export function startScheduler({
     for (const e of among) {
       if (e.why !== CODEX_DELIVERY_UNKNOWN || e.id === entry.id || e.key !== entry.key) continue
       const before = typedOf(e)
-      if (before.digest === typed.digest && before.at < typed.at && typed.at < (before.until ?? Infinity))
+      // Codex's is looked for by its words (#1786), agy's by the whole text.
+      const equal = before.digest === typed.digest || (!e.agyPending && !!before.words && before.words === typed.words)
+      if (equal && before.at < typed.at && typed.at < (before.until ?? Infinity))
         updateEntry(e.id, x => ({ ...x, codexTyped: { ...before, until: typed.at } }))
     }
   }
