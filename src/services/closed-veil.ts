@@ -144,7 +144,7 @@ export function veiledEntry(entry: ScheduleEntry, item: Recipient | null | undef
   const kind = entry.by === undefined ? 'as-is' : Object.hasOwn(LINE_KINDS, entry.by) ? LINE_KINDS[entry.by] : 'notice'
   if (entry.alert || kind !== 'as-is') {
     // A node refuses the thread sender's signature. A move can also name a previous session.
-    const { from: _, fromProfile: __, replyTo: ___, movedFrom: ____, ...rest } = entry
+    const { from: _, fromProfile: __, replyTo: ___, movedFrom: ____, pinger: _____, ...rest } = entry
     if (entry.by === 'thread-stop') return { ...rest, text: CLOSED_THREAD_STOP }
     const text = String(entry.by).startsWith('threads')
       ? CLOSED_THREAD_NEWS

@@ -125,6 +125,28 @@ test('a dialog: each sender and the picked session hear once, in one line withou
   expect(all(box).filter(e => e.key === 's1')).toHaveLength(3)
 })
 
+test('pings from threads behind a dialog: whoever wrote the post hears, also when they are given up (#1782)', async () => {
+  const box = await sandbox()
+  herdrWith(box, 'blocked')
+  const ping = { by: 'threads-notify', from: { key: 'threads', name: 'threads' } }
+  put(box, { id: 'abab01', text: 'secret one', ...ping, pinger: S2 })
+  put(box, { id: 'abab02', text: 'secret two', ...ping })
+  await scheduler(box, { wake: false })
+  await until(() => prompts(box, 'p2').length === 1, 10_000)
+  expect(prompts(box, 'p2')[0]).toContain('p1 does not take what is due for it: 2 entries wait since')
+  await Bun.sleep(600)
+  expect(prompts(box, 'p3')).toEqual([])
+  expect(read(box, 'abab01')?.stuckTold).toEqual(['s2'])
+
+  const late = await sandbox()
+  herdrWith(late, 'blocked')
+  put(late, { id: 'acac01', text: 'secret one', ...ping, pinger: S2 })
+  await scheduler(late, { wake: false, scheduleWaitMin: 0.02 }, { BOARD_STUCK_MS: '60000' })
+  await until(() => prompts(late, 'p2').length === 1, 10_000)
+  expect(prompts(late, 'p2')[0]).toContain('given up and not delivered')
+  expect(read(late, 'acac01')).toBeNull()
+})
+
 test('a board that starts again does not tell a stretch twice; a new sender hears, the others do not', async () => {
   const box = await sandbox()
   herdrWith(box, 'blocked')

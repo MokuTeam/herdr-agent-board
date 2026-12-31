@@ -195,6 +195,24 @@ test("the board's own lines (threads, watch and the like) have no one to tell: n
   expect(typedInto(box, 'p1')).toEqual([])
 })
 
+test('a ping from a thread held by unsent text: whoever wrote the post is told once, the owner and thread news nobody (#1782)', async () => {
+  const box = await sandbox()
+  herdrWith(box, 'done', 'half a thought')
+  const threads = { key: 'threads', name: 'threads' }
+  put(box, message('dede01', { by: 'threads-notify', from: threads, pinger: from }))
+  put(box, message('dede02', { by: 'threads-notify', from: threads, pinger: from }))
+  put(box, message('dede03', { by: 'threads-notify', from: threads }))
+  put(box, message('dede04', { by: 'threads', from: threads }))
+  await scheduler(box, 300)
+  await until(() => prompts(box, 'p2').length === 1)
+  expect(prompts(box, 'p2')[0]).toStartWith('[board reminder] Your 2 messages to p1 wait')
+  await Bun.sleep(600)
+  expect(prompts(box, 'p2')).toHaveLength(1)
+  expect(all(box).filter(e => e.key !== 's1')).toEqual([])
+  expect(['dede03', 'dede04'].map(id => read(box, id)?.told)).toEqual([undefined, undefined])
+  expect(typedInto(box, 'p1')).toEqual([])
+})
+
 test('a sender already told for this text is not told again for its later message', async () => {
   const box = await sandbox()
   herdrWith(box, 'done', 'half a thought')

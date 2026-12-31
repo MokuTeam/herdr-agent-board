@@ -166,13 +166,15 @@ test('rekeyScheduleEntry rekeys key, agent from, movedFrom while keeping synthet
     text: 'ping',
     next: 1000,
     from: { key: `@server-1:${PANE}`, name: 'Ben' },
+    pinger: { key: `@server-1:${PANE}`, name: 'Ben' },
     movedFrom: { key: 'old-local', name: 'Old' },
     fromDevice: 'server-1',
     receipt: { key: 'h', session: UUID, reportId: 'r1', hash: '0'.repeat(64) },
   }
   const r = rekeyScheduleEntry(base, 'laptop', 'server-1')
   expect(r.changed).toBe(true)
-  expect(r.fields).toEqual(['key', 'from', 'movedFrom'])
+  expect(r.fields).toEqual(['key', 'from', 'pinger', 'movedFrom'])
+  expect(r.entry.pinger).toEqual({ key: PANE, name: 'Ben' })
   expect(r.entry.key).toBe(`@laptop:${UUID}`)
   expect(r.entry.from).toEqual({ key: PANE, name: 'Ben' })
   expect(r.entry.movedFrom).toEqual({ key: '@laptop:old-local', name: 'Old' })
