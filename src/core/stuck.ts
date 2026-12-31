@@ -111,10 +111,14 @@ export function stretchOf(waiting: readonly ScheduleEntry[], limit: number): Str
   const watched = Math.max(...all.map(e => num(e.stuckFor) ?? 0))
   if (watched < limit && !all.some(e => e.stuck === true)) return null
   const last = rest.reduce((a, b) => ((num(b.tried) ?? 0) > (num(a.tried) ?? 0) ? b : a), head)
-  const told = waiting.flatMap(e => [
-    ...(Array.isArray(e.stuckTold) ? e.stuckTold.filter((k): k is string => typeof k === 'string') : []),
-    ...(e.told !== undefined && e.from ? [e.from.key] : []),
-  ])
+  const told = waiting.flatMap(e => {
+    // Whoever pinged from a thread (#1782) is the one told, not `threads`.
+    const from = e.pinger ?? e.from
+    return [
+      ...(Array.isArray(e.stuckTold) ? e.stuckTold.filter((k): k is string => typeof k === 'string') : []),
+      ...(e.told !== undefined && from ? [from.key] : []),
+    ]
+  })
   return {
     since: Math.min(...all.map(e => num(e.stuckSince) ?? Number.POSITIVE_INFINITY)),
     watched,

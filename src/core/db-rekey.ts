@@ -485,7 +485,7 @@ export function rekeyScheduleEntry<T extends ScheduleEntry>(
   return mapScheduleEntry(entry, masterMap(from, to))
 }
 
-/** Rewrite session keys in a schedule entry or watch (`key`, non-synthetic `from.key`, `movedFrom.key`). */
+/** Rewrite session keys in a schedule entry or watch (`key`, non-synthetic `from.key`, `pinger.key`, `movedFrom.key`). */
 export function mapScheduleEntry<T extends ScheduleEntry>(
   entry: T,
   map: KeyMap,
@@ -509,6 +509,15 @@ export function mapScheduleEntry<T extends ScheduleEntry>(
       touch()
       next.from = { ...entry.from, key: nextFromKey }
       fields.push('from')
+    }
+  }
+
+  if (entry.pinger && typeof entry.pinger.key === 'string' && entry.pinger.key) {
+    const nextPingerKey = map(entry.pinger.key)
+    if (nextPingerKey !== entry.pinger.key) {
+      touch()
+      next.pinger = { ...entry.pinger, key: nextPingerKey }
+      fields.push('pinger')
     }
   }
 
