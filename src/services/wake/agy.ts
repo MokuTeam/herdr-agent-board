@@ -176,8 +176,14 @@ async function exitAgy(
   return !session || (await atPrompt(io, pane)) ? 'free' : 'left'
 }
 
-/** A wake's herdr as clearAgyWay asks it. */
-export const wayOf = (io: WakeHerdr, pane: string): AgyWayPane => ({
+/** A wake's herdr as clearAgyWay asks it, for the conversation `session` (null: herdr names none there yet). */
+export const wayOf = (io: WakeHerdr, pane: string, session: string | null): AgyWayPane => ({
+  id: pane,
+  free: async () => {
+    const p = await io.pane(pane)
+    const same = p?.agent === AGY_AGENT && (p.agent_session?.value ?? null) === session
+    return same && (p.agent_status === 'idle' || p.agent_status === 'done')
+  },
   read: () => io.inputBox(pane),
   type: text => io.sendText(pane, text),
   key: key => io.sendKeys(pane, key),
@@ -218,7 +224,7 @@ export async function putAgyToSleep(
       return no(`${name} is not idle (subagents or background tasks are still running)`)
     let screen = await ops.herdr.inputBox(pane)
     if (!ops.codex && agyWayHeld(screen)) {
-      screen = await clearAgyWay(wayOf(ops.herdr, pane), `${name} (${pane})`, screen, c)
+      screen = await clearAgyWay(wayOf(ops.herdr, pane, session), `${name} (${pane})`, c)
       const after = await ops.herdr.pane(pane)
       if (after?.agent !== kind || after.agent_session?.value !== session) return no(`no running session named ${pane}`)
       if (after.agent_status !== 'idle' && after.agent_status !== 'done') return no(`${name} is not idle`)

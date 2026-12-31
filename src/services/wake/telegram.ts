@@ -213,8 +213,12 @@ export async function deliverLive(
   if (agent.kind === 'pi' || agent.kind === AGY_AGENT) {
     if (agent.status === 'blocked') return BLOCKED
     let screen = agent.kind === AGY_AGENT ? await herdr.inputBox(pane) : await herdr.screen(pane)
-    if (agent.kind === AGY_AGENT && (agent.status === 'idle' || agent.status === 'done') && agyWayHeld(screen))
-      screen = await clearAgyWay(wayOf(herdr, pane), pane, screen, clock(timing))
+    if (agent.kind === AGY_AGENT && agyWayHeld(screen)) {
+      screen = await clearAgyWay(wayOf(herdr, pane, agent.session), pane, clock(timing))
+      // That takes a while: the pane may hold another session by now.
+      const now = await herdr.agent(pane)
+      if (now?.kind !== agent.kind || now.session !== agent.session || now.status === 'blocked') return BLOCKED
+    }
     const draft = agent.kind === AGY_AGENT ? agyDraft(screen) : piDraft(screen)
     if (draft === null) return DIALOG
     if (draft) return DRAFT

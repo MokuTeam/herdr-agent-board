@@ -26,11 +26,11 @@ const after = (command: string, reply: unknown) => ({
 })
 const env = { BOARD_TEST_PACE: '0.02', BOARD_AGY_DELIVERY_MS: '1200', BOARD_AGY_SETTLE_MS: '1500' }
 const item = { pane, session: sid, agent: 'agy', name: 'Test' }
-function fixture(box: Sandbox, reads: unknown[], get: unknown = agent(), prompt: unknown = { result: {} }) {
+function fixture(box: Sandbox, reads: unknown[] | object, get: unknown = agent(), prompt: unknown = { result: {} }) {
   box.state({
     'api snapshot': { result: { snapshot: { panes: [agent().result.agent], tabs: [], workspaces: [] } } },
     'agent get': get,
-    'agent read': { seq: reads },
+    'agent read': Array.isArray(reads) ? { seq: reads } : reads,
     'agent prompt': prompt,
     'agent send-keys': { result: {} },
     'pane send-text': { result: {} },
@@ -97,19 +97,28 @@ const surveyAt = (draft = '', lines = SURVEY) => ({
 })
 const REPLY = '26;2$y'
 
-for (const [why, reads, keys] of [
-  ['the feedback survey', [surveyAt(), surveyAt(), boxAt()], ['0']],
+/** The screen until that key goes in, and what it shows then (both at once: agy-way.test.ts). */
+const untilKey = (screen: object, command: string, next: object) => ({
+  ...screen,
+  until: [command],
+  // biome-ignore lint/suspicious/noThenProperty: fake herdr transition
+  then: next,
+})
+const SKIP = 'pane send-text p1 0'
+const CLEAR = 'agent send-keys p1 ctrl+u'
+
+for (const [why, screen, keys] of [
+  ['the feedback survey', untilKey(surveyAt(), SKIP, boxAt()), ['0']],
   [
     'the survey wrapped by a narrow pane',
-    Array(2).fill(surveyAt('', [" How's the CLI experience so far?", ' Help us improve:', SURVEY[1] ?? ''])),
+    untilKey(surveyAt('', [" How's the CLI experience so far?", ' Help us improve:', SURVEY[1] ?? '']), SKIP, boxAt()),
     ['0'],
   ],
-  ["the end of a terminal's answer", [boxAt(REPLY), boxAt(REPLY), boxAt()], ['ctrl+u']],
-  ['both', [surveyAt(REPLY), surveyAt(REPLY), surveyAt(), boxAt()], ['ctrl+u', '0']],
+  ["the end of a terminal's answer", untilKey(boxAt(REPLY), CLEAR, boxAt()), ['ctrl+u']],
 ] as const)
   test(`${why} is cleared and the message goes in (#1779, #1781)`, async () => {
     const box = await sandbox()
-    fixture(box, [...reads, boxAt()], after('agent prompt', agent('working')))
+    fixture(box, screen, after('agent prompt', agent('working')))
     expect(await send(box)).toEqual({ ok: true })
     expect(writes(box)).toEqual([...keys, text])
   })
@@ -128,7 +137,7 @@ test('what does not go away is typed over by nobody (#1779, #1781)', async () =>
 
 test('text typed while the box is cleared stays there', async () => {
   const box = await sandbox()
-  fixture(box, [boxAt(REPLY), boxAt(REPLY), boxAt('my own words')])
+  fixture(box, untilKey(boxAt(REPLY), CLEAR, boxAt('my own words')))
   expect(await send(box)).toMatchObject({ ok: false, draft: true })
   expect(writes(box)).toEqual(['ctrl+u'])
 })

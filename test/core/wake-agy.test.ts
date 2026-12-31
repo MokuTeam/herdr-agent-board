@@ -210,6 +210,9 @@ describe('agyFeedbackSurvey', () => {
     const withDraft = [RULE, '> check the PR', RULE, ...SURVEY, '? for shortcuts   Gemini 4 Neon'].join('\n')
     expect(agyFeedbackSurvey(withDraft)).toBe(false)
 
+    const lineBetween = [RULE, '> my words', RULE, 'esc again to clear', ...SURVEY].join('\n')
+    expect(agyFeedbackSurvey(lineBetween)).toBe(false)
+
     const modelQuestion = ['Which approach do you prefer?', ' [1] Option A  [2] Option B  [3] Option C  [0] Skip'].join(
       '\n',
     )

@@ -15,7 +15,7 @@ import type { AgySleepers } from '../../src/core/wake/agy.ts'
 import { wakeConfig } from '../../src/core/wake/config.ts'
 import { type AgyOps, defaultAgyOps } from '../../src/services/wake/agy.ts'
 import { createWakeEngine, type WakeEngineDeps } from '../../src/services/wake/engine.ts'
-import { DRAFT, deliverLive } from '../../src/services/wake/telegram.ts'
+import { BLOCKED, DRAFT, deliverLive } from '../../src/services/wake/telegram.ts'
 import { isolatedHome } from '../support/env.ts'
 import { type FakePane, type FakeWakeHerdr, fakeWakeHerdr } from '../support/fake-wake-herdr.ts'
 import { spawnCollector } from '../support/spawn-collect.ts'
@@ -717,6 +717,24 @@ test("the end of a terminal's answer in the box holds back neither sleep nor Tel
   expect(await createWakeEngine(w.deps).sleep(ID)).toMatchObject({ ok: true })
   expect(keys(w)).toEqual(['ctrl+u', 'ctrl+u'])
   expect(w.log).toContain("cleared the end of a terminal's answer from the input box of Gemini Dev (w5:p9)")
+
+  // The survey under Telegram's message; a turn or another session that began meanwhile gets nothing typed.
+  for (const [then, result] of [
+    [(p: FakePane) => p, { ok: true }],
+    [(p: FakePane) => Object.assign(p, { agent_status: 'blocked' }), BLOCKED],
+    [(p: FakePane) => Object.assign(p, { agent_session: { value: 'another' } }), BLOCKED],
+  ] as const) {
+    const t = world({ screen: SURVEY_SCREEN })
+    t.io.on(
+      a => a[1] === 'send-text' && a[3] === '0',
+      () => {
+        t.io.inputBoxes['w5:p9'] = agyScreen()
+        then(t.pane)
+      },
+    )
+    expect(await deliverLive(t.io, 'w5:p9', 'hello', t.deps)).toEqual(result)
+    expect(t.io.calls.filter(a => a[1] === 'prompt')).toHaveLength(result === BLOCKED ? 0 : 1)
+  }
 
   const own = world({ screen: agyScreen('> why 26;2$y') })
   expect(await deliverLive(own.io, 'w5:p9', 'hello', own.deps)).toEqual(DRAFT)

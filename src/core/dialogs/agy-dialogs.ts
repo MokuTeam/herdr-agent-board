@@ -146,12 +146,7 @@ export function agyFeedbackSurvey(ansiScreen: unknown): boolean {
   if (end >= 0 && RULE.test(plain[end] ?? '')) end = skipBlanks(end - 1)
   const qIdx = surveyStart(plain, end)
   if (qIdx < 0) return false
-  const box = findInputBox(lines, plain, qIdx - 1)
-  if (box) {
-    const gap = plain.slice(box.end + 1, qIdx)
-    if (gap.every(l => l.trim() === '' || RULE.test(l) || isStatusBar(l))) return box.draft === ''
-  }
-  return true
+  return !findInputBox(lines, plain, qIdx - 1)?.draft
 }
 
 /**

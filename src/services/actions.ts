@@ -741,7 +741,12 @@ async function readyPiToSleep(
 }
 
 const WAY_TIMING: AgyWayTiming = { sleep: pause, now: Date.now, log: wakeLog }
-const agyWay = (pane: string, source: string[]): AgyWayPane => ({
+const agyWay = (pane: string, source: string[], mine: (agent: HerdrAgent) => boolean): AgyWayPane => ({
+  id: pane,
+  free: async () => {
+    const agent = await agentGet(pane)
+    return agent?.kind === AGY_AGENT && (agent.status === 'idle' || agent.status === 'done') && mine(agent)
+  },
   read: () => herdrText(['agent', 'read', pane, ...source, '--ansi'], 10_000),
   type: text => herdr(['pane', 'send-text', pane, text], 10_000),
   key: key => herdr(['agent', 'send-keys', pane, key], 10_000),
@@ -767,10 +772,10 @@ async function readyAgyToSleep(
     if (item.session && (deps.agy.hasRunningSubagent(item.session, true) || deps.agy.hasRunningBgTask(item.session)))
       return { ok: false, why: 'tasks' }
     let agentStatus = agent.status
-    const way = agyWay(pane ?? '', ['--source', 'recent', '--lines', '40'])
+    const way = agyWay(pane ?? '', ['--source', 'recent', '--lines', '40'], a => a.session === agent.session)
     let screen = await way.read()
     if (pane && agyWayHeld(screen)) {
-      screen = await clearAgyWay(way, `${item.name || pane} (${pane})`, screen, WAY_TIMING)
+      screen = await clearAgyWay(way, `${item.name || pane} (${pane})`, WAY_TIMING)
       const after = await agentGet(pane)
       const afterSession = after?.session ? (deps.agy.rootSession(after.session, true) ?? after.session) : null
       if (!after || after.kind !== AGY_AGENT || afterSession !== (item.session ?? null))
@@ -1283,11 +1288,9 @@ export async function send(
       let draft = await readyAgyDraft(pane, !!waking)
       // The survey and the end of a terminal's answer wait for nobody (#1779, #1781). A probe types nothing.
       if (draft !== '' && !probe) {
-        const way = agyWay(pane, ['--source', 'visible'])
-        const screen = await way.read()
-        const live = agyWayHeld(screen) ? await agentGet(pane) : null
-        if (live?.kind === AGY_AGENT && !refused(live) && (live.status === 'idle' || live.status === 'done')) {
-          await clearAgyWay(way, `${item.name || pane} (${pane})`, screen, WAY_TIMING)
+        const way = agyWay(pane, ['--source', 'visible'], a => !refused(a))
+        if (agyWayHeld(await way.read())) {
+          await clearAgyWay(way, `${item.name || pane} (${pane})`, WAY_TIMING)
           draft = await readyAgyDraft(pane, !!waking)
         }
       }
