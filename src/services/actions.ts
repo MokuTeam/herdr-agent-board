@@ -30,7 +30,7 @@ import { AGY_AGENT, isAgyItem } from '../core/agy.ts'
 import { attentionOf, claudeTurnStopped } from '../core/board.ts'
 import { hasClosedProfile } from '../core/closed-view.ts'
 import { CODEX_AGENT, codexInputReady, codexOpenElsewhere, isCodexItem, isCodexSession } from '../core/codex.ts'
-import { agyDraft, agyFeedbackSurvey } from '../core/dialogs/agy-dialogs.ts'
+import { agyDraft } from '../core/dialogs/agy-dialogs.ts'
 import { codexChoiceDialog, codexDraft, codexKeyedDialog } from '../core/dialogs/codex-input.ts'
 import { choiceDialog, inputDraft, limitWait, stripAnsi } from '../core/dialogs/input-box.ts'
 import { piDraft } from '../core/dialogs/pi-dialogs.ts'
@@ -63,6 +63,7 @@ import { herdrWakeAnswers, type SleepProvider } from '../integrations/herdr-wake
 import { raiseTerminal } from '../integrations/terminal-window.ts'
 import type { BoardWake } from '../integrations/wake.ts'
 import { readyAgyDraft, submitAgy } from './agy-delivery.ts'
+import { type AgyWayPane, type AgyWayTiming, agyWayHeld, clearAgyWay } from './agy-way.ts'
 import { submitCodexReminder } from './codex-delivery.ts'
 import type { Deps } from './deps.ts'
 import { awayRefusal } from './switch-held.ts'
@@ -739,6 +740,18 @@ async function readyPiToSleep(
   }
 }
 
+const WAY_TIMING: AgyWayTiming = { sleep: pause, now: Date.now, log: wakeLog }
+const agyWay = (pane: string, source: string[], mine: (agent: HerdrAgent) => boolean): AgyWayPane => ({
+  id: pane,
+  free: async () => {
+    const agent = await agentGet(pane)
+    return agent?.kind === AGY_AGENT && (agent.status === 'idle' || agent.status === 'done') && mine(agent)
+  },
+  read: () => herdrText(['agent', 'read', pane, ...source, '--ansi'], 10_000),
+  type: text => herdr(['pane', 'send-text', pane, text], 10_000),
+  key: key => herdr(['agent', 'send-keys', pane, key], 10_000),
+})
+
 /**
  * readyToSleep for an Antigravity (`agy`) session (#631): herdr shows it in its pane on its
  * conversation UUID and not at work nor in a dialog, no subagent helpers are running, and nothing
@@ -759,18 +772,10 @@ async function readyAgyToSleep(
     if (item.session && (deps.agy.hasRunningSubagent(item.session, true) || deps.agy.hasRunningBgTask(item.session)))
       return { ok: false, why: 'tasks' }
     let agentStatus = agent.status
-    let screen = await herdrText(['agent', 'read', pane ?? '', '--source', 'recent', '--lines', '40', '--ansi'], 10_000)
-    if (pane && agyFeedbackSurvey(screen)) {
-      await herdr(['pane', 'send-text', pane, '0'], 10_000)
-      wakeLog(`dismissed feedback survey in ${item.name || pane} (${pane})`)
-      for (const deadline = Date.now() + 3000; Date.now() < deadline; ) {
-        await pause(200)
-        screen = await herdrText(
-          ['agent', 'read', pane, '--source', 'recent', '--lines', '40', '--ansi'],
-          10_000,
-        ).catch(() => screen)
-        if (!agyFeedbackSurvey(screen) && agyDraft(screen) !== null) break
-      }
+    const way = agyWay(pane ?? '', ['--source', 'recent', '--lines', '40'], a => a.session === agent.session)
+    let screen = await way.read()
+    if (pane && agyWayHeld(screen)) {
+      screen = await clearAgyWay(way, `${item.name || pane} (${pane})`, WAY_TIMING)
       const after = await agentGet(pane)
       const afterSession = after?.session ? (deps.agy.rootSession(after.session, true) ?? after.session) : null
       if (!after || after.kind !== AGY_AGENT || afterSession !== (item.session ?? null))
@@ -1280,7 +1285,15 @@ export async function send(
       if (after) return after
       if (fresh?.kind !== agent?.kind) return { ok: false, error: t('err.sessionChanged', { name: item.name }) }
     } else if (agent?.kind === AGY_AGENT || item.agent === AGY_AGENT) {
-      const draft = await readyAgyDraft(pane, !!waking)
+      let draft = await readyAgyDraft(pane, !!waking)
+      // The survey and the end of a terminal's answer wait for nobody (#1779, #1781). A probe types nothing.
+      if (draft !== '' && !probe) {
+        const way = agyWay(pane, ['--source', 'visible'], a => !refused(a))
+        if (agyWayHeld(await way.read())) {
+          await clearAgyWay(way, `${item.name || pane} (${pane})`, WAY_TIMING)
+          draft = await readyAgyDraft(pane, !!waking)
+        }
+      }
       if (draft !== '') {
         return {
           ok: false,

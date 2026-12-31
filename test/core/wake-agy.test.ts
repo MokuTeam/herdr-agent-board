@@ -3,7 +3,7 @@
 // `agySleeperPane`, `agySleepingOf`, `agyWoken`, `findAgySleeper`, and `agyProcessOf`.
 import { describe, expect, test } from 'bun:test'
 import { agyProcessOf } from '../../src/adapters/agy-processes.ts'
-import { agyDraft, agyFeedbackSurvey, agyQuotaScreen } from '../../src/core/dialogs/agy-dialogs.ts'
+import { agyDraft, agyFeedbackSurvey, agyQuotaScreen, agyReplyTail } from '../../src/core/dialogs/agy-dialogs.ts'
 import { inputDraft } from '../../src/core/dialogs/input-box.ts'
 import {
   type AgySleeper,
@@ -148,6 +148,28 @@ describe('agyDraft', () => {
   })
 })
 
+describe('agyReplyTail (#1781)', () => {
+  const box = (draft: string, ...under: string[]) => [RULE, `> ${draft}`, RULE, ...under, '? for shortcuts'].join('\n')
+
+  test.each(['26;2$y', '[?2026;2$y', '?2026;0$y', '6;1$y', ';2$y', '26;2$y[?2027;0$y'])('nobody typed %p', draft => {
+    expect(agyReplyTail(box(draft))).toBe(true)
+    // The board's other readers still see text there until it is cleared.
+    expect(agyDraft(box(draft))).toBe(draft)
+  })
+
+  test.each(['', '$y', '2$y', '26;2', 'why 26;2$y', '26;2$y?', '26;7$y', '26;2$y\n  and more', '12;40R', '123456;2$y'])(
+    '%p is left to its owner',
+    draft => expect(agyReplyTail(box(draft))).toBe(false),
+  )
+
+  test('seen with the survey under it, not under a dialog or without a box', () => {
+    const survey = [" How's the CLI experience so far? Help us improve:", ' [1] Good  [2] Fine  [3] Bad  [0] Skip']
+    expect(agyReplyTail(box('26;2$y', ...survey))).toBe(true)
+    expect(agyReplyTail(box('26;2$y', '❯ Allow once', 'Enter to confirm'))).toBe(false)
+    expect(agyReplyTail('26;2$y')).toBe(false)
+  })
+})
+
 describe('agyFeedbackSurvey', () => {
   const SURVEY = [" How's the CLI experience so far? Help us improve:", ' [1] Good  [2] Fine  [3] Bad  [0] Skip']
 
@@ -171,9 +193,25 @@ describe('agyFeedbackSurvey', () => {
     expect(agyFeedbackSurvey(bareWithRules)).toBe(true)
   })
 
+  test.each([
+    ['its options', [SURVEY[0], ' [1] Good  [2] Fine', ' [3] Bad  [0] Skip']],
+    ['its question', [" How's the CLI experience so far? Help", ' us improve:', SURVEY[1]]],
+    [
+      'a word',
+      [" How's the CLI exper", 'ience so far? Help us improve:', ' [1] Good  [2] Fi', 'ne  [3] Bad  [0] Skip'],
+    ],
+  ])('a narrow pane that wraps %s hides neither the survey nor that the box is not free (#1779)', (_, lines) => {
+    const screen = [RULE, '> ', RULE, ...lines, '? for shortcuts'].join('\n')
+    expect(agyFeedbackSurvey(screen)).toBe(true)
+    expect(agyDraft(screen)).toBeNull()
+  })
+
   test('does not match when the user has typed text in the input box, or on real model questions and dialogs', () => {
     const withDraft = [RULE, '> check the PR', RULE, ...SURVEY, '? for shortcuts   Gemini 4 Neon'].join('\n')
     expect(agyFeedbackSurvey(withDraft)).toBe(false)
+
+    const lineBetween = [RULE, '> my words', RULE, 'esc again to clear', ...SURVEY].join('\n')
+    expect(agyFeedbackSurvey(lineBetween)).toBe(false)
 
     const modelQuestion = ['Which approach do you prefer?', ' [1] Option A  [2] Option B  [3] Option C  [0] Skip'].join(
       '\n',
@@ -200,6 +238,10 @@ describe('agyFeedbackSurvey', () => {
       '? for shortcuts   Gemini 4 Neon',
     ].join('\n')
     expect(agyFeedbackSurvey(quotedInScrollback)).toBe(false)
+    // An empty line inside, or a line more at its end, and it is somebody's text.
+    expect(agyFeedbackSurvey([SURVEY[0], '', SURVEY[1]].join('\n'))).toBe(false)
+    expect(agyFeedbackSurvey([...SURVEY, 'they asked'].join('\n'))).toBe(false)
+    expect(agyFeedbackSurvey(`I saw ${SURVEY[0]}\n${SURVEY[1]}`)).toBe(false)
 
     expect(agyFeedbackSurvey([RULE, '> ', RULE, '? for shortcuts'].join('\n'))).toBe(false)
   })
