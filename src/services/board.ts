@@ -5,6 +5,7 @@
 import { readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
+import { readAgyModel } from '../adapters/agy-model.ts'
 import { quotaOnPane } from '../adapters/agy-quota.ts'
 import { allCards, readCard, rewriteCard, writeCard } from '../adapters/cards.ts'
 import { type ClaudeHome, runsInTerminal } from '../adapters/claude-home.ts'
@@ -20,6 +21,7 @@ import { contextDir } from '../adapters/paths.ts'
 import type { LiveHit } from '../adapters/profile-homes.ts'
 import { peekWakeSessions } from '../adapters/wake-files.ts'
 import { AGY_AGENT, agyDisplayName, agyEffortOf, agyPaneName, isAgyItem, isAgySession } from '../core/agy.ts'
+import { agyQuotaOver } from '../core/agy-model.ts'
 import { bgTaskFromFooter, bgTaskStuckMin, summarizeBgTasks } from '../core/bg-task.ts'
 import { attentionOf, busy, claudeTurnStopped, columnOf, isAgentStatus, PINS } from '../core/board.ts'
 import { besideParents, type CallAgent, type CallView } from '../core/call-agent.ts'
@@ -741,7 +743,8 @@ export async function collect(
       if (session && turn && turn.pane === p.pane_id && turn.terminal === p.terminal_id) {
         const step = card.agyQuotaStep ?? turn.step
         const quota = deps.agyQuota?.(turn, step, p, session, onBgChange) ?? quotaOnPane(turn, p, session)
-        if (quota) info = { ...info, lostAccess: quota }
+        if (quota && !agyQuotaOver(quota, info?.answeredAt, readAgyModel(session)))
+          info = { ...info, lostAccess: quota }
       }
       const runningSubagent = !!session && deps.agy.hasRunningSubagent(session)
       const st = isAgentStatus(p.agent_status) ? p.agent_status : 'unknown'

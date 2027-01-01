@@ -487,7 +487,10 @@ With `agy` on PATH or `launch.agy` set in `config.json`, the "New session" windo
 `spawn-agent --agent agy` offer Antigravity alongside Claude Code (and `"default": "agy"` in
 `launch` makes it the default). Antigravity sessions also support Stop (`Esc`), `/rename`,
 Archive & Return (`agy --conversation <id>`) and, with the board's own wake on, sleep, wake and
-[restart](#restart). Without `--session`, `board` resolves the pane's
+[restart](#restart). An agy session wakes on the model it was on when that is not agy's default one: the
+status line the board installs keeps each conversation's model. A session stopped by a quota gets nothing
+typed until the reset, an answer, or a switch to a model with another quota; a message sent to it
+meanwhile is given back to its sender. Without `--session`, `board` resolves the pane's
 reported root `agy` conversation via `ANTIGRAVITY_CONVERSATION_ID`, keeping mixed Claude/Antigravity
 environments and subagents separated.
 

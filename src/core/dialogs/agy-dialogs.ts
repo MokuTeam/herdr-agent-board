@@ -11,8 +11,9 @@ const DIALOG_FOOTER = /\b(?:enter to (?:continue|confirm|select|submit)|esc(?:ap
 const FOOTER_TASK_RE = /(?:^|·)\s*(\d+)\s+(?:background\s+)?task\(s\)(?:\s*(?:·|$)|\s{2,})/i
 const unspaced = (text: string): string => text.replace(/\s+/g, '')
 const SURVEY = unspaced("How's the CLI experience so far? Help us improve: [1] Good [2] Fine [3] Bad [0] Skip")
-// The end of a terminal's answer to a mode query (DECRPM, `ESC[?2026;2$y`), one or several of them (#1781).
-const REPLY_TAIL = /^(?:\[?\??\d{0,4};[0-4]\$y)+$/
+// The ends of what a terminal answers by itself, one or several of them: a mode (`ESC[?2026;2$y`, #1781), the
+// window's size (`ESC[8;40;119t`), the cursor's place (`ESC[12;40R`), what it is (`ESC[?64;1;2c`, #1793).
+const REPLY_TAIL = /^(?:\[?[?>=]?\d{0,5}(?:;[0-4]\$y|(?:;\d{1,5}){1,12}[tRc]))+$/
 const STATUS_BAR = /\?\s+for shortcuts\b/i
 const MODE_PLACEHOLDERS = new Set([
   'Auto mode: edits & safe commands auto-approved (shift+tab to cycle)',
@@ -124,7 +125,7 @@ export function agyDraft(ansiScreen: unknown): string | null {
 }
 
 /**
- * Whether the input box holds the end of a terminal's answer and nothing else (#1781): `26;2$y`, which
+ * Whether the input box holds the end of a terminal's answer and nothing else (#1781): `26;2$y`, `0;119t`, which
  * nobody typed. Seen after a wake on Windows. Also with the feedback survey under the box.
  */
 export const agyReplyTail = (ansiScreen: unknown): boolean => REPLY_TAIL.test(currentBox(ansiScreen)?.draft ?? '')

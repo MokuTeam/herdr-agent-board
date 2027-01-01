@@ -5,12 +5,18 @@ import { agyQuotaScreen } from '../core/dialogs/agy-dialogs.ts'
 import { stripAnsi } from '../core/dialogs/input-box.ts'
 import type { LostAccess } from '../core/lost-access.ts'
 import type { AgyHome } from './agy-home.ts'
+import { readAgyModel } from './agy-model.ts'
 import { readCard, rewriteCard, updateCard } from './cards.ts'
 import { asPane, type HerdrPane, herdr, herdrText } from './herdr.ts'
 
 const readAgent = async (pane: string) =>
   asPane((await herdr<{ agent?: unknown } | null>(['agent', 'get', pane], 350))?.agent)
 const readScreen = (pane: string) => herdrText(['pane', 'read', pane, '--source', 'visible', '--ansi'], 350)
+/** Which quota the conversation's model is counted in now, for a stop just seen. */
+const quotaOf = (sid: string): { quota?: string } => {
+  const group = readAgyModel(sid)?.group
+  return group ? { quota: group } : {}
+}
 const digest = (id: string) => createHash('sha256').update(id).digest('hex')
 
 function exact(p: HerdrPane | null, pane: string, sid: string, terminal?: string): p is HerdrPane {
@@ -178,6 +184,7 @@ export function createAgyQuotaObserver(
       const event: LostAccess = {
         kind: 'limit',
         source: 'agy-quota',
+        ...quotaOf(sid),
         at: native?.at ?? clock(),
         resetsAt:
           native?.at != null && native.resetMs !== null && banner?.resetMs === native.resetMs
@@ -200,22 +207,26 @@ export function createAgyQuotaObserver(
     sid: string,
     onChange?: () => void,
   ): LostAccess | undefined => {
-    if (ownEvent(turn, step) || !exact(pane, turn.pane, sid, turn.terminal)) return
+    if (!exact(pane, turn.pane, sid, turn.terminal)) return
+    // The turn can go on with another model and run into that one's quota too (#1791).
+    const known = ownEvent(turn, step) ? turn.event?.at : undefined
     // 1.6.0 writes the provider error before opening the picker. It need not emit a completion
     // or show an empty composer. Use its timestamp and countdown, never the picker's local clock.
     const native = turnOutcome(sid, step, 'picker')
-    if (native?.kind === 'quota') {
+    if (native?.kind === 'quota' && (known === undefined || (native.at ?? 0) > known)) {
       const event: LostAccess = {
         kind: 'limit',
         source: 'agy-quota',
         agyPicker: true,
+        ...quotaOf(sid),
         at: native.at ?? clock(),
         resetsAt: native.at !== null && native.resetMs !== null ? native.at + native.resetMs : null,
       }
       try {
         const saved = updateCard(sid, card => {
           const current = card?.agyQuotaTurn
-          if (card?.agyQuotaStep !== step || !sameTurn(current, turn) || ownEvent(current, step)) return
+          if (card?.agyQuotaStep !== step || !sameTurn(current, turn)) return
+          if (ownEvent(current, step) && current.event?.at !== known) return
           return { ...card, agyQuotaTurn: { ...current, eventStep: step, event } }
         })
         return saved?.agyQuotaTurn?.event
@@ -224,6 +235,7 @@ export function createAgyQuotaObserver(
         return
       }
     }
+    if (known !== undefined) return
     const seq = turn.step === step ? completion(pane, turn) : undefined
     if (seq !== undefined && (turn.checked === undefined || (turn.checked === seq && turn.retryScreen)))
       void Promise.resolve()

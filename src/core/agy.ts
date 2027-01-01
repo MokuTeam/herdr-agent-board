@@ -272,6 +272,7 @@ interface ParsedTranscript {
   context?: number
   model?: string
   modelAt?: number
+  answeredAt?: number
   effort?: string | null
   lastAt?: number
   bgTasks?: RunningBgTask[]
@@ -348,6 +349,7 @@ function readTranscript(lines: readonly string[], known: TranscriptInfo = {}): P
   let context: number | undefined
   let model: string | undefined
   let modelAt: number | undefined
+  let answeredAt: number | undefined
   let effort: string | null | undefined
   let lastAt = 0
 
@@ -388,6 +390,7 @@ function readTranscript(lines: readonly string[], known: TranscriptInfo = {}): P
         effort = agyEffortOf(entryModel)
         if (at) modelAt = at
       }
+      if (at && status === 'DONE') answeredAt = at
       const inTokens = num(entry.input_tokens) + num(entry.cache_read_tokens)
       if (inTokens > 0) context = inTokens
 
@@ -518,6 +521,7 @@ function readTranscript(lines: readonly string[], known: TranscriptInfo = {}): P
     ...(context !== undefined && { context }),
     ...(model !== undefined && { model }),
     ...(modelAt !== undefined && { modelAt }),
+    ...(answeredAt !== undefined && { answeredAt }),
     ...(effort !== undefined && { effort }),
     ...(lastAt > 0 && { lastAt }),
     ...(liveBgTasks.length > 0 && { bgTasks: liveBgTasks }),
@@ -537,7 +541,7 @@ export function parseAgyTail(lines: readonly string[], known: TranscriptInfo = {
   const parsed = readTranscript(lines, known)
   const { conversation, bgTasks, daemonBgTasks } = parsed
   const tool = parsed.tool ?? (known.tool ? { ...known.tool, pending: false } : null)
-  const { context, model, modelAt, effort, lastAt } = { ...known, ...parsed }
+  const { context, model, modelAt, answeredAt, effort, lastAt } = { ...known, ...parsed }
   let prompt = ''
   let lastText = ''
   let question = ''
@@ -569,6 +573,7 @@ export function parseAgyTail(lines: readonly string[], known: TranscriptInfo = {
     ...(context !== undefined && { context }),
     ...(model !== undefined && { model }),
     ...(modelAt !== undefined && { modelAt }),
+    ...(answeredAt !== undefined && { answeredAt }),
     ...(effort !== undefined && { effort }),
     ...(lastAt !== undefined && { lastAt }),
     ...(bgTasks !== undefined && { bgTasks }),

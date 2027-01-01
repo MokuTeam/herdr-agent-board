@@ -168,6 +168,27 @@ test('board resume --agy: falls back to launch.agy and conversation_summaries.db
   })
 })
 
+test('board resume --agy: comes back on the model it was on, unless that is the default or another is asked for (#1792)', async () => {
+  const box = await sandbox()
+  const s = setUp(box)
+  const dir = join(box.env.LOCALAPPDATA as string, 'herdr', 'plugins', 'agent-board', 'agy-models')
+  mkdirSync(dir, { recursive: true })
+  const on = (model: unknown) => writeFileSync(join(dir, `${ID}.json`), JSON.stringify(model))
+  const args = async (...more: string[]) => (await resumeAgy(box, ['--agy', ID, ...more], s)).agy?.args
+
+  sleeper(box, s, { argv: ['agy', '--mode', 'auto'] })
+  expect(await args()).toEqual(['--mode', 'auto', '--conversation', ID])
+  on({ model: 'claude-sonnet-5-5-medium', group: '3p', own: true })
+  expect(await args()).toEqual(['--mode', 'auto', '--model', 'claude-sonnet-5-5-medium', '--conversation', ID])
+  expect(await args('--model', 'other-1')).toEqual(['--mode', 'auto', '--model', 'other-1', '--conversation', ID])
+  on({ model: 'gemini-pro-orchestrator-neon', group: 'gemini' })
+  expect(await args()).toEqual(['--mode', 'auto', '--conversation', ID])
+  sleeper(box, s, { argv: ['agy', '--model', 'gemini-4-neon-high'] })
+  expect(await args()).toEqual(['--model', 'gemini-pro-orchestrator-neon', '--conversation', ID])
+  on('broken')
+  expect(await args()).toEqual(['--model', 'gemini-4-neon-high', '--conversation', ID])
+})
+
 test('board resume --agy: missing conversation or invalid id is refused without running agy', async () => {
   const box = await sandbox()
   const s = setUp(box)
