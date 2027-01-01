@@ -41,7 +41,7 @@ async function main(): Promise<void> {
     if (held && held !== session && kind === 'claude') return
     if (held !== session) continue
     // As of now: herdr drops the report when a session that starts from here on (/clear) is told it first (#1511).
-    const seq = reportSeq()
+    const seq = reportSeq(Date.now(), process.platform, kind)
     if (!inTerminal()) continue
     try {
       const { panes } = await snapshot()

@@ -144,6 +144,14 @@ test("#1511 a report's seq: the unit herdr's own hook counts in there, greater t
   }
 })
 
+test("#1795 herdr's Codex hook counts .NET ticks in Windows, and as Claude's everywhere else", () => {
+  const at = 1_760_000_000_123
+  expect(String(reportSeq(at, 'win32', 'codex'))).toBe('638955968001230000')
+  // A session that started since keeps the pane.
+  expect(reportSeq(at, 'win32', 'codex')).toBeLessThan(reportSeq(at + 1, 'win32', 'codex'))
+  for (const platform of ['linux', 'darwin']) expect(reportSeq(at, platform, 'codex')).toBe(reportSeq(at, platform))
+})
+
 test("#1496 a pane given back: a start by resume, in the unit herdr's own hook counts its seq in there", () => {
   const at = 1_760_000_000_123
   const more = ['--agent-session-id', SID, '--session-start-source', 'resume']

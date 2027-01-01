@@ -121,14 +121,23 @@ export function resumeCommand(f: ResumeFacts): string[] | null {
 export const codexResumeCommand = (session: string, env: Env): string[] | null =>
   env.HERDR_ENV === '1' && SESSION_ID.test(session) ? ['board', 'resume', '--codex', session] : null
 
+/** From the year 1, where .NET counts from, to 1970 (ms). */
+const UNIX_EPOCH_MS = 62_135_596_800_000
+
 /**
  * The --seq of a report made at `at` (ms). herdr takes a report for a pane only when its seq is greater
  * than the last one's from the same source, and says nothing when it is not, so the board counts as
- * herdr's own hooks (Claude's, agy's) do there: nanoseconds in their sh (Linux, macOS), milliseconds in
- * their PowerShell (#1511).
+ * herdr's own hooks do there: nanoseconds in their sh (Linux, macOS), milliseconds in the PowerShell of
+ * Claude's and agy's (#1511), .NET ticks (100 ns since the year 1) in that of Codex's (#1795).
  */
-export const reportSeq = (at: number = Date.now(), platform: string = process.platform): number =>
-  platform === 'win32' ? at : at * 1_000_000
+export const reportSeq = (
+  at: number = Date.now(),
+  platform: string = process.platform,
+  agent: ResumeAgent = 'claude',
+): number => {
+  if (platform !== 'win32') return at * 1_000_000
+  return agent === 'codex' ? (at + UNIX_EPOCH_MS) * 10_000 : at
+}
 
 /** The herdr command that reports a session id for `pane` (when herdr's own hook has not), Claude's unless `agent` says. */
 export function sessionReportArgs(pane: string, session: string, seq: number, agent: ResumeAgent = 'claude'): string[] {
