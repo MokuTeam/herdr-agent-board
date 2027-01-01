@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { BRIEF_VERSION, CODEX_BRIEF_VERSION } from '../../src/core/brief.ts'
 import { dayName } from '../../src/core/mokupilot-day.ts'
-import { root, type Sandbox, sandbox } from '../support/sandbox.ts'
+import { root, type Sandbox, sandbox, until } from '../support/sandbox.ts'
+import { boardOnPath } from '../support/sleeper-fixtures.ts'
 
 const ID = '01a15a8a-bd97-7701-a7f7-401e4bec3147'
 type Card = Record<string, unknown>
@@ -128,6 +129,47 @@ test('Claude, pi and a replaced Codex session never receive a Codex brief or a c
     expect(await hook(box, 'SessionStart')).toBe('')
     expect(readCard(box)).toBeNull()
   }
+})
+
+// herdr's own `codex resume <id>` after a reboot joins Codex's shared server, and every Codex is one session
+// to the board (#1795).
+test('SessionStart of a Codex session in herdr: herdr is told to resume it with board resume --codex', async () => {
+  const box = await sandbox()
+  configure(box)
+  const held = { result: { agent: { agent: 'codex', agent_session: { value: ID } } } }
+  box.state({
+    'agent get p1': held,
+    'api snapshot': { result: { snapshot: { panes: [], tabs: [], workspaces: [] } } },
+    'pane report-agent-session': { result: null },
+  })
+  const reports = () => box.calls().filter(c => c[1] === 'report-agent-session')
+  // The reporter outlives the hook, as Codex runs it: without the sandbox's no-orphans flag.
+  const { BUN_FEATURE_FLAG_NO_ORPHANS: _, ...plain } = box.env
+  const env = { HERDR_ENV: '1', BOARD_TEST_PACE: '0.02', ...boardOnPath(box) }
+  const real = { ...box, env: plain } as Sandbox
+  expect(await hook(real, 'SessionStart', '', env)).toContain('"hookEventName":"SessionStart"')
+  await until(() => reports().length > 0, 8000)
+  const sent = reports()[0] ?? []
+  expect(sent.slice(0, 8)).toEqual([
+    'pane',
+    'report-agent-session',
+    'p1',
+    '--source',
+    'herdr:codex',
+    '--agent',
+    'codex',
+    '--seq',
+  ])
+  expect(sent.slice(9)).toEqual(['--agent-session-id', ID, '--', 'board', 'resume', '--codex', ID])
+
+  // A child of the session, a prompt, and a shell outside herdr report nothing.
+  const before = box.calls().length
+  await hook(real, 'SessionStart', '', { ...env, CODEX_THREAD_ID: 'child' })
+  expect(box.calls()).toHaveLength(before)
+  await hook(real, 'UserPromptSubmit', 'go', env)
+  await hook(real, 'SessionStart', '', { ...env, HERDR_ENV: '' })
+  await Bun.sleep(600)
+  expect(reports()).toHaveLength(1)
 })
 
 test("a resumed Codex pane herdr reports no session for is the hook's session by its `codex resume <id>` command", async () => {

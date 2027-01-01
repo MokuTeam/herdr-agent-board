@@ -46,8 +46,8 @@ const panesWith = (panes: Record<string, string>) => ({
  * The reporter as the hook starts it, to its end. Its tries come at a fiftieth of their delays
  * (adapters/pacing.ts): the fake herdr answers at once, and what counts is their order.
  */
-async function report(box: Sandbox): Promise<void> {
-  const proc = Bun.spawn([process.execPath, join(root, 'src/entrypoints/resume-report.ts'), 'w1:p1', SID, ...COMMAND], {
+async function report(box: Sandbox, command = COMMAND): Promise<void> {
+  const proc = Bun.spawn([process.execPath, join(root, 'src/entrypoints/resume-report.ts'), 'w1:p1', SID, ...command], {
     cwd: root,
     env: { ...box.env, BOARD_TEST_PACE: '0.02' },
     stdout: 'pipe',
@@ -130,6 +130,43 @@ test('#1496 a session herdr names in a pane while it does not run gives the pane
   })
   await report(box)
   expect(box.calls().filter(c => c[1] === 'report-agent-session')).toEqual([])
+})
+
+test('#1795 a Codex session is reported once herdr holds it, never from a pane that shares its id', async () => {
+  const box = await sandbox()
+  const codexIn = (value: string) => ({ result: { agent: { agent: 'codex', agent_session: { value } } } })
+  const codexPanes = (...ids: string[]) => ({
+    result: {
+      snapshot: {
+        panes: ids.map(pane_id => ({ pane_id, agent: 'codex', agent_session: { value: SID } })),
+        tabs: [],
+        workspaces: [],
+      },
+    },
+  })
+  const command = ['board', 'resume', '--codex', SID]
+  const sent = () => box.calls().filter(c => c[1] === 'report-agent-session')
+  // Claude holds the pane (a `codex exec` in its shell), then herdr names the session in another pane too.
+  box.state({ 'agent get': claudeIn(SID), 'pane report-agent-session': { result: null } })
+  await report(box, command)
+  box.state({
+    'agent get': codexIn(SID),
+    'api snapshot': codexPanes('w1:p1', 'w1:p2'),
+    'pane report-agent-session': { result: null },
+  })
+  await report(box, command)
+  expect(sent()).toEqual([])
+  box.state({
+    // No session yet, then the one before a `/new`, then this one.
+    'agent get': { seq: [{ result: { agent: { agent: 'codex' } } }, codexIn(OTHER), codexIn(SID)] },
+    'pane process-info': { result: { process_info: { shell_pid: 1, foreground_processes: [] } } },
+    'api snapshot': codexPanes('w1:p1'),
+    'pane report-agent-session': { result: null },
+  })
+  await report(box, command)
+  expect(sent()).toHaveLength(1)
+  expect(sent()[0]?.slice(3, 7)).toEqual(['--source', 'herdr:codex', '--agent', 'codex'])
+  expect(sent()[0]?.slice(9)).toEqual(['--agent-session-id', SID, '--', ...command])
 })
 
 test('the reporter tries again when herdr refuses, and says nothing once another session has the pane', async () => {
