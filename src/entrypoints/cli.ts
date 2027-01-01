@@ -169,6 +169,7 @@ import { readFileSync, statSync } from 'node:fs'
 import { homedir, hostname, userInfo } from 'node:os'
 import { join, resolve } from 'node:path'
 import tty from 'node:tty'
+import { readAgyModel } from '../adapters/agy-model.ts'
 import { readArchiveLog } from '../adapters/archive-store.ts'
 import {
   callEndIdentity,
@@ -224,6 +225,7 @@ import {
 import { peekAgySleepers, peekPiSleepers, wakeCodexFile } from '../adapters/wake-files.ts'
 import type { AgentView } from '../core/agent-send.ts'
 import { AGY_AGENT, isAgyItem } from '../core/agy.ts'
+import { agyWakeModel } from '../core/agy-model.ts'
 import { formatListLines, laneList } from '../core/board-list.ts'
 import { withBoardPaths } from '../core/board-paths.ts'
 import {
@@ -3175,14 +3177,14 @@ async function resumePi(): Promise<void> {
 /**
  * `board resume --agy <id> [--model <name>]`: an Antigravity (`agy`) session wake put to sleep
  * resumed in this terminal (#631), using the command line wake kept (falling back to `launch.agy`,
- * default `agy`), on the model named if one is (#1117), with `--conversation <id>` in the session's
+ * default `agy`), on the model named if one is (#1117), else the one it was on (#1792), with `--conversation <id>` in the session's
  * folder: the sleeper's, else conversation_summaries.db's, else the one the conversation itself names
  * (a conversation `board switch` has just written has no summaries row until agy opens it, #1117).
  * Exits with `agy`'s code.
  */
 async function resumeAgy(): Promise<void> {
   if (cfg.codexOnly) throw new Error(unavailable)
-  const { session: id, model } = parseAgyResumeArgs(rest)
+  const { session: id, model: asked } = parseAgyResumeArgs(rest)
   await resumableHere(id, spawnInstead(id, '--agent agy '))
   const lower = id.toLowerCase()
   const sleeper = Object.values(peekAgySleepers()).find(s => s.session.toLowerCase() === lower)
@@ -3193,6 +3195,7 @@ async function resumeAgy(): Promise<void> {
   try {
     fallback = agyCommand(cfg.launch?.agy)
   } catch {}
+  const model = asked ?? agyWakeModel(readAgyModel(session), sleeper?.argv.length ? sleeper.argv : fallback)
   const plan = agyResumeArgv(sleeper?.argv ?? [], session, fallback, model)
   if ('error' in plan) console.error(`board resume --agy: ${plan.error}; agy starts with --conversation only`)
   const [program = AGY_AGENT, ...argv] = 'argv' in plan ? plan.argv : agyFallbackArgv(fallback, session, model)

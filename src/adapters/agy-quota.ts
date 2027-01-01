@@ -200,11 +200,13 @@ export function createAgyQuotaObserver(
     sid: string,
     onChange?: () => void,
   ): LostAccess | undefined => {
-    if (ownEvent(turn, step) || !exact(pane, turn.pane, sid, turn.terminal)) return
+    if (!exact(pane, turn.pane, sid, turn.terminal)) return
+    // The turn can go on with another model and run into that one's quota too (#1791).
+    const known = ownEvent(turn, step) ? turn.event?.at : undefined
     // 1.6.0 writes the provider error before opening the picker. It need not emit a completion
     // or show an empty composer. Use its timestamp and countdown, never the picker's local clock.
     const native = turnOutcome(sid, step, 'picker')
-    if (native?.kind === 'quota') {
+    if (native?.kind === 'quota' && (known === undefined || (native.at ?? 0) > known)) {
       const event: LostAccess = {
         kind: 'limit',
         source: 'agy-quota',
@@ -215,7 +217,8 @@ export function createAgyQuotaObserver(
       try {
         const saved = updateCard(sid, card => {
           const current = card?.agyQuotaTurn
-          if (card?.agyQuotaStep !== step || !sameTurn(current, turn) || ownEvent(current, step)) return
+          if (card?.agyQuotaStep !== step || !sameTurn(current, turn)) return
+          if (ownEvent(current, step) && current.event?.at !== known) return
           return { ...card, agyQuotaTurn: { ...current, eventStep: step, event } }
         })
         return saved?.agyQuotaTurn?.event
@@ -224,6 +227,7 @@ export function createAgyQuotaObserver(
         return
       }
     }
+    if (known !== undefined) return
     const seq = turn.step === step ? completion(pane, turn) : undefined
     if (seq !== undefined && (turn.checked === undefined || (turn.checked === seq && turn.retryScreen)))
       void Promise.resolve()

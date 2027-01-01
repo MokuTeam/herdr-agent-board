@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
@@ -83,7 +84,8 @@ describe('agy-statusline entrypoint & installAgySettings', () => {
   test('agy-statusline.ts saves validated quota windows silently and keeps last good reading on empty/bad stdin', async () => {
     const dir = makeDir('agy-sl-')
     const entrypoint = join(import.meta.dir, '..', '..', 'src', 'entrypoints', 'agy-statusline.ts')
-    const env = { ...process.env, LOCALAPPDATA: dir, APPDATA: dir }
+    const env = { ...process.env, LOCALAPPDATA: dir, APPDATA: dir, ANTIGRAVITY_APP_DATA_DIR: dir }
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ model: 'Orchestrator (Neon)' }))
     const outFile = join(dir, 'herdr', 'plugins', 'agent-board', 'agy-limits-latest.json')
 
     const run = async (stdin: string) => {
@@ -123,6 +125,18 @@ describe('agy-statusline entrypoint & installAgySettings', () => {
     // Subsequent payload without quota or broken JSON keeps the last good file and exits cleanly.
     const r2 = await run('not json')
     expect(r2).toEqual({ stdout: '', stderr: '', code: 0 })
+    expect(JSON.parse(readFileSync(outFile, 'utf8')).windows).toHaveLength(2)
+
+    // The conversation's model, with or without quota windows (#1792), and nothing written while it stays.
+    const sid = 'A0a00000-0000-4000-8000-000000000001'
+    const model = { id: 'claude-sonnet-5-5-medium', display_name: 'Claude Sonnet 5.5 (Medium)', quota_bucket: '3p-5h' }
+    const input = JSON.stringify({ conversation_id: sid, model })
+    expect(await run(input)).toEqual({ stdout: '', stderr: '', code: 0 })
+    const modelFile = join(dir, 'herdr', 'plugins', 'agent-board', 'agy-models', `${sid.toLowerCase()}.json`)
+    expect(JSON.parse(readFileSync(modelFile, 'utf8'))).toEqual({ model: model.id, group: '3p', own: true })
+    const written = statSync(modelFile).mtimeMs
+    await run(input)
+    expect(statSync(modelFile).mtimeMs).toBe(written)
     expect(JSON.parse(readFileSync(outFile, 'utf8')).windows).toHaveLength(2)
   })
 

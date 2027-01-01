@@ -87,6 +87,7 @@ import { CODEX_UPDATE_DIALOG } from '../core/dialogs/codex-input.ts'
 import { itemProfile } from '../core/item-profile.ts'
 import { assignment, routeAction } from '../core/lane-master.ts'
 import { t } from '../core/lang.ts'
+import { lostAccessLine } from '../core/lost-access.ts'
 import { rekeyMovedEntry } from '../core/move-device.ts'
 import { matchNodeKey, nodeConfig, nodeKey, parseNodeKey } from '../core/nodes.ts'
 import { callTitle } from '../core/notices.ts'
@@ -735,7 +736,7 @@ export function startScheduler({
             continue
           }
           if (deliveryBlock(item, now)?.source === 'agy-quota') {
-            refuseQuota(entry, now)
+            refuseQuota(entry, item, now)
             changed = true
             continue
           }
@@ -756,7 +757,7 @@ export function startScheduler({
           const item = remoteItems?.().find(i => i.key === entry.key)
           if (item?.projectMasterOffline) continue
           if ((!entry.kind || entry.kind === 'telegram') && deliveryBlock(item, now)?.source === 'agy-quota') {
-            refuseQuota(entry, now)
+            refuseQuota(entry, item, now)
             changed = true
             continue
           }
@@ -899,13 +900,16 @@ export function startScheduler({
    * `more`: reminders that go with it as one prompt, a line each (alongside); claimed, sent, held
    * and logged each on its own, as `entry` is.
    */
-  function refuseQuota(entry: ScheduleEntry, now: number): void {
+  function refuseQuota(entry: ScheduleEntry, item: Item | undefined, now: number): void {
     if (!claim(entry.id, now)) return
     if (entry.kind === CONTINUATION_KIND) settleContinuation(entry, 'cancelled')
     const last = getEntry(entry.id)
     finish(entry, now)
     // A repeating one goes on: it is not to be sent again.
-    if (last && !entry.cron) givenUp({ ...last, stuckWhy: t('access.agyQuota') }, now)
+    if (last && !entry.cron) {
+      givenUp({ ...last, stuckWhy: t('access.agyQuota') }, now, true)
+      tellRefused(last, item, now)
+    }
     logRun(record(entry, now, 'failed', t('access.agyQuota')))
   }
 
@@ -930,7 +934,7 @@ export function startScheduler({
     }
     const access = deliveryBlock(item, now)
     if (access?.source === 'agy-quota' && (continuation || !entry.kind || entry.kind === 'telegram')) {
-      for (const due of [entry, ...more]) refuseQuota(due, now)
+      for (const due of [entry, ...more]) refuseQuota(due, item, now)
       return
     }
     if (
@@ -2176,11 +2180,28 @@ export function startScheduler({
     if (endRemote(entry, now, 'gone', true)) tellLost(entry, now)
   }
 
+  /** How a message given back to its sender began. */
+  const startOf = (text: string): string => (text.length > 200 ? `${text.slice(0, 200)}…` : text)
+
+  /** Refused for an agy quota, on its first try (#1791): its sender, or who pinged the session in a thread, hears that. */
+  function tellRefused(entry: ScheduleEntry, item: Item | undefined, now: number): void {
+    const from = sentBy(entry)
+    const access = item?.lostAccess
+    if (!from || from.key === entry.key || !access) return
+    const name = item.name || entry.name || entry.key
+    try {
+      const why = lostAccessLine(access, null, t, now)
+      tell(from, t('sched.agyQuota.told', { name, why, text: startOf(entry.text) }), now)
+      log(`schedule: ${from.name || from.key} told: its message was refused for the quota of ${name}`)
+    } catch (err) {
+      log(`schedule: telling ${from.name || from.key}: ${messageOf(err)}`)
+    }
+  }
+
   function tellLost({ from, name, key, by, text }: ScheduleEntry, now: number): void {
     if (!from || from.key === key || by === 'user') return
     try {
-      const start = text.length > 200 ? `${text.slice(0, 200)}…` : text
-      tell(from, t('sched.codexGone.told', { name: name || key, text: start }), now)
+      tell(from, t('sched.codexGone.told', { name: name || key, text: startOf(text) }), now)
       log(`schedule: ${from.name || from.key} told: its message did not reach the Codex it was for (${name || key})`)
     } catch (err) {
       log(`schedule: telling ${from.name || from.key}: ${messageOf(err)}`)
