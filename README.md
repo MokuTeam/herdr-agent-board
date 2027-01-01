@@ -1133,7 +1133,8 @@ agent's own shell tool), or in a pane where another session still runs, it start
 with 1 and names `spawn-agent --resume <id>`, which opens a tab for the session. herdr types only a command on PATH: the board reports nothing when
 `board` is not on PATH (see [Setup](#setup)). A Codex session in a herdr pane is reported too, as
 `board resume --codex <id>`: herdr's own `codex resume <id>` has no `--no-daemon`, so after a reboot
-every Codex would run in Codex's shared background server and be one session to the board. Sessions in
+every Codex would run in Codex's shared background server and be one session to the board. It comes back
+with the options of `launch.codex`, as from a wake, also when you started it by hand with others. Sessions in
 `~/.claude`, outside herdr and pi's are left to herdr as before: no report, no call to herdr. One exception keeps what
 herdr-wake's own SessionStart hook did for a launcher: with wake's Telegram router on and
 `launch.claude` starting a command of yours by its name rather than `claude` (claude-tg, say), a

@@ -7,7 +7,7 @@
 // herdr keeps a command only for the session it holds for the pane (its own hook reported it, and
 // it sees the agent there), and only with a --seq newer than its own hook's: before each try it is
 // asked for the pane's agent. The agent with this session: the report goes, with that moment as --seq;
-// once herdr takes it, done. The agent with another session (a /clear since): no report, done.
+// once herdr takes it, done. Claude with another session (a /clear since): no report, done.
 // Another agent or no session yet, or herdr answering with an error: the next try (REPORT_DELAYS_MS).
 // After the last, nothing: herdr resumes the session its own way, as before. A Claude session that does
 // not run in a terminal, by its profile's registry, or that herdr names in another pane too, was resumed
@@ -37,7 +37,8 @@ async function main(): Promise<void> {
     } catch {
       continue
     }
-    if (held && held !== session) return
+    // Codex's `/new`: herdr may still name the session before it, whose command it keeps until this one's.
+    if (held && held !== session && kind === 'claude') return
     if (held !== session) continue
     // As of now: herdr drops the report when a session that starts from here on (/clear) is told it first (#1511).
     const seq = reportSeq()

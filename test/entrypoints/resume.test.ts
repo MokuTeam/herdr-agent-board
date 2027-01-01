@@ -146,7 +146,7 @@ test('#1795 a Codex session is reported once herdr holds it, never from a pane t
   })
   const command = ['board', 'resume', '--codex', SID]
   const sent = () => box.calls().filter(c => c[1] === 'report-agent-session')
-  // Claude holds the pane (a `codex exec` in its shell), then Codex's shared server named one session in two panes.
+  // Claude holds the pane (a `codex exec` in its shell), then herdr names the session in another pane too.
   box.state({ 'agent get': claudeIn(SID), 'pane report-agent-session': { result: null } })
   await report(box, command)
   box.state({
@@ -157,7 +157,8 @@ test('#1795 a Codex session is reported once herdr holds it, never from a pane t
   await report(box, command)
   expect(sent()).toEqual([])
   box.state({
-    'agent get': { seq: [{ result: { agent: { agent: 'codex' } } }, codexIn(SID)] },
+    // No session yet, then the one before a `/new`, then this one.
+    'agent get': { seq: [{ result: { agent: { agent: 'codex' } } }, codexIn(OTHER), codexIn(SID)] },
     'pane process-info': { result: { process_info: { shell_pid: 1, foreground_processes: [] } } },
     'api snapshot': codexPanes('w1:p1'),
     'pane report-agent-session': { result: null },
