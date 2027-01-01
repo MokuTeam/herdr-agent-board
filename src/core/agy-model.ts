@@ -9,8 +9,6 @@ export interface AgyModel {
   model: string
   /** What its quota is counted in: `gemini`, `3p`. Absent while agy has not said. */
   group?: string
-  /** When `group` last became another one (ms); absent when it has not. */
-  since?: number
   /** It is not the default model of agy's settings: a wake has to name it. */
   own?: true
 }
@@ -29,7 +27,6 @@ export function asAgyModel(value: unknown): AgyModel | null {
   return {
     model,
     ...(text(v.group) && { group: text(v.group) }),
-    ...(typeof v.since === 'number' && Number.isFinite(v.since) && { since: v.since }),
     ...(v.own === true && { own: true as const }),
   }
 }
@@ -42,16 +39,14 @@ export function digestAgyModel(
   input: unknown,
   settings: unknown,
   before: (session: string) => AgyModel | null,
-  now: number,
 ): { session: string; model: AgyModel } | null {
   const root = record(input)
   const said = record(root?.model)
   const session = text(root?.conversation_id)
   const model = text(said?.id)
   if (!session || !plainModel(model)) return null
-  const was = before(session)
-  const group = groupOf(text(said?.quota_bucket)) || was?.group
-  const since = was?.group && group !== was.group ? now : was?.since
+  // Without a bucket it is as before: agy names the model first, and its quota a moment later.
+  const group = groupOf(text(said?.quota_bucket)) || before(session)?.group
   const byDefault = text(record(settings)?.model).toLowerCase()
   const own = !!byDefault && byDefault !== model.toLowerCase() && byDefault !== text(said?.display_name).toLowerCase()
   return {
@@ -59,7 +54,6 @@ export function digestAgyModel(
     model: {
       model,
       ...(group && { group }),
-      ...(since !== undefined && { since }),
       ...(own && { own: true as const }),
     },
   }
@@ -76,7 +70,7 @@ export function agyWakeModel(model: AgyModel | null, argv: readonly string[]): s
 
 /**
  * Whether a quota stop is over though the quota has not been reset (#1791): the conversation has an
- * answer newer than the error (`answeredAt`), or it is on a model of another quota since.
+ * answer newer than the error (`answeredAt`), or it is on a model of another quota than the one that ran out.
  */
 export const agyQuotaOver = (stop: LostAccess, answeredAt: number | undefined, model: AgyModel | null): boolean =>
-  (answeredAt ?? 0) > stop.at || (model?.since ?? 0) > stop.at
+  (answeredAt ?? 0) > stop.at || (!!stop.quota && !!model?.group && model.group !== stop.quota)

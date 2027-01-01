@@ -5,12 +5,18 @@ import { agyQuotaScreen } from '../core/dialogs/agy-dialogs.ts'
 import { stripAnsi } from '../core/dialogs/input-box.ts'
 import type { LostAccess } from '../core/lost-access.ts'
 import type { AgyHome } from './agy-home.ts'
+import { readAgyModel } from './agy-model.ts'
 import { readCard, rewriteCard, updateCard } from './cards.ts'
 import { asPane, type HerdrPane, herdr, herdrText } from './herdr.ts'
 
 const readAgent = async (pane: string) =>
   asPane((await herdr<{ agent?: unknown } | null>(['agent', 'get', pane], 350))?.agent)
 const readScreen = (pane: string) => herdrText(['pane', 'read', pane, '--source', 'visible', '--ansi'], 350)
+/** Which quota the conversation's model is counted in now, for a stop just seen. */
+const quotaOf = (sid: string): { quota?: string } => {
+  const group = readAgyModel(sid)?.group
+  return group ? { quota: group } : {}
+}
 const digest = (id: string) => createHash('sha256').update(id).digest('hex')
 
 function exact(p: HerdrPane | null, pane: string, sid: string, terminal?: string): p is HerdrPane {
@@ -178,6 +184,7 @@ export function createAgyQuotaObserver(
       const event: LostAccess = {
         kind: 'limit',
         source: 'agy-quota',
+        ...quotaOf(sid),
         at: native?.at ?? clock(),
         resetsAt:
           native?.at != null && native.resetMs !== null && banner?.resetMs === native.resetMs
@@ -211,6 +218,7 @@ export function createAgyQuotaObserver(
         kind: 'limit',
         source: 'agy-quota',
         agyPicker: true,
+        ...quotaOf(sid),
         at: native.at ?? clock(),
         resetsAt: native.at !== null && native.resetMs !== null ? native.at + native.resetMs : null,
       }

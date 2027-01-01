@@ -25,12 +25,11 @@ function agySettings(): unknown {
 
 async function main(): Promise<void> {
   const input: unknown = JSON.parse((await readStdin()) || '{}')
-  const now = Date.now()
   try {
-    const on = digestAgyModel(input, agySettings(), readAgyModel, now)
+    const on = digestAgyModel(input, agySettings(), readAgyModel)
     if (on) saveAgyModel(on.session, on.model)
   } catch {} // the usage windows are kept all the same
-  const snapshot = digestAgyStatusLine(input, now)
+  const snapshot = digestAgyStatusLine(input, Date.now())
   if (!snapshot) return
   const file = agyUsageFile()
   mkdirSync(dirname(file), { recursive: true })

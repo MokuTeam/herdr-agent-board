@@ -757,6 +757,7 @@ export function startScheduler({
           const item = remoteItems?.().find(i => i.key === entry.key)
           if (item?.projectMasterOffline) continue
           if ((!entry.kind || entry.kind === 'telegram') && deliveryBlock(item, now)?.source === 'agy-quota') {
+            if (entry.alert === true) continue // as below, for a session here
             refuseQuota(entry, item, now)
             changed = true
             continue
@@ -819,6 +820,8 @@ export function startScheduler({
           holdForDay(entry, now)
           continue
         }
+        // The board's own line waits an agy quota out: nobody would hear that it was refused (#1791).
+        if (entry.alert === true && !entry.kind && deliveryBlock(item, now)?.source === 'agy-quota') continue
         if (olderHeld(entry, item, ready)) continue
         if (flying.has(entry.key) || (item && flying.has(item.key)) || (item?.sleeping && waking >= MAX_WAKING))
           continue
@@ -2187,7 +2190,7 @@ export function startScheduler({
   function tellRefused(entry: ScheduleEntry, item: Item | undefined, now: number): void {
     const from = sentBy(entry)
     const access = item?.lostAccess
-    if (!from || from.key === entry.key || !access) return
+    if (!from || from.key === entry.key || !access || entry.kind === CONTINUATION_KIND) return
     const name = item.name || entry.name || entry.key
     try {
       const why = lostAccessLine(access, null, t, now)

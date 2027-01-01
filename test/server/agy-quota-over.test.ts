@@ -35,9 +35,14 @@ test('a quota mark ends with an answer or another quota, and a refused message i
   mkdirSync(join(agyRoot, 'conversations'), { recursive: true })
   const logs = join(agyRoot, 'brain', SID, '.system_generated', 'logs')
   mkdirSync(logs, { recursive: true })
-  const answer = (at: number, model: string) => ({
+  const models = join(state, 'agy-models')
+  mkdirSync(models, { recursive: true })
+  const on = (group: string) =>
+    writeFileSync(join(models, `${SID}.json`), JSON.stringify({ model: `${group}-x`, group }))
+  on('gemini')
+  const answer = (at: number, model: string, status = 'DONE') => ({
     type: 'PLANNER_RESPONSE',
-    status: 'DONE',
+    status,
     created_at: new Date(at).toISOString(),
     model,
     content: 'Fixture answer',
@@ -142,20 +147,30 @@ test('a quota mark ends with an answer or another quota, and a refused message i
   const log = () => (existsSync(join(schedule, 'log.jsonl')) ? readFileSync(join(schedule, 'log.jsonl'), 'utf8') : '')
   await until(() => log().includes('aaa112'))
   expect(entries().filter(e => e.key !== SID)).toHaveLength(1)
+  // The board's own line has nobody to go back to: it waits. An answer that failed ends nothing.
+  due('aaa114', { text: 'a line of the board', alert: true, noWake: true, idle: true })
+  transcript(answer(t0, 'gemini-4-neon-high'), answer(t0 + 1500, 'gemini-4-neon-high', 'ERROR'))
+  await Bun.sleep(1500)
+  expect((await access())?.at).toBe(t0 + 1000)
+  expect(entries().map(e => e.id)).toContain('aaa114')
+  expect(log()).not.toContain('aaa114')
 
   // The same turn goes on with another model, tools and all: what is sent now goes in.
   transcript(answer(t0, 'gemini-4-neon-high'), answer(t0 + 2000, 'claude-sonnet-5-5-medium'))
   await until(async () => (await access()) === null)
   due('aaa113', { text: 'goes in', by: 'user' })
-  await until(() => box.calls().some(c => c[1] === 'prompt' && c[3]?.includes('goes in')))
+  for (const text of ['goes in', 'a line of the board'])
+    await until(() => box.calls().some(c => c[1] === 'prompt' && c[3]?.includes(text)), 15_000)
 
   // That model's quota runs out too, still in that turn.
+  on('3p')
   stop(3, t0 + 3000)
   await until(async () => (await access())?.at === t0 + 3000)
+  expect((await access())?.quota).toBe('3p')
 
-  // Switch model, and no answer yet: its status line says the quota is another one.
-  const models = join(state, 'agy-models')
-  mkdirSync(models, { recursive: true })
-  writeFileSync(join(models, `${SID}.json`), JSON.stringify({ model: 'gpt-x', group: 'gpt', since: t0 + 4000 }))
+  // Switch model, and no answer yet: its status line says the quota is another one. And back again.
+  on('gpt')
   await until(async () => (await access()) === null)
+  on('3p')
+  await until(async () => (await access())?.at === t0 + 3000)
 })

@@ -11,21 +11,21 @@ describe('digestAgyModel', () => {
   /** The records as the status line would leave them, one input after the other. */
   function run(...inputs: [model: unknown, settings?: unknown][]): (AgyModel | null)[] {
     let kept: AgyModel | null = null
-    return inputs.map(([model, set = settings], i) => {
-      const got = digestAgyModel({ conversation_id: SID, model }, set, () => kept, 100 + i)
+    return inputs.map(([model, set = settings]) => {
+      const got = digestAgyModel({ conversation_id: SID, model }, set, () => kept)
       if (got) kept = got.model
       return got?.model ?? null
     })
   }
 
-  test('a change to a model of another quota has its time, one within a quota has none', () => {
+  test('the quota follows the model, and stays as it was until agy names the bucket', () => {
     const { quota_bucket: _b, ...silent } = SONNET
-    expect(run([NEON], [{ ...NEON, quota_bucket: 'gemini-5h' }], [silent], [SONNET], [SONNET])).toEqual([
+    expect(run([NEON], [{ ...NEON, quota_bucket: 'gemini-5h' }], [silent], [SONNET], [NEON])).toEqual([
       { model: NEON.id, group: 'gemini' },
       { model: NEON.id, group: 'gemini' },
       { model: SONNET.id, group: 'gemini', own: true },
-      { model: SONNET.id, group: '3p', since: 103, own: true },
-      { model: SONNET.id, group: '3p', since: 103, own: true },
+      { model: SONNET.id, group: '3p', own: true },
+      { model: NEON.id, group: 'gemini' },
     ])
   })
 
@@ -40,29 +40,31 @@ describe('digestAgyModel', () => {
 
   test('nothing without a conversation or a plain model id', () => {
     for (const input of [null, {}, { conversation_id: '', model: NEON }, { conversation_id: SID }])
-      expect(digestAgyModel(input, settings, () => null, 1)).toBeNull()
+      expect(digestAgyModel(input, settings, () => null)).toBeNull()
     expect(run(['Gemini 3'], [{ display_name: 'x' }], [{ id: 'a b; rm' }])).toEqual([null, null, null])
   })
 })
 
 test('asAgyModel takes only what it knows', () => {
-  expect(asAgyModel({ model: 'm-1', group: '3p', since: 5, own: true, more: 1 })).toEqual({
+  expect(asAgyModel({ model: 'm-1', group: '3p', own: true, more: 1 })).toEqual({
     model: 'm-1',
     group: '3p',
-    since: 5,
     own: true,
   })
-  expect(asAgyModel({ model: 'm-1', since: 'x', own: 1 })).toEqual({ model: 'm-1' })
+  expect(asAgyModel({ model: 'm-1', group: 5, own: 1 })).toEqual({ model: 'm-1' })
   for (const bad of [null, [], 'm', {}, { model: '--yolo' }, { model: 'a b' }]) expect(asAgyModel(bad)).toBeNull()
 })
 
-test('a quota stop is over with a newer answer or a model of another quota since', () => {
-  const stop = { kind: 'limit', source: 'agy-quota', at: 100, resetsAt: 9_999 } as const
+test('a quota stop is over with a newer answer or on a model of another quota', () => {
+  const stop = { kind: 'limit', source: 'agy-quota', quota: 'gemini', at: 100, resetsAt: 9_999 } as const
+  const { quota: _q, ...unnamed } = stop
   expect(agyQuotaOver(stop, undefined, null)).toBe(false)
-  expect(agyQuotaOver(stop, 100, { model: 'm', since: 100 })).toBe(false)
-  expect(agyQuotaOver(stop, 99, { model: 'm', group: '3p' })).toBe(false)
+  expect(agyQuotaOver(stop, 100, { model: 'm', group: 'gemini' })).toBe(false)
+  expect(agyQuotaOver(stop, 99, { model: 'm' })).toBe(false)
+  // A stop that does not say which quota it was of ends with an answer only.
+  expect(agyQuotaOver(unnamed, 99, { model: 'm', group: '3p' })).toBe(false)
   expect(agyQuotaOver(stop, 101, null)).toBe(true)
-  expect(agyQuotaOver(stop, 99, { model: 'm', since: 101 })).toBe(true)
+  expect(agyQuotaOver(stop, 99, { model: 'm', group: '3p' })).toBe(true)
 })
 
 test('a wake names the model only when the default or the command line would bring another', () => {
