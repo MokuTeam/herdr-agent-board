@@ -57,9 +57,14 @@ export function endStretch(key: string): void {
     if (e.key === key && e.stuckSince !== undefined) updateEntry(e.id, x => ({ ...x, ...NO_STRETCH }))
 }
 
-/** The session that sent an entry. The board's own (a thread's news, a watch) is none, though one may have its name. */
-export const sentBy = (e: ScheduleEntry): SessionRef | undefined =>
-  e.by === 'user' || !e.from || SYNTHETIC_FROM_KEYS.has(e.from.key) ? undefined : e.from
+/**
+ * The session that sent an entry, or pinged its session in a thread (#1782). The board's own (a thread's
+ * news, a watch) is none, though one may have its name.
+ */
+export function sentBy(e: ScheduleEntry): SessionRef | undefined {
+  const from = e.pinger ?? e.from
+  return e.by === 'user' || !from || SYNTHETIC_FROM_KEYS.has(from.key) ? undefined : from
+}
 
 /**
  * The lines not delivered yet whose stretch is over are taken back: its session took something or is
@@ -139,7 +144,10 @@ export function tellGivenUp(
   if (typeof entry.stuckSince !== 'number' || entry.alert === true) return
   const { key } = entry
   // Those told of the stretch, the sender told of unsent text (#1327) too.
-  const told = [...(Array.isArray(entry.stuckTold) ? entry.stuckTold : []), entry.told !== undefined && entry.from?.key]
+  const told = [
+    ...(Array.isArray(entry.stuckTold) ? entry.stuckTold : []),
+    entry.told !== undefined && sentBy(entry)?.key,
+  ]
   const lines = listEntries().filter(e => e.about === key || e.behind === key)
   const seen = new Set([key])
   const from = sentBy(entry)

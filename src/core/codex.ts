@@ -324,8 +324,14 @@ function userSaid(record: Rec | null): string | null {
   return record?.type === 'response_item' && item?.type === 'message' && item.role === 'user' ? userText(item) : null
 }
 
-/** Whether this rollout record contains the exact user message submitted to Codex. */
-export const codexUserEcho = (line: string, text: string): boolean => userSaid(parse(line)) === text
+/** A message without its spaces and line breaks: on Windows some breaks are lost on the way into Codex (#1786). */
+export const codexWords = (text: string): string => text.replace(/\s+/g, '')
+
+/** Whether this rollout record is the user message submitted to Codex. */
+export function codexUserEcho(line: string, text: string): boolean {
+  const said = userSaid(parse(line))
+  return said !== null && codexWords(said) === codexWords(text)
+}
 
 /**
  * Whether these last `lines` of a rollout have a user message that `is` the one looked for, written at `from`

@@ -78,6 +78,11 @@ export type ScheduleEntry = {
   created?: number
   by?: string
   from?: SessionRef
+  /**
+   * A thread's line that pings a session (`--notify`, #1192): the session that wrote the post. `from` is
+   * the board's own there, and whoever pinged is told when the line does not arrive (#1782).
+   */
+  pinger?: SessionRef
   /** A sleep or a restart somebody other than the user asked for: held while the session waits for its usage limit. */
   keepLimit?: boolean
   movedFrom?: SessionRef

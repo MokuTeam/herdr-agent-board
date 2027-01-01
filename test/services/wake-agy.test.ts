@@ -15,7 +15,7 @@ import type { AgySleepers } from '../../src/core/wake/agy.ts'
 import { wakeConfig } from '../../src/core/wake/config.ts'
 import { type AgyOps, defaultAgyOps } from '../../src/services/wake/agy.ts'
 import { createWakeEngine, type WakeEngineDeps } from '../../src/services/wake/engine.ts'
-import { DRAFT, deliverLive } from '../../src/services/wake/telegram.ts'
+import { BLOCKED, DRAFT, deliverLive } from '../../src/services/wake/telegram.ts'
 import { isolatedHome } from '../support/env.ts'
 import { type FakePane, type FakeWakeHerdr, fakeWakeHerdr } from '../support/fake-wake-herdr.ts'
 import { spawnCollector } from '../support/spawn-collect.ts'
@@ -698,6 +698,50 @@ test('sleep dismisses the agy feedback survey with 0 when idle or done, logs it,
       why,
     ).toBe(false)
   }
+})
+
+test("the end of a terminal's answer in the box holds back neither sleep nor Telegram; other text does (#1781)", async () => {
+  const cleared = (w: World) =>
+    w.io.on(
+      a => a[1] === 'send-keys' && a[3] === 'ctrl+u',
+      () => {
+        w.io.inputBoxes['w5:p9'] = agyScreen()
+      },
+    )
+  const keys = (w: World) => w.io.calls.filter(a => a[1] === 'send-keys').map(a => a[3])
+  const w = world({ screen: agyScreen('> 26;2$y') })
+  cleared(w)
+  expect(await deliverLive(w.io, 'w5:p9', 'hello', w.deps)).toEqual({ ok: true })
+  expect(keys(w)).toEqual(['ctrl+u'])
+  w.io.inputBoxes['w5:p9'] = agyScreen('> 26;2$y')
+  expect(await createWakeEngine(w.deps).sleep(ID)).toMatchObject({ ok: true })
+  expect(keys(w)).toEqual(['ctrl+u', 'ctrl+u'])
+  expect(w.log).toContain("cleared the end of a terminal's answer from the input box of Gemini Dev (w5:p9)")
+
+  // The survey under Telegram's message; a turn or another session that began meanwhile gets nothing typed.
+  for (const [then, result] of [
+    [(p: FakePane) => p, { ok: true }],
+    [(p: FakePane) => Object.assign(p, { agent_status: 'blocked' }), BLOCKED],
+    [(p: FakePane) => Object.assign(p, { agent_session: { value: 'another' } }), BLOCKED],
+  ] as const) {
+    const t = world({ screen: SURVEY_SCREEN })
+    t.io.on(
+      a => a[1] === 'send-text' && a[3] === '0',
+      () => {
+        t.io.inputBoxes['w5:p9'] = agyScreen()
+        then(t.pane)
+      },
+    )
+    expect(await deliverLive(t.io, 'w5:p9', 'hello', t.deps)).toEqual(result)
+    expect(t.io.calls.filter(a => a[1] === 'prompt')).toHaveLength(result === BLOCKED ? 0 : 1)
+  }
+
+  const own = world({ screen: agyScreen('> why 26;2$y') })
+  expect(await deliverLive(own.io, 'w5:p9', 'hello', own.deps)).toEqual(DRAFT)
+  expect((await createWakeEngine(own.deps).sleep(ID)).ok).toBe(false)
+  const stays = world({ screen: agyScreen('> 26;2$y') })
+  expect(await deliverLive(stays.io, 'w5:p9', 'hello', stays.deps)).toEqual(DRAFT)
+  expect(stays.io.calls.some(a => a[1] === 'prompt')).toBe(false)
 })
 
 test('delivery and the reaper accept a coloured agy mode hint and protect a typed copy', async () => {

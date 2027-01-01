@@ -587,6 +587,30 @@ test('web sheet and card menu offer Sleep and Restart for awake agy, Wake for sl
   expect(piIds).not.toContain('restart')
 })
 
+test("board sleep clears the end of a terminal's answer from the box first (#1781)", async () => {
+  const box = await sandbox()
+  const { cwd, agyRoot } = agySession(box)
+  herdrAgy(box, cwd, {
+    own: true,
+    running: true,
+    state: {
+      'agent read': {
+        text: AGY_SCREEN.replace(/^>.*$/m, '> 26;2$y'),
+        until: ['agent send-keys w5:p9 ctrl+u'],
+        // biome-ignore lint/suspicious/noThenProperty: fake herdr transition
+        then: { text: AGY_SCREEN },
+      },
+      'agent send-keys': { result: {} },
+    },
+  })
+  const wake = await fakeWake({ sleep: () => ({ ok: true, pane: 'w5:p9', name: 'Gemini Dev' }) })
+  wakeRuns(box)
+  writeConfig(box, { wake: { enabled: true, port: wake.port } })
+  const slp = await cli(box, ['sleep', 'Gemini Dev'], { ANTIGRAVITY_APP_DATA_DIR: agyRoot, BOARD_TEST_PACE: '0.02' })
+  expect(slp.out).toContain('1 put to sleep')
+  expect(box.calls().filter(c => c[1] === 'send-keys')).toEqual([['agent', 'send-keys', 'w5:p9', 'ctrl+u']])
+})
+
 test('board sleep dismisses the agy feedback survey with 0, logs it to wake.log, and keeps real model questions up', async () => {
   const box = await sandbox()
   const { cwd, agyRoot } = agySession(box)

@@ -177,6 +177,15 @@ describe('the thread handed over', () => {
       [ben.key, NOTIFY_BY],
     ])
   })
+
+  test('--notify keeps who wrote the post, for a line that does not arrive; the owner is nobody to tell (#1782)', () => {
+    const notify = [{ key: ben.key, name: ben.name, agent: 'claude' }]
+    const { head } = newThread(by(lead), { lane: 'atlas', title: 'Map the prices', notify })
+    postEntry(by(owner), live(head), { text: 'and the taxes', notify })
+    const pings = listEntries().filter(e => e.by === NOTIFY_BY)
+    expect(pings.map(e => e.from)).toEqual([EVENT_FROM, EVENT_FROM])
+    expect(pings.map(e => e.pinger).sort()).toEqual([{ key: lead.key, name: lead.name }, undefined])
+  })
 })
 
 describe('what is written there later', () => {

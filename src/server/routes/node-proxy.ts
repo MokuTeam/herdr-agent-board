@@ -806,7 +806,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
       if (window && !isOffline(res) && (!res.ok || !isRecord(answer) || answer.windowed !== true)) return false
       return res.ok && isRecord(answer) ? answer.found === true : undefined
     },
-    async codexReceipt(key, { session, digest, at: typedAt, until }) {
+    async codexReceipt(key, { session, digest, words, at: typedAt, until }) {
       const at = parseNodeKey(key)
       const state = at && deviceState(at.device)
       if (state === 'offline') return undefined
@@ -818,7 +818,7 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
         link,
         CODEX_DELIVERY_RECEIPT,
         // As long ago, not when: the node's clock may differ from this one's.
-        jsonInit({ session, digest, age: now - typedAt, ...(until !== undefined && { until: now - until }) }),
+        jsonInit({ session, digest, words, age: now - typedAt, ...(until !== undefined && { until: now - until }) }),
         undefined,
         AbortSignal.timeout(sendMs()),
       )

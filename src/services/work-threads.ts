@@ -382,6 +382,7 @@ function notifySessions(
         next: ctx.now,
         by: NOTIFY_BY,
         from: { ...EVENT_FROM },
+        ...(ctx.actor.kind === 'session' && { pinger: { key: ctx.actor.key, name: ctx.actor.name } }),
         ...(idle && { idle: true }),
         ...(entry.set?.verdict && { verdictOf: head.id }),
       })
