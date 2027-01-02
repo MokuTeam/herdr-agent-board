@@ -33,7 +33,6 @@ import { SecretRequests, secretsOf } from './components/secrets/SecretForm.tsx'
 import { Toasts } from './components/Toasts.tsx'
 import { Toolbar } from './components/Toolbar.tsx'
 import { TreeCorner } from './components/TreeCorner.tsx'
-import { TreeWindow } from './components/TreeWindow.tsx'
 import { Terminal } from './components/terminal/Terminal.tsx'
 import { useArchive } from './hooks/useArchive.ts'
 import { useBoardKeys } from './hooks/useBoardKeys.ts'
@@ -78,12 +77,12 @@ import { offersTeam, teamBadge } from './models/team.ts'
 import { proposedCount } from './models/todos.ts'
 import { scheduleBadge } from './models/toolbar.ts'
 import { isWakeView, noteShown } from './models/wake.ts'
-import { warmParts } from './parts.ts'
+import { sayMissing, treePart, usePart, warmParts } from './parts.ts'
 import { useBoardContext } from './state/BoardProvider.tsx'
 import { filesLayer, pictureLook, pictureOpen } from './state/picture-look.ts'
 import { storage } from './state/storage.ts'
 import { useStore } from './state/store.ts'
-import { treeBack, treeOpen, treeWindow } from './state/tree.ts'
+import { closeTree, treeBack, treeGone, treeOpen, treeWindow } from './state/tree.ts'
 
 type SettingsChild =
   | 'profiles'
@@ -103,7 +102,7 @@ type SettingsChild =
 export function App() {
   const t = useT()
   const limitsAnchor = useRef<HTMLButtonElement>(null)
-  const { ui, dispatch, data, calOpen, teamOpen, now } = useBoardContext()
+  const { ui, dispatch, data, calOpen, teamOpen, now, toast } = useBoardContext()
   const panels = usePanelLayout()
   // The board is drawn: what is opened rarely comes once the page has nothing else to do (parts.ts).
   const drawn = !!data
@@ -293,6 +292,16 @@ export function App() {
   const picture = useStore(pictureLook)
   const pictureShown = !!picture && !picture.closing
   const treeLook = useStore(treeWindow)
+  const Tree = usePart(treePart, !!treeLook, why => {
+    if (!treeOpen()) return
+    closeTree()
+    treeGone()
+    sayMissing(why, t, toast)
+  })
+  // Back while loading has no mounted window to finish the closing animation.
+  useEffect(() => {
+    if (!Tree && treeLook?.closing) treeGone()
+  }, [Tree, treeLook])
   const openUrl = useFileLinks(quickLook.look)
   // A shell in the session's folder, or the session's own terminal, live in a window.
   const terminal = useTerminal(href => void openUrl(href))
@@ -737,6 +746,7 @@ export function App() {
             onMode: reminders.mode,
             onMore: () => openSchedule(ui.open),
           },
+          startupWarning: questions.startupWarning,
           question: (item, detail) => {
             const asked = questions.mount(item, detail) && <SheetQuestion questions={questions} />
             // a secret the session waits for (#273) comes first: it holds the session until filled in
@@ -778,7 +788,7 @@ export function App() {
       <QuickLook engine={quickLook.engine} />
       {/* Only the phone's page opens pictures in it (TeamFile): the board here keeps its links. */}
       <PictureLook />
-      <TreeWindow />
+      {Tree && <Tree.TreeWindow />}
       <Terminal engine={terminal.engine} />
       <BrowserView engine={browser.engine} />
       <HelpersWindow engine={helpers.engine} upgrade={chips.upgrade} />

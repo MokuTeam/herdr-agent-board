@@ -492,6 +492,7 @@ const ITEM: Record<string, Check> = {
   ),
   tgKey: nonEmpty(LEN.path),
   codexRun: nonEmpty(LEN.id),
+  startupRun: nonEmpty(LEN.id),
   terminal: nonEmpty(LEN.id),
   unnamed: yes,
   // A session of a closed profile (#1642), as its own computer says: what the main board types into

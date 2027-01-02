@@ -87,6 +87,7 @@ import { expireCallWaitsOnCard } from './call-start.ts'
 import { profileOfKey } from './closed-veil.ts'
 import type { Deps } from './deps.ts'
 import { secretsOf } from './secrets.ts'
+import { registeredStartup } from './startup-run.ts'
 import { letGo, moveSays } from './switch-held.ts'
 
 const numberOf = (value: unknown): number | undefined => (typeof value === 'number' ? value : undefined)
@@ -629,6 +630,7 @@ type Base = Pick<
   | 'sleeping'
   | 'unnamed'
   | 'codexRun'
+  | 'startupRun'
   | 'terminal'
   | 'trustAsk'
   | 'focused'
@@ -1201,6 +1203,11 @@ export async function collect(
       : reg?.name || p.terminal_title_stripped || p.label || waking?.name || p.pane_id
     const tgKey = isNode && p.agent === 'claude' ? keyFor(snap, p.pane_id, p.cwd ?? reg?.cwd ?? '') : ''
     const trustAsk = trustAsks.get(p.pane_id)
+    const startupRun =
+      p.agent === CODEX_AGENT &&
+      rawSession &&
+      p.terminal_id &&
+      (await registeredStartup(p.pane_id, p.terminal_id, rawSession))
     add(
       {
         key,
@@ -1215,6 +1222,7 @@ export async function collect(
         status,
         sleeping: false,
         ...(waking && { unnamed: true as const }),
+        ...(startupRun && { startupRun }),
         ...(!session && p.codex_run && { codexRun: p.codex_run }),
         ...(p.terminal_id && { terminal: p.terminal_id }),
         focused: p.pane_id === snap.focused_pane_id,

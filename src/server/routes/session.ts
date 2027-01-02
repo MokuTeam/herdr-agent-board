@@ -67,8 +67,10 @@ import {
 import {
   answerPermission,
   answerQuestions,
+  answerStartup,
   codexApprovalFingerprint,
   codexApprovalIdentity,
+  startupPrompt,
 } from '../../services/answer.ts'
 import { askArchive, undoMs } from '../../services/archive.ts'
 import { askAside } from '../../services/aside.ts'
@@ -86,6 +88,7 @@ import { renameSession, renameWorkspace } from '../../services/launch/rename.ts'
 import { startCall } from '../../services/mokupilot.ts'
 import { sessionSpend } from '../../services/spend.ts'
 import { movingRefusal, ownerWakes } from '../../services/switch-held.ts'
+import { terminalOn } from '../../services/terminals.ts'
 import { CONTINUATION_TIMEOUT_MS } from '../../services/thread-continuation.ts'
 import { hasThreadWait } from '../../services/thread-stop.ts'
 import { ownAddresses } from '../../services/tunnel.ts'
@@ -239,7 +242,8 @@ async function detail(app: SessionApp, item: Item, params?: URLSearchParams) {
           if (same?.kind === 'permission' && same.fingerprint === parsed.fingerprint)
             dialog = publicDialog({ ...parsed, fingerprint: codexApprovalFingerprint(identity, parsed.fingerprint) })
         }
-      } else dialog = publicDialog(parsed)
+      } else if (isCodexItem(item) && terminalOn(deps.cfg)) dialog = await startupPrompt(item, text)
+      else dialog = publicDialog(parsed)
     } catch {}
   }
   const helpers = own.helpers.map(publicHelper)
@@ -444,7 +448,13 @@ async function freshItem(deps: Deps, item: Item): Promise<Item | undefined> {
 
 // A question form, a permission prompt or pi's menu or text input, answered with keys in the pane
 // (services/answer.ts).
-async function answer(app: SessionApp, item: Item, action: 'answer' | 'permit', body: Body): Promise<Result> {
+async function answer(
+  app: SessionApp,
+  item: Item,
+  action: 'answer' | 'permit',
+  body: Body,
+  signal: AbortSignal,
+): Promise<Result> {
   const { deps, answering } = app
   if ((body.session ?? null) !== (item.session ?? null)) return changed(item)
   if (answering.has(item.key)) return { ok: false, error: t('err.qa.busy', { name: item.name }) }
@@ -458,6 +468,8 @@ async function answer(app: SessionApp, item: Item, action: 'answer' | 'permit', 
       return { ok: false, error: t('err.qa.herdr', { why: err instanceof Error ? err.message : String(err) }) }
     }
     if (!fresh || fresh.session !== item.session || fresh.pane !== item.pane) return changed(item)
+    if (action === 'permit' && typeof body.fingerprint === 'string' && body.fingerprint.startsWith('startup:'))
+      return await answerStartup(fresh, body.fingerprint, body.option, () => !signal.aborted && terminalOn(deps.cfg))
     const r = action === 'answer' ? await answerQuestions(deps, fresh, body) : await answerPermission(fresh, body)
     deps.log(`${action} ${item.name}: ${r.ok ? 'ok' : r.error}`)
     return r
@@ -654,6 +666,7 @@ async function act(
   item: Item,
   action: string,
   body: () => Promise<Body>,
+  signal: AbortSignal,
   viewer?: Viewer,
 ): Promise<Result> {
   const { deps } = app
@@ -683,7 +696,7 @@ async function act(
       return urgent(app, item, await body())
     case 'answer':
     case 'permit':
-      return answer(app, item, action, await body())
+      return answer(app, item, action, await body(), signal)
     // Stop and Send now (#330): the program's own keys in its pane (services/turn.ts).
     case 'stop':
       return stopTurn(deps, item, { io: turnIO(item.pane ?? '', item.transcript, () => queueOf(deps, item)) })
@@ -934,7 +947,7 @@ export function sessionRoutes(app: SessionApp): Route[] {
             ...(app.atNode?.(req) && { atNode: true as const }),
           }
         : undefined
-    const r = await act(app, item, what, ctx.body, viewer)
+    const r = await act(app, item, what, ctx.body, req.signal, viewer)
     app.refresh()
     return json(r.ok ? 200 : r.code === 'file' ? 400 : 409, r)
   })

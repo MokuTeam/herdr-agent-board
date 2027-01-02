@@ -42,12 +42,18 @@ export function matchesDetail(target: Item, read: Item): boolean {
   )
 }
 
+// Even a change in helper PIDs invalidates the detail that offered a startup choice.
+export const codexDetailTarget = (it: Item): string =>
+  it.agent === 'codex'
+    ? JSON.stringify([it.key, it.device, it.session, it.pane, it.terminal, it.codexRun, it.startupRun])
+    : ''
+
 /**
  * What the card says that warrants reading its detail again (web/app.js onData). A helper at work
  * changes the sheet too, while the session itself may wait for it.
  */
 export const detailStamp = (it: Item): string =>
-  `${JSON.stringify([it.device, it.session])}|${it.activity}|${it.status}|${it.column}|${it.wait}|${it.doing}|${it.category}|${it.helpers?.at ?? ''}|${it.helpers?.running ?? ''}${it.browser ? `|${it.browser.holder}` : ''}`
+  `${codexDetailTarget(it) || JSON.stringify([it.device, it.session])}|${it.activity}|${it.status}|${it.column}|${it.wait}|${it.doing}|${it.category}|${it.helpers?.at ?? ''}|${it.helpers?.running ?? ''}${it.browser ? `|${it.browser.holder}` : ''}`
 
 export interface BoardTurn {
   /** The board before this one (none yet: the page starts out of date). */

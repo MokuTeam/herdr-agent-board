@@ -425,6 +425,27 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
         req,
       )
     }
+    if (p.area === 'session' && p.rest === '/permit' && req.method === 'POST') {
+      const body = await ctx.rawBody()
+      if (isRecord(body) && typeof body.fingerprint === 'string' && body.fingerprint.startsWith('startup:')) {
+        if (!terminalOn(app.cfg)) return json(404, { error: t('term.off') })
+        // The key may already have reached Codex. Only a link with no door knows it never sent it.
+        const res = await forward(
+          p.device,
+          r.link,
+          `${nodePath(p)}${nodeQuery(ctx.url.searchParams, ['t'])}`,
+          jsonInit(body),
+          req,
+          undefined,
+          { markNotSent: true, uncertainOnDrop: true },
+        )
+        // A drop after the headers can leave an incomplete JSON reply.
+        const answer = await answerOf(res)
+        if (!isRecord(answer) || (res.ok && typeof answer.ok !== 'boolean'))
+          return json(503, { error: 'node-offline', device: p.device, deliveryUnknown: true })
+        return json(res.status, answer)
+      }
+    }
     const termOrder = p.area === 'term' ? req.headers.get('x-term-order') : null
     const browserOrder = p.area === 'browser' ? req.headers.get('x-browser-order') : null
     const init: RequestInit =

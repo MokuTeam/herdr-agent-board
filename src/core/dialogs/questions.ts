@@ -138,6 +138,8 @@ export type PublicDialog =
       cut?: true
       prompt: string
       options: { n: number; label: string }[]
+      /** Process verified for a startup choice on an already named Codex session. */
+      startupRun?: string
       fingerprint: string
     }
   | { kind: 'review' }

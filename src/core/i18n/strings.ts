@@ -388,6 +388,17 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'err.qa.same':
       'The keys went to {name}, and its screen still shows the same dialog: it may be asking again, or the keys did not take. Check it in herdr',
     'qa.stopped': 'Stopped midway',
+    'qa.repo': 'Codex repository trust',
+    'qa.folder': 'Codex folder trust',
+    'qa.trust': 'Save trust and continue. Settings can run code automatically and a queued brief may run.',
+    'qa.quit': 'Quit without trusting. A queued brief cannot start in this run.',
+    'qa.update': 'Codex update',
+    'qa.install': 'Install globally and restart as needed. A queued brief may run when Codex resumes.',
+    'qa.skip': 'Skip once. A queued brief may run immediately.',
+    'qa.startup': 'Only the buttons below send a choice. Browser Esc closes the sheet. Use Herdr for other choices.',
+    'qa.unknown': 'Outcome unknown. Check the pane in Herdr before doing anything else.',
+    'qa.preview':
+      'Read-only snapshot. No verified action is available here. Open Herdr on {device}, pane {pane}. Browser Esc only closes this sheet. In Codex, Esc can skip an update and start a queued brief.',
     'qa.codexAllow': 'Allow once',
     'qa.codexDeny': 'Deny',
     'qa.perm.more': ['{n} more line: see the terminal screen', '{n} more lines: see the terminal screen'],
@@ -1364,6 +1375,20 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'err.qa.same':
       'Клавиши ушли в {name}, а на экране всё тот же диалог: либо сессия спрашивает снова, либо клавиши не дошли. Проверь в herdr',
     'qa.stopped': 'Остановлено на полпути',
+    'qa.repo': 'Доверие к репозиторию Codex',
+    'qa.folder': 'Доверие к папке Codex',
+    'qa.trust':
+      'Сохранить доверие и продолжить. Настройки могут запустить код автоматически, а задание из очереди может начаться.',
+    'qa.quit': 'Выйти без доверия. В этом запуске задание из очереди не начнётся.',
+    'qa.update': 'Обновление Codex',
+    'qa.install':
+      'Установить глобально. Может потребоваться перезапуск, после которого задание из очереди может начаться.',
+    'qa.skip': 'Пропустить один раз. Задание из очереди может начаться сразу.',
+    'qa.startup':
+      'Выбор отправляют только кнопки ниже. Esc в браузере закрывает карточку. Остальные варианты доступны в Herdr.',
+    'qa.unknown': 'Результат неизвестен. Проверьте панель Herdr перед следующим действием.',
+    'qa.preview':
+      'Снимок только для чтения. Здесь нет проверенного действия. Откройте Herdr на устройстве {device}, панель {pane}. Esc в браузере только закрывает карточку. В Codex он может пропустить обновление и запустить задание из очереди.',
     'qa.codexAllow': 'Разрешить один раз',
     'qa.codexDeny': 'Отклонить',
     'qa.perm.more': [

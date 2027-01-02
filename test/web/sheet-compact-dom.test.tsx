@@ -7,13 +7,16 @@
 // here (jsdom has none): the sizes the stylesheet would give each state are stood in by a fake
 // getComputedStyle, and the frames are stepped by hand. What the stylesheet does with the folded
 // states is read from its text in sheet-compact.test.tsx.
-import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, beforeEach, expect, spyOn, test } from 'bun:test'
 import { JSDOM } from 'jsdom'
 import { act, StrictMode, useState } from 'react'
 import type { PublicHelper } from '../../src/core/helpers.ts'
+import type { BoardDevice } from '../../src/core/payload.ts'
 import type { Item } from '../../src/core/types.ts'
+import type { Link } from '../../src/services/nodes/link.ts'
 import type { SessionDetail } from '../../web/src/api/client.ts'
 import type { DetailSnapshot } from '../../web/src/hooks/useSessionDetail.ts'
+import type { DeskDeps, QuestionDesk } from '../../web/src/models/question-desk.ts'
 
 let createRoot: typeof import('react-dom/client').createRoot
 let SheetHead: typeof import('../../web/src/components/sheet/SheetHead.tsx').SheetHead
@@ -652,4 +655,849 @@ test('a flow outside the sheet that needs the fold has it opened for that sessio
   await frames()
   expect(details.hasAttribute('data-folded')).toBe(true)
   expect(kept(DENSITY_KEYS.phone)).toBe('compact')
+})
+
+async function startupSheet(devices: BoardDevice[] = []) {
+  const { useQuestions } = await import('../../web/src/hooks/useQuestions.ts')
+  const { SheetQuestion } = await import('../../web/src/components/questions/SheetQuestion.tsx')
+  const { SETTLE_MS } = await import('../../web/src/models/question-desk.ts')
+  const { translator } = await import('../../src/core/i18n/translator.ts')
+  const warning = translator('en')('qa.unknown')
+  const prompt = {
+    kind: 'permission' as const,
+    title: 'Codex update',
+    body: ['0.178.0 → 0.179.0'],
+    more: 0,
+    prompt: 'Choose',
+    options: [{ n: 2, label: 'Skip once' }],
+    fingerprint: 'startup:fixture',
+  }
+  function Card({ it, detail }: { it: Item; detail: DetailSnapshot }) {
+    const questions = useQuestions()
+    const form = questions.mount(it, detail.data) && <SheetQuestion questions={questions} />
+    return (
+      <SheetView
+        open={it.key}
+        item={it}
+        detail={detail}
+        form={form}
+        startupWarning={questions.startupWarning}
+        composer={sheetScene.composerOf({ open: it.key })}
+      />
+    )
+  }
+  const root = createRoot(need('#root'))
+  mounted.push(async () => act(async () => root.unmount()))
+  const toasts: string[] = []
+  const draw = (it: Item, show = false, read = it) => {
+    const detail = withHelpers(read)
+    if (detail.data) detail.data.dialog = show ? prompt : null
+    const value = support.board({
+      data: support.payload({ items: [it], devices }),
+      ui: { open: it.key },
+      toast: text => toasts.push(text),
+    })
+    return act(async () =>
+      root.render(
+        <I18nProvider lang="en">
+          <BoardContext.Provider value={value}>
+            <Card it={it} detail={detail} />
+          </BoardContext.Provider>
+        </I18nProvider>,
+      ),
+    )
+  }
+  return { draw, prompt, warning, toasts, SETTLE_MS }
+}
+
+for (const late of [false, true]) {
+  test(`Codex startup outcome stays on its sheet after detail removes the form (reply ${late ? 'after switch' : 'before refresh'})`, async () => {
+    const { draw, prompt, warning, toasts, SETTLE_MS } = await startupSheet()
+    const target = support.item({
+      key: 'pane-w1:p1',
+      pane: 'w1:p1',
+      session: null,
+      codexRun: '42@term-A',
+      agent: 'codex',
+      terminal: 'term-A',
+      column: 'me',
+      status: 'blocked',
+    })
+    const requests: unknown[] = []
+    const reply = Promise.withResolvers<Response>()
+    const respond = () => reply.resolve(Response.json({ ok: false, stopped: true, error: warning }, { status: 409 }))
+    const realFetch = globalThis.fetch
+    globalThis.fetch = (async (url: string, init: RequestInit) => {
+      requests.push([url, JSON.parse(String(init.body))])
+      return reply.promise
+    }) as typeof fetch
+    try {
+      if (!late) respond()
+      await draw(target, true)
+      await new Promise(resolve => setTimeout(resolve, SETTLE_MS + 20))
+      await clickOn(need('[data-perm="2"]'))
+      expect(requests).toEqual([
+        ['/api/session/pane-w1%3Ap1/permit', { session: target.session, fingerprint: prompt.fingerprint, option: 2 }],
+      ])
+      if (late) {
+        await draw({ ...target, session: 'other' })
+        await act(async () => respond())
+        expect(need('#root').textContent).not.toContain(warning)
+      } else {
+        expect(need('#root').textContent).toContain(warning)
+        expect(need('[data-perm="2"]').hasAttribute('disabled')).toBe(true)
+      }
+      await draw(target)
+      expect(q('[data-perm]')).toBeNull()
+      expect(q('#sheet-question .qa')).toBeNull()
+      expect(need('#root').textContent).toContain(warning)
+      const alert = need('[role="alert"]')
+      expect(alert.textContent).toContain(warning)
+      expect(alert.closest('[hidden]')).toBeNull()
+      await draw({ ...target, status: 'working', column: 'work' })
+      expect(need('#root').textContent).toContain(warning)
+      for (const change of [{ session: 'other' }, { device: 'lab' }, { terminal: 'term-B' }, { key: 'other' }]) {
+        await draw({ ...target, ...change })
+        expect(need('#root').textContent).not.toContain(warning)
+      }
+      await draw(target)
+      const { codexRun, ...rest } = target
+      const registered = { ...rest, key: 'registered', session: 'registered' }
+      await draw(registered)
+      expect(need('#root').textContent).not.toContain(warning)
+      const same = { ...registered, startupRun: codexRun ?? '' }
+      for (const change of [
+        { startupRun: '43@term-A' },
+        { device: 'lab' },
+        { terminal: 'term-B' },
+        { pane: 'w1:p2' },
+      ]) {
+        await draw({ ...same, ...change })
+        expect(need('#root').textContent).not.toContain(warning)
+      }
+      await draw(same)
+      expect(need('#root').textContent).toContain(warning)
+      await clickOn(need('#sheet-question [role="alert"] button'))
+      await draw(target)
+      expect(need('#root').textContent).not.toContain(warning)
+      expect(toasts).toEqual([])
+      expect(requests).toHaveLength(1)
+    } finally {
+      globalThis.fetch = realFetch
+    }
+  })
+}
+
+test('Codex startup shows an unknown outcome when a forwarded permit loses its reply, without retrying', async () => {
+  const { dispatch } = await import('../../src/server/http.ts')
+  const { createNodeProxy } = await import('../../src/server/routes/node-proxy.ts')
+  const { normalizeConfig } = await import('../../src/core/categories.ts')
+  const target = support.item({
+    key: '@lab:pane-p',
+    device: 'lab',
+    pane: 'p',
+    session: null,
+    codexRun: '42@term',
+    agent: 'codex',
+    terminal: 'term',
+    column: 'me',
+    status: 'blocked',
+  })
+  const sent: unknown[] = []
+  let door = false
+  const link = {
+    state: () => ({ state: 'online', since: 0, heardAt: null }),
+    onState: () => () => {},
+    fetch: async (path: string, init: RequestInit) => {
+      if (!door) return Response.json({ error: 'node-offline' }, { status: 503 })
+      sent.push([path, JSON.parse(String(init.body))])
+      throw new Error('simulated link loss after forwarding')
+    },
+  } as unknown as Link
+  const { route } = createNodeProxy({
+    cfg: normalizeConfig({
+      categories: [],
+      wakeUrl: null,
+      nodes: { devices: { lab: { link: { kind: 'direct', url: 'http://127.0.0.1:45001' } } } },
+    }),
+    links: { link: id => (id === 'lab' ? link : null), onChange: () => () => {} },
+    find: () => undefined,
+    own: () => [],
+    remote: () => [],
+    local: [],
+  })
+  const realFetch = globalThis.fetch
+  const device = { id: 'lab', kind: 'direct', link: link.state() } as BoardDevice
+  const { draw, prompt, warning, toasts, SETTLE_MS } = await startupSheet([device])
+  const replies: unknown[] = []
+  globalThis.fetch = (async (path: string, init: RequestInit) => {
+    const url = new URL(path, 'http://127.0.0.1:12345')
+    const response = await dispatch([route], new Request(url, init), url, decodeURIComponent(url.pathname), {
+      port: 12345,
+      token: 'fixture',
+      stale: () => false,
+    })
+    replies.push(await response.clone().json())
+    return response
+  }) as typeof fetch
+  try {
+    await draw(target, true)
+    await new Promise(resolve => setTimeout(resolve, SETTLE_MS + 20))
+    await clickOn(need('[data-perm="2"]'))
+    expect(sent).toEqual([])
+    expect(need('#root').textContent).not.toContain(warning)
+    expect(need('[data-perm="2"]').hasAttribute('disabled')).toBe(false)
+    door = true
+    await clickOn(need('[data-perm="2"]'))
+    expect(sent).toEqual([
+      ['/api/session/pane-p/permit', { session: null, fingerprint: prompt.fingerprint, option: 2 }],
+    ])
+    expect(need('#root').textContent).toContain(warning)
+    expect(need('[data-perm="2"]').hasAttribute('disabled')).toBe(true)
+    await draw(target)
+    expect(need('[role="alert"]').textContent).toContain(warning)
+    await draw(target, true)
+    await clickOn(need('[data-perm="2"]'))
+    expect(sent).toHaveLength(1)
+    expect(replies).toEqual([
+      { error: 'node-offline', device: 'lab', notSent: true },
+      { error: 'node-offline', device: 'lab', deliveryUnknown: true },
+    ])
+    expect(toasts).toEqual([])
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+test('Codex resume keeps the unknown outcome only on the process that received the choice', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { startupPrompt, answerStartup } = await import('../../src/services/answer.ts')
+  const { registeredStartup } = await import('../../src/services/startup-run.ts')
+  const screen = readFileSync(new URL('../support/screens/codex-update.txt', import.meta.url), 'utf8')
+  const session = '01a1e9a1-0037-7510-b480-5ee1c3f01e5a'
+  const pane = 'w1:resume'
+  const terminal = 'term-resume'
+  let pid = 42
+  const lookup = async () => ({ session, run: `${pid}@${terminal}` })
+  const keys: string[] = []
+  const io = {
+    lookup,
+    identity: async () => JSON.stringify([pane, terminal, 7, session]),
+    read: async () => screen,
+    quiet: async (choose: () => Promise<string | null>) => {
+      const key = await choose()
+      if (key) keys.push(key)
+      return !!key
+    },
+  }
+  // The session is known before the first detail. Nothing was registered by a pane-only choice.
+  const card = async () => {
+    const startupRun = await registeredStartup(pane, terminal, session, lookup)
+    return support.item({
+      key: session,
+      session,
+      pane,
+      terminal,
+      agent: 'codex',
+      column: 'me',
+      status: 'blocked',
+      ...(startupRun && { startupRun }),
+    })
+  }
+  const target = await card()
+  expect(target.startupRun).toBeUndefined()
+  const dialog = await startupPrompt(target, screen, io)
+  if (!dialog) throw new Error('expected an actionable update on resume')
+  const { draw, prompt, warning, SETTLE_MS, toasts } = await startupSheet()
+  Object.assign(prompt, dialog)
+  const realFetch = globalThis.fetch
+  const requests: string[] = []
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    requests.push(url)
+    const body = JSON.parse(String(init.body))
+    const result = await answerStartup(target, body.fingerprint, body.option, () => true, io)
+    return Response.json(result, { status: 409 })
+  }) as typeof fetch
+  try {
+    await draw(target, true)
+    await new Promise(resolve => setTimeout(resolve, SETTLE_MS + 20))
+    await clickOn(need('[data-perm="2"]'))
+    expect(keys).toEqual(['esc'])
+    expect(need('#root').textContent).toContain(warning)
+    await draw(await card())
+    expect(q('[data-perm]')).toBeNull()
+    expect(need('[role="alert"]').textContent).toContain(warning)
+    await draw({ ...(await card()), key: 'other', session: 'other' })
+    expect(need('#root').textContent).not.toContain(warning)
+    await draw(await card())
+    expect(need('[role="alert"]').textContent).toContain(warning)
+    pid = 77
+    await draw(await card())
+    expect(need('#root').textContent).not.toContain(warning)
+    expect(requests).toEqual([`/api/session/${session}/permit`])
+    expect(keys).toEqual(['esc'])
+    expect(toasts).toEqual([])
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+// Deliver an already uncertain result in memory. Keep the real desk, permission form
+// and sheet mounted while the list and the detail advance independently.
+async function pendingStartup(resume = false) {
+  const model = await import('../../web/src/models/question-desk.ts')
+  const create = model.questionDesk
+  let desk: QuestionDesk | undefined
+  let unknown: NonNullable<DeskDeps['startupUnknown']>
+  const capture = spyOn(model, 'questionDesk').mockImplementation(deps => {
+    if (!deps.startupUnknown) throw new Error('missing outcome handler')
+    unknown = deps.startupUnknown
+    desk = create(deps)
+    return desk
+  })
+  const sheet = await startupSheet()
+  const original = support.item({
+    ...(resume
+      ? { key: 'named', session: 'named', startupRun: '110,111@term1' }
+      : { key: 'pane-p61', session: null, codexRun: '110,111@term1' }),
+    pane: 'p61',
+    terminal: 'term1',
+    agent: 'codex',
+    column: 'me',
+    status: 'blocked',
+    attention: 'decision',
+  })
+  try {
+    await sheet.draw(original, true)
+  } finally {
+    capture.mockRestore()
+  }
+  const view = desk?.view()
+  if (!view) throw new Error('missing startup form')
+  const { fingerprint } = sheet.prompt
+  const settle = () =>
+    act(async () => {
+      Object.assign(view.form, { status: 'error', stopped: true, error: sheet.warning })
+      unknown(original, fingerprint)
+    })
+  const visible = () => ({
+    form: !!q('#sheet-question [data-perm]'),
+    warning: !!q('#sheet-question:not([hidden]) [role="alert"]')?.textContent?.includes(sheet.warning),
+  })
+  return { ...sheet, original, settle, visible }
+}
+
+test('Codex list refresh retires the old form but keeps the warning when only a helper exits', async () => {
+  const { draw, original, settle, visible } = await pendingStartup()
+  const current = { ...original, codexRun: '110@term1' }
+  await settle()
+  expect(need('[data-perm="2"]').hasAttribute('disabled')).toBe(true)
+  await draw(current, true, original)
+  const list = visible()
+  await draw(current)
+  const fresh = visible()
+  await draw(current, true, original)
+  expect([list, fresh, visible()]).toEqual(Array(3).fill({ form: false, warning: true }))
+})
+
+test('Codex list refresh never shows a previous process or target’s form or late warning', async () => {
+  const { draw, original, settle, visible } = await pendingStartup()
+  const replacement = { ...original, codexRun: '220@term1' }
+  await draw(replacement, true, original)
+  const before = visible()
+  await settle()
+  const after = visible()
+  await draw(replacement)
+  expect([before, after, visible()]).toEqual(Array(3).fill({ form: false, warning: false }))
+  for (const change of [{ device: 'lab' }, { pane: 'p62' }, { terminal: 'term2' }, { session: 'other' }]) {
+    await draw({ ...original, ...change }, true, original)
+    expect(visible()).toEqual({ form: false, warning: false })
+  }
+})
+
+test('Codex list refresh retains a late warning through registration only with node proof', async () => {
+  const { draw, original, settle, visible } = await pendingStartup()
+  const remaining = { ...original, codexRun: '110@term1' }
+  await draw(remaining)
+  await settle()
+  expect(visible()).toEqual({ form: false, warning: true })
+  const { codexRun, ...base } = original
+  const named = { ...base, key: 'named', session: 'named' }
+  await draw(named)
+  expect(visible()).toEqual({ form: false, warning: false })
+  await draw({ ...named, startupRun: codexRun ?? '' })
+  expect(visible()).toEqual({ form: false, warning: true })
+  await draw({ ...named, startupRun: '220@term1' })
+  expect(visible()).toEqual({ form: false, warning: false })
+})
+
+test('Codex list refresh never reuses a startup form across PID sets, even with its old fingerprint', async () => {
+  const { draw, original, settle, visible, prompt } = await pendingStartup()
+  const helperGone = { ...original, codexRun: '110@term1' }
+  await draw(helperGone, true)
+  const pending = visible()
+  await settle()
+  await draw(helperGone, true)
+  const stopped = visible()
+  const replacement = { ...original, codexRun: '220@term1' }
+  await draw(replacement, true)
+  expect([pending, stopped, visible()]).toEqual([
+    { form: false, warning: false },
+    { form: false, warning: true },
+    { form: false, warning: false },
+  ])
+  prompt.fingerprint = 'startup:new-dialog'
+  await draw(replacement, true)
+  expect(visible()).toEqual({ form: true, warning: false })
+  expect(need('[data-perm="2"]').hasAttribute('disabled')).toBe(false)
+})
+
+test('Codex list refresh ignores a late detail from an earlier process', async () => {
+  const { api } = await import('../../web/src/api/client.ts')
+  const { useSessionDetail } = await import('../../web/src/hooks/useSessionDetail.ts')
+  const stale = Promise.withResolvers<SessionDetail>()
+  const original = support.item({
+    key: 'pane-p61',
+    session: null,
+    pane: 'p61',
+    terminal: 'term1',
+    codexRun: '110,111@term1',
+    agent: 'codex',
+    status: 'blocked',
+    column: 'me',
+  })
+  const current = { ...original, codexRun: '110@term1' }
+  const oldDetail = withHelpers(original).data
+  const freshDetail = withHelpers(current).data
+  if (!oldDetail || !freshDetail) throw new Error('missing fixture detail')
+  const lookup = spyOn(api, 'session')
+    .mockImplementationOnce(() => stale.promise)
+    .mockResolvedValue(freshDetail)
+  function Detail() {
+    const { value } = useSessionDetail(original.key)
+    return <span>{value.data?.item.codexRun}</span>
+  }
+  const root = createRoot(need('#root'))
+  mounted.push(async () => act(async () => root.unmount()))
+  const draw = (it: Item) =>
+    act(async () =>
+      root.render(
+        <I18nProvider lang="en">
+          <BoardContext.Provider
+            value={support.board({ data: support.payload({ items: [it] }), ui: { open: it.key } })}
+          >
+            <Detail />
+          </BoardContext.Provider>
+        </I18nProvider>,
+      ),
+    )
+  try {
+    await draw(original)
+    await draw(current)
+    await act(async () => stale.resolve(oldDetail))
+    expect(need('#root').textContent).toBe(current.codexRun)
+    expect(lookup).toHaveBeenCalledTimes(2)
+  } finally {
+    lookup.mockRestore()
+  }
+})
+
+test('Codex list refresh on resume needs the exact registered run even for a late result', async () => {
+  const { draw, original, settle, visible } = await pendingStartup(true)
+  const next = { ...original, startupRun: '220@term1' }
+  await draw(next, true, original)
+  await settle()
+  expect(visible()).toEqual({ form: false, warning: false })
+  await draw({ ...original, startupRun: '110@term1' })
+  expect(visible()).toEqual({ form: false, warning: false })
+  await draw(original)
+  expect(visible()).toEqual({ form: false, warning: true })
+  await draw({ ...original, key: 'other', session: 'other' })
+  expect(visible()).toEqual({ form: false, warning: false })
+})
+
+// A node's detail has its bare key and no device. Keep the actual HTTP dispatch,
+// proxy, client, detail hook and sheet; only the node transport and screen are fixtures.
+async function routedStartup(session: string | null, trust: boolean) {
+  const { dispatch } = await import('../../src/server/http.ts')
+  const { createNodeProxy } = await import('../../src/server/routes/node-proxy.ts')
+  const { normalizeConfig } = await import('../../src/core/categories.ts')
+  const { nodePart } = await import('../../src/core/node-items.ts')
+  const { startupPrompt } = await import('../../src/services/answer.ts')
+  const { codexTrustScreen } = await import('../support/trust-screen.ts')
+  const { Sheet } = await import('../../web/src/components/sheet/Sheet.tsx')
+  const { PanelProvider } = await import('../../web/src/state/PanelProvider.tsx')
+  const { SheetQuestion } = await import('../../web/src/components/questions/SheetQuestion.tsx')
+  const { useQuestions } = await import('../../web/src/hooks/useQuestions.ts')
+  const pane = 'w82:p1'
+  const run = '110@term1'
+  const local = support.item({
+    key: session ?? `pane-${pane}`,
+    session,
+    pane,
+    terminal: 'term1',
+    agent: 'codex',
+    status: 'blocked',
+    column: 'me',
+    attention: 'decision',
+    cwd: '/fixture',
+    ...(!session && { codexRun: run }),
+  })
+  const screen = trust
+    ? codexTrustScreen(local.cwd, { ansi: false })
+    : await Bun.file(new URL('../support/screens/codex-update.txt', import.meta.url)).text()
+  const prompt = (id: string) =>
+    startupPrompt(local, screen, {
+      identity: async () => id,
+      lookup: async () => ({ session, run }),
+      read: async () => screen,
+      quiet: async () => {
+        throw new Error('no input')
+      },
+    })
+  const dialog = await prompt('local')
+  const first = await prompt('alpha')
+  const second = await prompt('beta')
+  if (!dialog || !first || !second) throw new Error('missing fixture prompt')
+  const remote = (id: string) => {
+    const item = nodePart({ items: [local] }, id)?.items[0]
+    if (!item) throw new Error('missing node card')
+    return item
+  }
+  const alpha = remote('alpha')
+  const beta = remote('beta')
+  const reads: string[] = []
+  const forwarded: string[] = []
+  const detail = { item: local, screen, dialog, conversation: [], checkout: false }
+  const node = { ...detail, dialog: first, wait: Promise.resolve(), status: 200 }
+  const link = (id: string) =>
+    ({
+      state: () => ({ state: 'online', since: 0, heardAt: null }),
+      onState: () => () => {},
+      fetch: async (path: string, init: RequestInit) => {
+        forwarded.push(`${id} ${init.method} ${path}`)
+        if (id === 'beta') return Response.json({ ...detail, dialog: second })
+        const { wait, status, ...body } = node
+        await wait
+        return Response.json(body, { status })
+      },
+    }) as unknown as Link
+  const devices = ['alpha', 'beta'].map(id => ({ id, kind: 'direct', link: link(id).state() }) as BoardDevice)
+  const { route } = createNodeProxy({
+    cfg: normalizeConfig({
+      categories: [],
+      wakeUrl: null,
+      nodes: {
+        devices: {
+          alpha: { link: { kind: 'direct', url: 'http://127.0.0.1:45001' } },
+          beta: { link: { kind: 'direct', url: 'http://127.0.0.1:45002' } },
+        },
+      },
+    }),
+    links: { link: id => link(id), onChange: () => () => {} },
+    find: () => undefined,
+    own: () => [],
+    remote: () => [],
+    local: [],
+  })
+  const localPath = `/api/session/${encodeURIComponent(local.key)}`
+  const read = (path: string, init?: RequestInit) => {
+    const url = new URL(path, 'http://127.0.0.1:12345')
+    return dispatch(
+      [route, { method: 'GET', path: decodeURIComponent(localPath), handle: () => Response.json(detail) }],
+      new Request(url, init),
+      url,
+      decodeURIComponent(url.pathname),
+      { port: 12345, token: 'fixture', stale: () => false },
+    )
+  }
+  const fetch = spyOn(globalThis, 'fetch').mockImplementation((async (path: string, init?: RequestInit) => {
+    reads.push(`${init?.method ?? 'GET'} ${path}`)
+    if (init?.method && init.method !== 'GET') throw new Error('no writes')
+    return read(path, init)
+  }) as typeof globalThis.fetch)
+  const root = createRoot(need('#root'))
+  media.reduce = true
+  const ratio = Object.getOwnPropertyDescriptor(g, 'devicePixelRatio')
+  Object.defineProperty(g, 'devicePixelRatio', { value: 1, configurable: true })
+  mounted.push(async () => {
+    await act(async () => root.unmount())
+    fetch.mockRestore()
+    if (ratio) Object.defineProperty(g, 'devicePixelRatio', ratio)
+    else Reflect.deleteProperty(g, 'devicePixelRatio')
+  })
+  let desk: QuestionDesk | undefined
+  function OpenSheet() {
+    const questions = useQuestions()
+    desk = questions.desk
+    return (
+      <Sheet
+        startupWarning={questions.startupWarning}
+        question={(it, d) => questions.mount(it, d) && <SheetQuestion questions={questions} />}
+      />
+    )
+  }
+  const draw = async (target: Item, opened = 1, mode?: 'offline' | 'viewer' | 'off') => {
+    const value = support.board({
+      data: support.payload({
+        items: [local, alpha, beta].map(it => (it.key === target.key ? target : it)),
+        devices: mode === 'offline' ? [] : devices,
+        terminal: mode !== 'off',
+      }),
+      canMutate: mode !== 'viewer',
+      ui: { open: target.key, opened },
+    })
+    await act(async () =>
+      root.render(
+        <I18nProvider lang="en">
+          <BoardContext.Provider value={value}>
+            <PanelProvider viewport={() => ({ w: 1440, h: 900 })}>
+              <OpenSheet />
+            </PanelProvider>
+          </BoardContext.Provider>
+        </I18nProvider>,
+      ),
+    )
+  }
+  return { draw, local, alpha, beta, reads, forwarded, localPath, dialog, read, node, form: () => desk?.view()?.form }
+}
+
+for (const session of [null, '00000000-0000-4000-8000-000000000082']) {
+  for (const trust of [false, true]) {
+    test(`routed detail: ${session ? 'named' : 'pane'} Codex ${trust ? 'folder trust' : 'update'} reaches the same sheet locally and on the node`, async () => {
+      const { draw, local, alpha, reads, forwarded, localPath, dialog } = await routedStartup(session, trust)
+      await draw(local)
+      expect(need('.perm-title').textContent).toBe(dialog.title)
+      expect(need('[data-perm="2"]').hasAttribute('disabled')).toBe(false)
+      await draw(alpha)
+      expect(reads).toEqual([`GET ${localPath}`, `GET /api/session/${encodeURIComponent(alpha.key)}`])
+      expect(forwarded).toEqual([`alpha GET ${localPath}`])
+      expect(q('.perm-title')?.textContent).toBe(dialog.title)
+      expect(need('.qa.perm').textContent).toContain(`alpha · Herdr ${local.pane}`)
+      expect(need('[data-perm="2"]').hasAttribute('disabled')).toBe(false)
+    })
+  }
+}
+
+test('routed detail: reject a claimed device or key and any change of the launch', async () => {
+  const { draw, alpha, node, local, forwarded, localPath } = await routedStartup(null, false)
+  let opened = 0
+  for (const change of [
+    { device: 'beta' },
+    { device: 'alpha' },
+    { key: alpha.key, device: 'alpha' },
+    { key: 'pane-other' },
+    { session: 'other' },
+    { pane: 'other' },
+    { terminal: 'term2' },
+    { codexRun: '110,111@term1' },
+    { codexRun: '120@term1' },
+    { agent: 'claude' },
+  ]) {
+    node.item = { ...local, ...change }
+    await draw(alpha, ++opened)
+    expect(q('[data-perm]'), JSON.stringify(change)).toBeNull()
+  }
+  expect(forwarded).toEqual(Array(opened).fill(`alpha GET ${localPath}`))
+})
+
+test('routed detail: identical panes stay separate across nodes and late responses', async () => {
+  const { draw, alpha, beta, forwarded, localPath, node, dialog, local } = await routedStartup(null, true)
+  const delayed = Promise.withResolvers<void>()
+  node.wait = delayed.promise
+  await draw(alpha)
+  await draw(beta)
+  expect(need('.qa.perm').textContent).toContain(`beta · Herdr ${local.pane}`)
+  await act(async () => delayed.resolve())
+  expect(need('.qa.perm').textContent).toContain(`beta · Herdr ${local.pane}`)
+  await draw(alpha)
+  expect(need('.qa.perm').textContent).toContain(`alpha · Herdr ${local.pane}`)
+  await draw(local)
+  expect(need('.perm-title').textContent).toBe(dialog.title)
+  node.dialog = dialog
+  await draw(alpha)
+  expect(q('[data-perm]')).toBeNull()
+  expect(forwarded).toEqual(['alpha', 'beta', 'alpha', 'alpha'].map(id => `${id} GET ${localPath}`))
+})
+
+test('routed detail: preview only for a viewer, no choice offline or with terminal off, desktop stays forbidden', async () => {
+  const { draw, alpha, read, forwarded, reads } = await routedStartup(null, false)
+  await draw(alpha, 1, 'viewer')
+  expect(need('[data-perm="2"]').hasAttribute('disabled')).toBe(true)
+  await draw(alpha, 2, 'offline')
+  expect(q('[data-perm]')).toBeNull()
+  await draw(alpha, 3, 'off')
+  expect(q('[data-perm]')).toBeNull()
+  const response = await read(`/api/session/${encodeURIComponent(alpha.key)}/focus`, {
+    method: 'POST',
+    headers: { 'x-board': '1' },
+  })
+  expect(response.status).toBe(403)
+  expect(await response.json()).toEqual({ error: 'desktop' })
+  expect(forwarded.every(path => path.includes(' GET '))).toBe(true)
+  expect(reads.every(path => path.startsWith('GET '))).toBe(true)
+})
+
+test('routed detail: a failed refresh or replacement process cannot reuse the open choice', async () => {
+  const { draw, alpha, node, forwarded, localPath } = await routedStartup(null, false)
+  await draw(alpha)
+  expect(need('[data-perm="2"]').hasAttribute('disabled')).toBe(false)
+  node.status = 503
+  await draw({ ...alpha, activity: 1 })
+  expect(q('[data-perm]')).toBeNull()
+  node.status = 200
+  await draw({ ...alpha, activity: 2 })
+  expect(need('[data-perm="2"]').hasAttribute('disabled')).toBe(false)
+  await draw({ ...alpha, codexRun: '220@term1' })
+  expect(q('[data-perm]')).toBeNull()
+  node.item = { ...node.item, codexRun: '220@term1' }
+  await draw({ ...alpha, codexRun: '220@term1', activity: 3 })
+  expect(q('[data-perm]')).toBeNull()
+  expect(forwarded).toEqual(Array(5).fill(`alpha GET ${localPath}`))
+})
+
+test('routed detail: resume needs the serving terminal and an exact registered run when available', async () => {
+  const { draw, alpha, node, forwarded, localPath } = await routedStartup('00000000-0000-4000-8000-000000000082', false)
+  node.dialog = { ...node.dialog, startupRun: '110@other' }
+  await draw(alpha)
+  expect(q('[data-perm]')).toBeNull()
+  delete node.dialog.startupRun
+  await draw(alpha, 2)
+  expect(q('[data-perm]')).toBeNull()
+  node.item = { ...node.item, startupRun: '110@term1' }
+  const registered = { ...alpha, startupRun: '110@term1' }
+  node.dialog.startupRun = '110,111@term1'
+  await draw(registered, 2)
+  expect(q('[data-perm]')).toBeNull()
+  node.dialog.startupRun = '110@term1'
+  await draw(registered, 3)
+  expect(need('[data-perm="2"]').hasAttribute('disabled')).toBe(false)
+  expect(forwarded).toEqual(Array(4).fill(`alpha GET ${localPath}`))
+})
+
+// Hold the actual proxy response and advance only the sheet's quiet refresh timer.
+async function slowRefresh(draw: () => Promise<void>) {
+  const { REFRESH_QUIET_MS } = await import('../../web/src/hooks/useSessionDetail.ts')
+  const later = globalThis.setTimeout
+  const timers: (() => void)[] = []
+  g.setTimeout = (fn: () => void, ms: number, ...args: unknown[]) => {
+    if (ms !== REFRESH_QUIET_MS) return later(fn, ms, ...args)
+    timers.push(fn)
+    return 0
+  }
+  try {
+    await draw()
+    expect(timers.length).toBe(1)
+    await act(async () => timers[0]?.())
+  } finally {
+    g.setTimeout = later
+  }
+}
+
+for (const kind of ['permission', 'select', 'input'] as const) {
+  const agent = kind === 'permission' ? 'claude' : 'pi'
+  test(`slow node refresh: ${agent} ${kind} keeps the live form until the same target replies`, async () => {
+    const { draw, form, alpha, node, local, localPath, forwarded } = await routedStartup(
+      '00000000-0000-4000-8000-000000000090',
+      false,
+    )
+    const target = { ...alpha, agent }
+    const base = { title: 'Fixture', fingerprint: `fixture-${kind}`, body: [], more: 0 }
+    const options = [{ n: 1, label: 'Option' }]
+    const dialog: SessionDetail['dialog'] =
+      kind === 'input'
+        ? { ...base, kind, cut: false, value: '' }
+        : kind === 'select'
+          ? { ...base, kind, cut: false, options }
+          : { ...base, kind, prompt: 'Fixture?', options }
+    Object.assign(node, { item: { ...local, agent }, dialog })
+    await draw(target)
+    const state = form()
+    if (!state) throw new Error('missing live form')
+    // Seed an existing draft in memory. No typing, clicks or answers.
+    if (kind === 'input') state.text = 'pending draft'
+    await draw(target)
+    const selector = kind === 'input' ? '.pi-input input' : '[data-perm="1"]'
+    const control = need(selector)
+    control.focus()
+    const observed = () => ({
+      mounted: q(selector) === control,
+      focused: document.activeElement === control,
+      state: form() === state,
+      draft: kind === 'input' ? (q(selector) as HTMLInputElement | null)?.value : '',
+    })
+    const initial = observed()
+    expect(initial).toEqual({
+      mounted: true,
+      focused: true,
+      state: true,
+      draft: kind === 'input' ? 'pending draft' : '',
+    })
+    const delayed = Promise.withResolvers<void>()
+    node.wait = delayed.promise
+    await slowRefresh(() => draw({ ...target, activity: 1 }))
+    const during = observed()
+    await act(async () => delayed.resolve())
+    const after = observed()
+    const get = `alpha GET ${localPath}`
+    expect(forwarded).toEqual(agent === 'claude' ? [`${get}/meter`, get, get] : [get, get])
+    expect({ during, after }).toEqual({ during: initial, after: initial })
+  })
+}
+
+test('slow node refresh: a failed read, offline node or moved pane cannot restore a cached pi form', async () => {
+  const { draw, alpha, node, local, localPath, forwarded } = await routedStartup(
+    '/fixture/.pi/sessions/plan.jsonl',
+    false,
+  )
+  const target = { ...alpha, agent: 'pi' }
+  const dialog: SessionDetail['dialog'] = {
+    kind: 'input',
+    title: 'Fixture',
+    value: '',
+    body: [],
+    more: 0,
+    cut: false,
+    fingerprint: 'fixture-note',
+  }
+  Object.assign(node, { item: { ...local, agent: 'pi' }, dialog })
+  const field = '.pi-input input'
+  await draw(target)
+  expect(q(field)).toBeTruthy()
+  node.status = 503
+  await draw({ ...target, activity: 1 })
+  expect(q(field)).toBeNull()
+  node.status = 200
+  const retry = Promise.withResolvers<void>()
+  node.wait = retry.promise
+  await draw({ ...target, activity: 2 })
+  expect(q(field)).toBeNull()
+  await act(async () => retry.resolve())
+  expect(q(field)).toBeTruthy()
+  const late = Promise.withResolvers<void>()
+  node.wait = late.promise
+  const current = { ...target, activity: 3 }
+  await slowRefresh(() => draw(current))
+  expect(q(field)).toBeTruthy()
+  await draw(current, 1, 'offline')
+  expect(q(field)).toBeNull()
+  const moved = { ...current, pane: 'another' }
+  await draw(moved)
+  expect(q(field)).toBeNull()
+  await act(async () => late.resolve())
+  expect(q(field)).toBeNull()
+  expect(forwarded).toEqual(Array(4).fill(`alpha GET ${localPath}`))
+})
+
+test('slow node refresh: Codex startup still waits for the fresh detail', async () => {
+  const { draw, alpha, node, forwarded, localPath } = await routedStartup(null, false)
+  await draw(alpha)
+  expect(q('[data-perm]')).toBeTruthy()
+  const late = Promise.withResolvers<void>()
+  node.wait = late.promise
+  await slowRefresh(() => draw({ ...alpha, activity: 1 }))
+  expect(q('[data-perm]')).toBeNull()
+  await act(async () => late.resolve())
+  expect(q('[data-perm]')).toBeTruthy()
+  expect(forwarded).toEqual(Array(2).fill(`alpha GET ${localPath}`))
 })

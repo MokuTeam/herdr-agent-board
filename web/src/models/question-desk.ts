@@ -27,6 +27,7 @@ import {
   type Peek,
   type Shown,
 } from './questions.ts'
+import { codexDetailTarget } from './sheet.ts'
 
 /** What the server answered to an answer or a permission choice (useSessionActions.act). */
 export type AnswerResult =
@@ -42,6 +43,7 @@ export interface DeskDeps {
   canMutate(): boolean
   act(key: string, action: 'answer' | 'permit', body: Record<string, unknown>): Promise<AnswerResult>
   toast(text: string, error?: boolean): void
+  startupUnknown?(item: Item, fingerprint: string): void
   focusSession(key: string): void
   /** A control of the form takes the focus: the own answer of question `q`, or option `n` of it. */
   focus(target: { q: number; n: DigitTarget }): void
@@ -60,7 +62,7 @@ export interface FormView {
 export type FormClick =
   | { kind: 'focus' }
   | { kind: 'send' }
-  | { kind: 'permit'; n: number }
+  | { kind: 'permit'; n: number; fingerprint?: string }
   /** pi's text input: what is typed goes. */
   | { kind: 'reply' }
   | { kind: 'option'; q: number; n: number }
@@ -127,7 +129,7 @@ export const SETTLE_MS = 500
 const KEEP_FORMS = 12
 
 export function questionDesk(deps: DeskDeps): QuestionDesk {
-  const forms = new Map<string, FormState>()
+  const forms = new Map<string, FormState & { startup?: { fingerprint: string; target: string } }>()
   let shown: Shown | null = null
   let answered: Answered | null = null
   let keyAt = 0
@@ -139,6 +141,8 @@ export function questionDesk(deps: DeskDeps): QuestionDesk {
     if (!f) {
       const picks = s.kind === 'question' ? emptyPicks(s.questions) : []
       f = { picks, status: 'idle', error: '', stopped: false, screen: '', chosen: null, text: '' }
+      if (s.kind === 'permission' && s.dialog.fingerprint.startsWith('startup:'))
+        f.startup = { fingerprint: s.dialog.fingerprint, target: codexDetailTarget(s.it) }
       forms.set(s.key, f)
       for (const k of forms.keys()) if (forms.size > KEEP_FORMS && k !== s.key) forms.delete(k)
     }
@@ -152,6 +156,13 @@ export function questionDesk(deps: DeskDeps): QuestionDesk {
     if (next.expired && answered) {
       if (forms.get(answered.shown.key)?.status === 'sent') forms.delete(answered.shown.key)
       answered = null
+    }
+    // A cached choice belongs to the exact target at first display. An old
+    // fingerprint cannot create or restore a form on a replacement process.
+    const d = next.shown?.kind === 'permission' ? next.shown.dialog : null
+    if (d?.fingerprint.startsWith('startup:')) {
+      for (const { startup } of forms.values())
+        if (startup?.fingerprint === d.fingerprint && startup.target !== codexDetailTarget(it)) return null
     }
     return next.shown
   }
@@ -209,7 +220,7 @@ export function questionDesk(deps: DeskDeps): QuestionDesk {
     if (s?.kind !== 'permission' || !deps.canMutate()) return
     const f = forms.get(s.key)
     const o = s.dialog.options.find(x => x.n === n)
-    if (!f || !o || formBusy(f)) return
+    if (!f || !o || formBusy(f) || (s.dialog.fingerprint.startsWith('startup:') && f.stopped)) return
     Object.assign(f, { status: 'sending', error: '', stopped: false, screen: '', chosen: n })
     deps.changed()
     const r = await deps.act(s.it.key, 'permit', {
@@ -217,6 +228,18 @@ export function questionDesk(deps: DeskDeps): QuestionDesk {
       fingerprint: s.dialog.fingerprint,
       option: n,
     })
+    // Detail can retire this form before the reply arrives. Keep the warning on
+    // the original sheet, and never toast it over a different session.
+    if (!r.ok && (r.stopped || r.lost) && s.dialog.fingerprint.startsWith('startup:') && deps.startupUnknown) {
+      Object.assign(f, { status: 'error', stopped: true, error: deps.t()('qa.unknown') })
+      // A named card only gets its verified run on the next board refresh. The
+      // dialog already knows which process was offered the choice, even on a lost reply.
+      if (!s.it.session) deps.startupUnknown(s.it, s.dialog.fingerprint)
+      else if (s.dialog.kind === 'permission' && s.dialog.startupRun)
+        deps.startupUnknown({ ...s.it, startupRun: s.dialog.startupRun }, s.dialog.fingerprint)
+      deps.changed()
+      return
+    }
     finish(s, f, r, () => deps.t()('qa.permDone', { name: s.it.name, choice: o.label }))
   }
 
@@ -267,7 +290,11 @@ export function questionDesk(deps: DeskDeps): QuestionDesk {
       }
       if (settling()) return
       if (target.kind === 'send') return void sendQuestions()
-      if (target.kind === 'permit') return void sendPermission(target.n)
+      if (target.kind === 'permit') {
+        if (target.fingerprint && (shown?.kind !== 'permission' || shown.dialog.fingerprint !== target.fingerprint))
+          return
+        return void sendPermission(target.n)
+      }
       if (target.kind === 'reply') return void sendText()
       if (target.kind === 'option') return pick(target.q, target.n)
       // A click into the own answer's field types; a click beside it picks it.
@@ -317,7 +344,7 @@ export function questionDesk(deps: DeskDeps): QuestionDesk {
       // pi's text input takes digits as text, in its field only.
       if (shown.kind === 'input') return false
       if (shown.kind === 'permission') {
-        if (!shown.dialog.options.some(o => o.n === d)) return false
+        if (shown.dialog.fingerprint.startsWith('startup:') || !shown.dialog.options.some(o => o.n === d)) return false
         void sendPermission(d)
         return true
       }
