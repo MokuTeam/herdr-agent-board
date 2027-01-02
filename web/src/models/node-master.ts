@@ -148,7 +148,12 @@ export function nodeMasterAction(
       target = null
     }
   }
-  if (nodeMaster.online && target && !options.stayLocal) {
+  // The redirect qualifies a local notification. It cannot transfer a board-specific pane pin
+  // or safely reinterpret a key already qualified by another board.
+  const hash = options.opened?.hash ?? ''
+  const session = sessionInHash(hash)
+  const scoped = session && (session.startsWith('@') || new URLSearchParams(hash.slice(1)).has('pin'))
+  if (nodeMaster.online && target && !options.stayLocal && !scoped) {
     const link = withTicket(masterDeepLink(options.opened, nodeMaster.nodeId), options.opened?.search ?? '')
     return { kind: 'redirect', url: withDeepLink(target, link) }
   }

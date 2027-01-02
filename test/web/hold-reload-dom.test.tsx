@@ -486,3 +486,88 @@ test('Reload now does not wait', async () => {
   await act(async () => line()?.querySelector('button')?.click())
   expect(reloads).toBe(1)
 })
+
+// #1790 Exercise both link handlers with the board reducer and the same mounted composer throughout.
+for (const via of ['click', 'hashchange']) {
+  for (const draft of ['', 'unsent in A']) {
+    test(`#1790 ${via} A → B → A with ${draft || 'empty input'}`, async () => {
+      const { useReveal } = await import('../../web/src/hooks/useReveal.ts')
+      const { useThreadLinks } = await import('../../web/src/hooks/useThreadLinks.ts')
+      const { ThreadsContext } = await import('../../web/src/hooks/useThreads.tsx')
+      function Links() {
+        useThreadLinks()
+        useReveal()
+        return (
+          <a id="session-link" href="#session=s2">
+            B
+          </a>
+        )
+      }
+      const threads = {
+        rows: [],
+        known: new Set<string>(),
+        rev: 1,
+        open() {},
+        asked: null,
+        shown: false,
+        setShown() {},
+      }
+      const original = g.location
+      const history = Object.getOwnPropertyDescriptor(g, 'history')
+      const css = Object.getOwnPropertyDescriptor(g, 'CSS')
+      try {
+        g.location = dom.window.location
+        g.history = dom.window.history
+        g.CSS = { escape: (s: string) => s }
+        items = [
+          item({ key: 's1' }),
+          item({ key: 's2' }),
+          item({ key: 'pane-1' }),
+          item({ key: '@away:s2', device: 'away', session: 's2' }),
+        ]
+        await comes()
+        await draw(
+          <ThreadsContext.Provider value={threads}>
+            <Links />
+          </ThreadsContext.Provider>,
+        )
+        if (draft) await act(async () => page.composer.input(draft))
+        const follow = (hash: string) =>
+          act(async () => {
+            if (via === 'click') {
+              const a = doc.querySelector<HTMLAnchorElement>('#session-link')
+              if (!a) throw new Error('missing anchor')
+              a.href = hash
+              a.click()
+            } else {
+              dom.window.history.replaceState(null, '', hash)
+              dom.window.dispatchEvent(new dom.window.HashChangeEvent('hashchange'))
+            }
+          })
+        const chat = () => [page.board.ui.open, page.composer.text]
+        expect(chat()).toEqual(['s1', draft])
+        await follow('#session=s2')
+        expect(chat()).toEqual(['s2', ''])
+        await act(async () => page.composer.input('only B'))
+        await follow('#session=s1')
+        expect(chat()).toEqual(['s1', draft])
+        for (const hash of ['#session=missing', '#session=pane-1&pin=expired', '#session=%40away%3As2']) {
+          await follow(hash)
+          expect(chat()).toEqual(['s1', draft])
+        }
+        await follow('#session=s2')
+        expect(chat()).toEqual(['s2', 'only B'])
+      } finally {
+        dom.window.history.replaceState(null, '', '/')
+        g.location = original
+        for (const [key, descriptor] of [
+          ['history', history],
+          ['CSS', css],
+        ] as const) {
+          if (descriptor) Object.defineProperty(g, key, descriptor)
+          else delete g[key]
+        }
+      }
+    })
+  }
+}

@@ -85,7 +85,14 @@ const payload = b => {
   return p
 }
 const m = boards.master
+// Two independent instances with identical remote pane ids and terminals.
+part.items[0].terminal = 'same-terminal'
+const first = make(now, { nodes: () => aggregate })
+const second = make(now, { nodes: () => aggregate })
+await first.refresh()
+await second.refresh()
 console.log(JSON.stringify({
+  linkPins: [payload(first).panePins, payload(second).panePins],
   main: payload(boards.main),
   now: payload(boards.now),
   off: payload(boards.off),
@@ -141,6 +148,10 @@ test('without nodes the payload is main’s; with devices the payload has their 
   expect([await proc.exited, err]).toEqual([0, ''])
   const got = JSON.parse(out.trim().split('\n').at(-1) ?? 'null')
 
+  const [a, b] = got.linkPins
+  expect(a?.['@server-1:pane-1']).toBeTruthy()
+  expect(b?.['@server-1:pane-1']).toBeTruthy()
+  expect(a).not.toEqual(b)
   // Without nodes: main's payload, field for field, whether `nodes` is not given or gives null.
   expect(got.main.items.map((i: { key: string }) => i.key)).toEqual(
     expect.arrayContaining(['pane-1', SID, '/home/o w/.pi/sessions/Тест 50%.jsonl']),

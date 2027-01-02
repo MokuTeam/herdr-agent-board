@@ -124,6 +124,9 @@ export interface BoardProfile {
 }
 
 export interface BoardPayload {
+  /** Public board address and temporary pane identities for copied links (#1790). */
+  shareOrigin?: string
+  panePins?: Record<string, string>
   /** What became of the latest sessions put in the archive (core/archive.ts); a board before the archive sent none. */
   archive?: BoardArchive
   /** The page's version: an open page reloads when it changes. */

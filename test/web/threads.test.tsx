@@ -530,3 +530,65 @@ test('#1192 ThreadPane shows notified sessions on message and status-only entrie
   // Entry 3 renders both a status notice and a message bubble; notified appears only once (on the message).
   expect(html.match(/notified: atlas-master<\/span>/g)).toHaveLength(1)
 })
+
+test('#1790 wrong board explains a session miss, stale same-tab links leave an open draft alone', async () => {
+  const { miniWindow } = await import('./support/mini-dom.ts')
+  const win = miniWindow(800)
+  const location = {
+    hash: '#session=%40example-node%3Apane-w1%3Ap2',
+    pathname: '/',
+    search: '',
+    origin: 'http://127.0.0.1:32102',
+  }
+  Reflect.set(globalThis, 'location', location)
+  Reflect.set(globalThis, 'history', {
+    replaceState() {
+      location.hash = ''
+    },
+  })
+  const { createRoot } = await import('react-dom/client')
+  const { flushSync } = await import('react-dom')
+  const { useReveal } = await import('../../web/src/hooks/useReveal.ts')
+  function Probe() {
+    useReveal()
+    return null
+  }
+  const actions: unknown[] = []
+  const notes: string[] = []
+  const root = createRoot(win.document.body.appendChild(win.document.createElement('div')) as unknown as HTMLElement)
+  const value = board({
+    data: payload({ items: [item({ key: 'pane-w1:p2' }), item({ key: MAPPER })] }),
+    dispatch: a => actions.push(a),
+    toast: s => notes.push(s),
+  })
+  try {
+    flushSync(() =>
+      root.render(
+        <I18nProvider lang="en">
+          <BoardContext.Provider value={value}>
+            <Probe />
+          </BoardContext.Provider>
+        </I18nProvider>,
+      ),
+    )
+    expect(actions).toEqual([])
+    expect(notes[0]).toContain('board')
+    flushSync(() =>
+      root.render(
+        <I18nProvider lang="en">
+          <BoardContext.Provider value={{ ...value, ui: { ...value.ui, open: 'draft' } }}>
+            <Probe />
+          </BoardContext.Provider>
+        </I18nProvider>,
+      ),
+    )
+    location.hash = '#session=pane-w1%3Ap2&pin=expired'
+    dispatchEvent(new Event('hashchange'))
+    expect(actions).toEqual([])
+    expect(notes).toHaveLength(2)
+  } finally {
+    flushSync(() => root.unmount())
+    await Bun.sleep(20)
+    win.uninstall()
+  }
+})

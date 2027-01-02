@@ -111,6 +111,18 @@ const touch =
 const menus = (log: string[]) => log.filter(line => line.startsWith('menu '))
 
 describe('which menu opens', () => {
+  test('#1790 copy a session link from the card on the actual board origin', async () => {
+    const saved = Reflect.get(globalThis, 'location')
+    try {
+      Reflect.set(globalThis, 'location', { origin: 'http://127.0.0.1:32101', search: '?viewer=secret' })
+      const log = await run(() => reactBoardMenus(BOARD), [right('card-name'), pick('copy:link')])
+      expect(log[0]).toContain('copy:link')
+      expect(log).toContain('do.copy("http://127.0.0.1:32101/#session=s1", "Copied")')
+    } finally {
+      Reflect.set(globalThis, 'location', saved)
+    }
+  })
+
   test('a card’s, at the click, named after it; its picks', async () => {
     const steps: Step[] = [right('card-name')]
     for (const id of [

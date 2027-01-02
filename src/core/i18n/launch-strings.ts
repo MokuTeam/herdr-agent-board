@@ -176,6 +176,9 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'menu.copyName': 'Name',
     'menu.copyPath': 'Folder path',
     'menu.copySession': 'Session ID',
+    'menu.sessionLink': 'Session link',
+    'link.missingSession':
+      'Session unavailable on this board. Check the device connection and copy a fresh link from its card.',
     'menu.copyPane': 'herdr pane ID',
     'menu.copied': 'Copied',
     'menu.clear': 'Clear the card',
@@ -380,6 +383,9 @@ export const LAUNCH_STRINGS: Record<Lang, Record<string, string | string[]>> = {
     'menu.copyName': 'Имя',
     'menu.copyPath': 'Путь к папке',
     'menu.copySession': 'ID сессии',
+    'menu.sessionLink': 'Ссылка на сессию',
+    'link.missingSession':
+      'Сессия недоступна на этой доске. Проверьте подключение устройства и скопируйте новую ссылку из карточки.',
     'menu.copyPane': 'ID панели herdr',
     'menu.copied': 'Скопировано',
     'menu.clear': 'Очистить карточку',
