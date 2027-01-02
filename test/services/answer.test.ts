@@ -1,16 +1,23 @@
 // The checks in front of the keys: services/answer.ts and the server's answer/permit route against the
 // fake herdr. Every refusal must come before a key is sent.
 
-import { test } from 'bun:test'
+import { spyOn, test } from 'bun:test'
 import assert from 'node:assert/strict'
+import * as childProcess from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { parseDialog } from '../../src/core/dialogs/questions.ts'
+import { lang, useLanguage as setLanguage } from '../../src/core/lang.ts'
+import { messageGate } from '../../src/core/message-gate.ts'
+import type { Item } from '../../src/core/types.ts'
+import * as answers from '../../src/services/answer.ts'
 import { codexApprovalFingerprint } from '../../src/services/answer.ts'
+import type { Link } from '../../src/services/nodes/link.ts'
 import { inputScreen, PI_IDLE, PI_INPUT, PI_SELECT, selectScreen } from '../support/fake-pi.ts'
-import { type Sandbox, sandbox, until } from '../support/sandbox.ts'
+import { enterSandbox, type Sandbox, sandbox, until } from '../support/sandbox.ts'
+import { codexTrustScreen } from '../support/trust-screen.ts'
 
 const screen = (name: string): string =>
   readFileSync(new URL(`../support/screens/${name}.txt`, import.meta.url), 'utf8').replace(/\r\n/g, '\n')
@@ -661,3 +668,401 @@ test('a Codex prompt is refused before any key: another state change, not waitin
   assert.equal((await permit({ fingerprint: codexFingerprint(CODEX_3), option: 1 })).ok, false)
   assert.deepEqual(keysSent(box), [])
 }, 30_000)
+
+for (const session of [CODEX_SESSION, null]) {
+  test(`Codex startup on the owner route binds the exact choice once across update and trust (${session ? 'named' : 'before session'})`, async () => {
+    const box = await sandbox()
+    enterSandbox(box)
+    const cwd = join(box.dir, 'Example 100% мир')
+    const pane = session ? 'p1' : 'p-new'
+    const key = session ?? `pane-${pane}`
+    const terminal = session ? 'term_1' : 'term_new'
+    let pid = 42
+    let currentTerminal = terminal
+    let currentSession = session
+    const keys: string[][] = []
+    const update = screen('codex-update')
+    const trust = codexTrustScreen(cwd, { ansi: false, width: Math.max(cwd.length, 66) })
+    let visible = update
+    // Only replace the transport. Keep the actual adapter, process and terminal
+    // checks, pane input lock, fresh collect, HTTP guards and route handlers.
+    const cli = (
+      file: string,
+      args: string[],
+      _options: unknown,
+      done: (err: null, out: string, stderr: string) => void,
+    ) => {
+      assert.equal(file, box.env.HERDR_BIN_PATH)
+      const agent = { ...codexAgent('blocked', 7, currentSession).result.agent, terminal_id: currentTerminal }
+      const target = { ...agent, pane_id: pane, cwd }
+      let result: unknown
+      switch (args.slice(0, 2).join(' ')) {
+        case 'api snapshot':
+          result = { snapshot: { ...SNAPSHOT.result.snapshot, panes: [target] } }
+          break
+        case 'agent read':
+          assert.equal(args[2], pane)
+          return done(null, visible, '')
+        case 'agent get':
+          assert.equal(args[2], pane)
+          result = { agent }
+          break
+        case 'pane get':
+          assert.equal(args[2], pane)
+          result = { pane: target }
+          break
+        case 'pane process-info':
+          assert.equal(args[3], pane)
+          result = { process_info: { shell_pid: 1, foreground_processes: [{ pid, argv: ['codex'] }] } }
+          break
+        case 'agent send-keys':
+          keys.push(args)
+          result = null
+          break
+        default:
+          throw new Error(`Unexpected fixture command ${args.join(' ')}`)
+      }
+      done(null, JSON.stringify({ result }), '')
+    }
+    const previousLanguage = lang()
+    const exec = spyOn(childProcess, 'execFile').mockImplementation(cli as unknown as typeof childProcess.execFile)
+    try {
+      setLanguage('en')
+      const { dispatch } = await import('../../src/server/http.ts')
+      const { sessionRoutes } = await import('../../src/server/routes/session.ts')
+      const { defaultDeps } = await import('../../src/services/deps.ts')
+      const { normalizeConfig } = await import('../../src/core/categories.ts')
+      const deps = defaultDeps(normalizeConfig({ categories: [], wakeUrl: null, language: 'en' }))
+      const fixture = {
+        ...codexItem(box),
+        key,
+        session,
+        pane,
+        terminal,
+        ...(!session && { codexRun: `42@${terminal}` }),
+        cwd,
+        status: 'blocked',
+      } as Item
+      const routes = sessionRoutes({
+        deps,
+        find: () => fixture,
+        items: () => [fixture],
+        refresh() {},
+        answering: new Set(),
+        gate: messageGate(),
+      })
+      const request = (suffix: string, init?: RequestInit) => {
+        const url = new URL(`http://127.0.0.1:12345/api/session/${key}${suffix}`)
+        return dispatch(routes, new Request(url, init), url, url.pathname, {
+          port: 12345,
+          token: 'fixture',
+          stale: () => false,
+        })
+      }
+      const detail = async () => {
+        const response = await request('')
+        assert.equal(response.status, 200)
+        const data = await response.json()
+        assert.equal(data.screen, visible.trim().replace(/\r\n/g, '\n'))
+        return data.dialog
+      }
+      const send = (fingerprint: string, option: number) =>
+        request('/permit', {
+          method: 'POST',
+          headers: { 'x-board': '1', 'content-type': 'application/json' },
+          body: JSON.stringify({ session, fingerprint, option }),
+        })
+      deps.cfg.terminal = false
+      assert.equal(await detail(), null)
+      deps.cfg.terminal = true
+      if (!session) {
+        pid = 0
+        assert.equal(await detail(), null)
+        pid = 42
+      }
+      const d = await detail()
+      assert.ok(d, 'actionable update')
+      deps.cfg.terminal = false
+      assert.equal((await send(d.fingerprint, 2)).status, 409)
+      deps.cfg.terminal = true
+      assert.match(d.options.find((o: { n: number }) => o.n === 2).label, /brief/)
+      if (!session) {
+        pid = 43
+        assert.equal((await send(d.fingerprint, 2)).status, 409)
+        pid = 42
+        currentSession = CODEX_SESSION
+        assert.equal((await send(d.fingerprint, 2)).status, 409)
+        currentSession = null
+      }
+      currentTerminal = 'term_2'
+      assert.equal((await send(d.fingerprint, 2)).status, 409)
+      currentTerminal = terminal
+      visible = trust
+      assert.equal((await send(d.fingerprint, 2)).status, 409)
+      const folder = await detail()
+      assert.ok(folder, 'actionable folder trust')
+      assert.ok(folder.body.join(' ').includes(cwd))
+      visible = update
+      assert.equal((await send(folder.fingerprint, 1)).status, 409)
+      assert.deepEqual(keys, [])
+      const fresh = await detail()
+      assert.ok(fresh)
+      assert.notEqual(fresh.fingerprint, d.fingerprint)
+      assert.equal((await send(d.fingerprint, 2)).status, 409)
+      assert.deepEqual(keys, [])
+      const result = await send(fresh.fingerprint, 2)
+      assert.match((await result.json()).error, /unknown/i)
+      assert.equal((await send(fresh.fingerprint, 2)).status, 409)
+      assert.deepEqual(keys, [['agent', 'send-keys', pane, 'esc']])
+      assert.equal(await detail(), null)
+      // A missed identity check leaves the screen visible, but cannot rearm Skip.
+      currentTerminal = 'unverified'
+      assert.equal(await detail(), null)
+      currentTerminal = terminal
+      assert.equal(await detail(), null)
+      assert.equal((await send(fresh.fingerprint, 2)).status, 409)
+      visible = trust
+      const changed = await detail()
+      assert.ok(changed)
+      assert.notEqual(changed.fingerprint, fresh.fingerprint)
+      assert.equal((await send(fresh.fingerprint, 1)).status, 409)
+      assert.deepEqual(keys, [['agent', 'send-keys', pane, 'esc']])
+    } finally {
+      exec.mockRestore()
+      setLanguage(previousLanguage)
+    }
+  }, 30000)
+}
+
+test('Codex startup /permit never forwards an offline choice or a disabled terminal choice', async () => {
+  const { dispatch } = await import('../../src/server/http.ts')
+  const { createNodeProxy } = await import('../../src/server/routes/node-proxy.ts')
+  const { normalizeConfig } = await import('../../src/core/categories.ts')
+  const cfg = normalizeConfig({
+    categories: [],
+    wakeUrl: null,
+    nodes: { devices: { lab: { link: { kind: 'direct', url: 'http://127.0.0.1:45001' } } } },
+  })
+  let online = false
+  let forwarded = 0
+  let local = 0
+  const link = {
+    state: () => ({ state: online ? 'online' : 'offline', since: 0, heardAt: null }),
+    onState: () => () => {},
+    fetch: async () => {
+      forwarded++
+      return new Response()
+    },
+  } as unknown as Link
+  const proxy = createNodeProxy({
+    cfg,
+    links: { link: id => (id === 'lab' ? link : null), onChange: () => () => {} },
+    find: () => undefined,
+    own: () => [],
+    remote: () => [],
+    local: [],
+  })
+  const url = new URL('http://127.0.0.1:12345/api/session/%40lab%3Apane-p-new/permit')
+  const send = () =>
+    dispatch(
+      [
+        proxy.route,
+        {
+          method: 'POST',
+          path: /^\//,
+          handle: () => {
+            local++
+            return new Response()
+          },
+        },
+      ],
+      new Request(url, {
+        method: 'POST',
+        headers: { 'x-board': '1', 'content-type': 'application/json' },
+        body: JSON.stringify({ session: null, fingerprint: 'startup:fixture', option: 2 }),
+      }),
+      url,
+      decodeURIComponent(url.pathname),
+      { port: 12345, token: 'fixture', stale: () => false },
+    )
+  const response = await send()
+  assert.equal(response.status, 503)
+  assert.deepEqual(await response.json(), { error: 'node-offline', device: 'lab' })
+  online = true
+  cfg.terminal = false
+  assert.equal((await send()).status, 404)
+  assert.equal(forwarded, 0)
+  assert.equal(local, 0)
+})
+
+test('startup choices invalidate on screen, identity or policy changes and never replay', async () => {
+  const cwd = '/tmp/Example 100% мир'
+  const it = {
+    key: 'pane-p1',
+    agent: 'codex',
+    session: null,
+    pane: 'p1',
+    terminal: 'term_1',
+    codexRun: '42@term_1',
+    cwd,
+    name: 'Fixture',
+  } as Item
+  const update = screen('codex-update')
+  const trust = codexTrustScreen(cwd, { ansi: false })
+  let briefRuns = 0
+  let visible = update
+  let identity: string | null = 'fixture'
+  const keys: string[] = []
+  const io = {
+    read: async () => visible,
+    quiet: async (choose: () => Promise<string | null>) => {
+      const key = await choose()
+      if (!key) return false
+      keys.push(key)
+      if (visible === update && key === 'esc') briefRuns++
+      return true
+    },
+    identity: async () => identity,
+  }
+  const show = () => answers.startupPrompt(it, visible, io)
+  const send = (fingerprint: string, option: number, enabled = true) =>
+    answers.answerStartup(it, fingerprint, option, () => enabled, io)
+  const d = await show()
+  assert.ok(d)
+  visible = trust
+  assert.equal((await send(d.fingerprint, 2)).ok, false)
+  const folder = await show()
+  assert.ok(folder)
+  assert.ok(folder.body.includes(cwd))
+  identity = 'another terminal'
+  assert.equal((await send(folder.fingerprint, 1)).ok, false)
+  identity = null
+  assert.equal(await show(), null)
+  identity = 'fixture'
+  visible = update
+  const fresh = await show()
+  assert.ok(fresh)
+  await send(fresh.fingerprint, 2, false)
+  await send(fresh.fingerprint, 3)
+  for (const changed of [
+    { device: 'remote' },
+    { pane: 'other' },
+    { session: CODEX_SESSION },
+    { codexRun: '43@term_1' },
+  ]) {
+    await answers.answerStartup({ ...it, ...changed }, fresh.fingerprint, 2, () => true, io)
+  }
+  await answers.answerStartup(it, fresh.fingerprint, 2, () => true, {
+    ...io,
+    quiet: async choose => {
+      visible = trust
+      return io.quiet(choose)
+    },
+  })
+  visible = update
+  assert.deepEqual(keys, [])
+  assert.equal(briefRuns, 0)
+  const next = await show()
+  assert.ok(next)
+  await Promise.all([send(next.fingerprint, 2), send(next.fingerprint, 2)])
+  await send(next.fingerprint, 2)
+  assert.deepEqual(keys, ['esc'])
+  assert.equal(briefRuns, 1)
+  // A client using whatever token it sees after recovery must not send a second Esc.
+  identity = null
+  assert.equal(await show(), null)
+  identity = 'fixture'
+  const retry = await show()
+  if (retry) await send(retry.fingerprint, 2)
+  assert.deepEqual(keys, ['esc'])
+  assert.equal(retry, null)
+  assert.equal(await show(), null)
+  visible = trust
+  const yes = await show()
+  assert.ok(yes)
+  assert.notEqual(yes.fingerprint, next.fingerprint)
+  await send(next.fingerprint, 1)
+  assert.deepEqual(keys, ['esc'])
+  const result = await send(yes.fingerprint, 1)
+  assert.ok(!result.ok && result.stopped && result.error)
+  assert.deepEqual(keys, ['esc', 'enter'])
+  for (visible of [
+    trust.replace(cwd, '/wrong'),
+    `${update}\nHooks need review`,
+    'Hooks need review\n› 1. Review hooks',
+    update.replace('2. Skip', '2. Other'),
+  ])
+    assert.equal(await show(), null)
+})
+
+test('Codex startup stays preview-only across unreadable screens and reconnects until a verified change', async () => {
+  const cwd = '/tmp/fixture'
+  const it = {
+    key: 'pane-reconnect',
+    agent: 'codex',
+    pane: 'reconnect',
+    terminal: 'term',
+    cwd,
+    name: 'Fixture',
+  } as Item
+  const update = screen('codex-update')
+  const trust = codexTrustScreen(cwd, { ansi: false })
+  let id: string | null = 'before'
+  let visible = update
+  const keys: string[] = []
+  const io = {
+    identity: async () => id,
+    read: async () => visible,
+    quiet: async (choose: () => Promise<string | null>) => {
+      const key = await choose()
+      if (!key) return false
+      keys.push(key)
+      return true
+    },
+  }
+  const show = (text = visible) => answers.startupPrompt(it, text, io)
+  const send = (token: string, n: number) => answers.answerStartup(it, token, n, () => true, io)
+  const first = await show()
+  assert.ok(first)
+  await send(first.fingerprint, 2)
+  id = 'reconnected'
+  assert.equal(await show(), null)
+  assert.equal(await show(''), null)
+  assert.equal(await show(trust), null) // A second read still shows the update.
+  id = null
+  visible = trust
+  assert.equal(await show(), null)
+  // The target vanishes between the two matching reads of the trust dialog.
+  let checks = 0
+  const unstable = await answers.startupPrompt(it, trust, {
+    ...io,
+    identity: async () => (++checks === 1 ? 'briefly online' : null),
+  })
+  assert.equal(unstable, null)
+  visible = update.trim()
+  id = 'restored'
+  assert.equal(await show(), null)
+  await send(first.fingerprint, 2)
+  assert.deepEqual(keys, ['esc'])
+  visible = trust
+  const second = await show()
+  assert.ok(second)
+  await send(first.fingerprint, 1)
+  assert.deepEqual(keys, ['esc'])
+  await send(second.fingerprint, 1)
+  assert.deepEqual(keys, ['esc', 'enter'])
+  visible = codexTrustScreen(cwd, { ansi: false, selected: 'no' })
+  assert.equal(await show(), null)
+})
+
+test('only the node that saw the startup process register can associate a new session with its warning', async () => {
+  const { rememberStartup, registeredStartup } = await import('../../src/services/startup-run.ts')
+  const lookup = async () => ({ session: 's1', run: '42,51@t1' })
+  rememberStartup('pA', 't1', '42@t1')
+  assert.equal(await registeredStartup('pA', 't2', 's1', lookup), undefined)
+  assert.equal(await registeredStartup('pA', 't1', 's2', lookup), undefined)
+  assert.equal(await registeredStartup('pA', 't1', 's1', lookup), '42@t1')
+  assert.equal(await registeredStartup('pA', 't1', 's2', lookup), undefined)
+  rememberStartup('pA', 't1', '55@t1')
+  assert.equal(await registeredStartup('pA', 't1', 's1', lookup), undefined)
+})

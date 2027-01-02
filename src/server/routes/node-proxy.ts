@@ -425,6 +425,11 @@ export function createNodeProxy(app: NodeProxyApp): NodeProxy {
         req,
       )
     }
+    if (p.area === 'session' && p.rest === '/permit' && req.method === 'POST' && !terminalOn(app.cfg)) {
+      const body = await ctx.rawBody()
+      if (isRecord(body) && typeof body.fingerprint === 'string' && body.fingerprint.startsWith('startup:'))
+        return json(404, { error: t('term.off') })
+    }
     const termOrder = p.area === 'term' ? req.headers.get('x-term-order') : null
     const browserOrder = p.area === 'browser' ? req.headers.get('x-browser-order') : null
     const init: RequestInit =

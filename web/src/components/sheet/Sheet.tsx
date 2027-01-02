@@ -22,6 +22,7 @@ import { useGoToSession } from '../../hooks/useGoToSession.ts'
 import type { HelpersUi } from '../../hooks/useHelpers.ts'
 import { useKeepFocus } from '../../hooks/useKeepFocus.ts'
 import { type OpenLaunch, useNewSession } from '../../hooks/useNewSession.ts'
+import type { Questions } from '../../hooks/useQuestions.ts'
 import { useSessionActions } from '../../hooks/useSessionActions.ts'
 import { type DetailSnapshot, useSessionDetail } from '../../hooks/useSessionDetail.ts'
 import { useSheetDensity } from '../../hooks/useSheetDensity.ts'
@@ -70,6 +71,7 @@ import type { ThreadLinks } from './ThreadLinks.tsx'
 
 /** What later tasks hand the sheet. */
 export interface SheetSlots {
+  startupWarning?: Questions['startupWarning'] | undefined
   /**
    * The question form or permission prompt the session waits on, drawn in #sheet-question in place
    * of what it asks (the terminal's screen then folds away under it); nothing when it has none (25c).
@@ -293,6 +295,7 @@ export function Sheet(slots: SheetSlots) {
         item={shown.item}
         detail={detail.value}
         form={form}
+        startupWarning={slots.startupWarning}
         composer={composer}
         bodyRef={body}
         onBodyScroll={() => body.current && scroll.scrolled(body.current)}
@@ -320,6 +323,7 @@ export interface SheetLinks {
 }
 
 export interface SheetViewProps {
+  startupWarning?: Questions['startupWarning'] | undefined
   /** The open session; null once the sheet closed (it keeps showing `item`). */
   open: string | null
   item: Item | null
@@ -381,6 +385,11 @@ export function SheetView(props: SheetViewProps) {
     t,
   )
   const hasForm = form !== null && form !== undefined && form !== false
+  const warning = item && open === item.key && !missing ? props.startupWarning?.(item) : null
+  const dialog = detail.data?.dialog
+  // The original form has its own QaStatus until the next detail removes it.
+  const showWarning =
+    warning && !(hasForm && dialog?.kind === 'permission' && dialog.fingerprint === warning.fingerprint)
   const asking = !hasForm && item?.column === 'me'
   // The question a turn ended with is answered in its own block (#1633).
   const reply =
@@ -403,7 +412,15 @@ export function SheetView(props: SheetViewProps) {
     ) : null
   return (
     <>
-      <div className="sheet-question" id="sheet-question" hidden={!hasForm && !asking}>
+      <div className="sheet-question" id="sheet-question" hidden={!hasForm && !asking && !showWarning}>
+        {showWarning && (
+          <div className="qa-status error" role="alert">
+            <span>{t('qa.unknown')}</span>
+            <button type="button" className="button" onClick={warning.dismiss}>
+              {t('error.close')}
+            </button>
+          </div>
+        )}
         {hasForm
           ? form
           : asking &&
@@ -450,6 +467,11 @@ export function SheetView(props: SheetViewProps) {
                 {t('detail.retry')}
               </button>
             </div>
+            {asking && item.agent === 'codex' && item.status === 'blocked' && (
+              <p className="qa-text">
+                {t('qa.preview', { device: item.device || t('mokupilot.mode.local'), pane: item.pane ?? item.name })}
+              </p>
+            )}
             <Screen screen={detail.data?.screen ?? ''} form={hasForm} asking={asking} />
             {/* Decisions (#487): the session's closed questions, while the board has them on. */}
             {data?.decisions && <DecisionRecord item={item} />}

@@ -737,6 +737,7 @@ export function App() {
             onMode: reminders.mode,
             onMore: () => openSchedule(ui.open),
           },
+          startupWarning: questions.startupWarning,
           question: (item, detail) => {
             const asked = questions.mount(item, detail) && <SheetQuestion questions={questions} />
             // a secret the session waits for (#273) comes first: it holds the session until filled in

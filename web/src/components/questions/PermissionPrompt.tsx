@@ -20,7 +20,8 @@ export function PermissionPrompt({ shown, form, canMutate, on = { click() {} } }
   const t = useT()
   const d = shown.dialog
   const body = d.body.join('\n').trim()
-  const locked = formLocked(form, canMutate)
+  const startup = d.fingerprint.startsWith('startup:')
+  const locked = formLocked(form, canMutate) || (startup && form.stopped)
   const pi = d.kind === 'select'
   return (
     <div
@@ -28,11 +29,25 @@ export function PermissionPrompt({ shown, form, canMutate, on = { click() {} } }
       aria-busy={form.status === 'sending'}
     >
       <b>{t(pi ? 'why.select' : 'why.permission')}</b>
+      {startup && (
+        <p>
+          {shown.it.device || t('mokupilot.mode.local')} · Herdr {shown.it.pane}
+        </p>
+      )}
       {d.cut && <div className="perm-more">{t(pi ? 'qa.cut' : 'qa.perm.cut')}</div>}
       {d.title && <div className="perm-title">{d.title}</div>}
       {body && <pre className="perm-body">{body}</pre>}
       {d.more ? <div className="perm-more">{t('qa.perm.more', { n: d.more })}</div> : null}
-      {!pi && <p className="qa-text">{d.prompt}</p>}
+      {!pi && (
+        <p className="qa-text">
+          {startup && !canMutate
+            ? t('qa.preview', {
+                device: shown.it.device || t('mokupilot.mode.local'),
+                pane: shown.it.pane ?? shown.it.name,
+              })
+            : d.prompt}
+        </p>
+      )}
       <div className="qa-opts">
         {d.options.map(o => {
           const chosen = form.chosen === o.n
@@ -46,7 +61,7 @@ export function PermissionPrompt({ shown, form, canMutate, on = { click() {} } }
               data-perm={o.n}
               data-focus-id={`p.${o.n}`}
               disabled={locked}
-              onClick={() => on.click({ kind: 'permit', n: o.n })}
+              onClick={() => on.click({ kind: 'permit', n: o.n, fingerprint: d.fingerprint })}
             >
               <span className="qa-n" aria-hidden="true">
                 {o.n}

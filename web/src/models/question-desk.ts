@@ -42,6 +42,7 @@ export interface DeskDeps {
   canMutate(): boolean
   act(key: string, action: 'answer' | 'permit', body: Record<string, unknown>): Promise<AnswerResult>
   toast(text: string, error?: boolean): void
+  startupUnknown?(item: Item, fingerprint: string): void
   focusSession(key: string): void
   /** A control of the form takes the focus: the own answer of question `q`, or option `n` of it. */
   focus(target: { q: number; n: DigitTarget }): void
@@ -60,7 +61,7 @@ export interface FormView {
 export type FormClick =
   | { kind: 'focus' }
   | { kind: 'send' }
-  | { kind: 'permit'; n: number }
+  | { kind: 'permit'; n: number; fingerprint?: string }
   /** pi's text input: what is typed goes. */
   | { kind: 'reply' }
   | { kind: 'option'; q: number; n: number }
@@ -209,7 +210,7 @@ export function questionDesk(deps: DeskDeps): QuestionDesk {
     if (s?.kind !== 'permission' || !deps.canMutate()) return
     const f = forms.get(s.key)
     const o = s.dialog.options.find(x => x.n === n)
-    if (!f || !o || formBusy(f)) return
+    if (!f || !o || formBusy(f) || (s.dialog.fingerprint.startsWith('startup:') && f.stopped)) return
     Object.assign(f, { status: 'sending', error: '', stopped: false, screen: '', chosen: n })
     deps.changed()
     const r = await deps.act(s.it.key, 'permit', {
@@ -217,6 +218,14 @@ export function questionDesk(deps: DeskDeps): QuestionDesk {
       fingerprint: s.dialog.fingerprint,
       option: n,
     })
+    // Detail can retire this form before the reply arrives. Keep the warning on
+    // the original sheet, and never toast it over a different session.
+    if (!r.ok && (r.stopped || r.lost) && s.dialog.fingerprint.startsWith('startup:') && deps.startupUnknown) {
+      Object.assign(f, { status: 'error', stopped: true, error: deps.t()('qa.unknown') })
+      deps.startupUnknown(s.it, s.dialog.fingerprint)
+      deps.changed()
+      return
+    }
     finish(s, f, r, () => deps.t()('qa.permDone', { name: s.it.name, choice: o.label }))
   }
 
@@ -267,7 +276,11 @@ export function questionDesk(deps: DeskDeps): QuestionDesk {
       }
       if (settling()) return
       if (target.kind === 'send') return void sendQuestions()
-      if (target.kind === 'permit') return void sendPermission(target.n)
+      if (target.kind === 'permit') {
+        if (target.fingerprint && (shown?.kind !== 'permission' || shown.dialog.fingerprint !== target.fingerprint))
+          return
+        return void sendPermission(target.n)
+      }
       if (target.kind === 'reply') return void sendText()
       if (target.kind === 'option') return pick(target.q, target.n)
       // A click into the own answer's field types; a click beside it picks it.
@@ -317,7 +330,7 @@ export function questionDesk(deps: DeskDeps): QuestionDesk {
       // pi's text input takes digits as text, in its field only.
       if (shown.kind === 'input') return false
       if (shown.kind === 'permission') {
-        if (!shown.dialog.options.some(o => o.n === d)) return false
+        if (shown.dialog.fingerprint.startsWith('startup:') || !shown.dialog.options.some(o => o.n === d)) return false
         void sendPermission(d)
         return true
       }

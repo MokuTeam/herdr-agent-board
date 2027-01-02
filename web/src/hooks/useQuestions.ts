@@ -6,6 +6,7 @@
 import { useCallback, useState, useSyncExternalStore } from 'react'
 import type { Item } from '../../../src/core/types.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
+import { nodeOffline } from '../models/devices.ts'
 import { digitFocus, type FormView, type QuestionDesk, questionDesk } from '../models/question-desk.ts'
 import type { DialogDetail } from '../models/questions.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
@@ -16,6 +17,7 @@ import { useSessionActions } from './useSessionActions.ts'
 
 export interface Questions {
   desk: QuestionDesk
+  startupWarning(item: Item): { fingerprint: string; dismiss(): void } | null
   /** Counts the desk's changes: its form draws again on each. */
   version: Store<number>
   /** The sheet draws `item`: its form, or null when it has none. */
@@ -24,11 +26,37 @@ export interface Questions {
   pickOption(e: KeyboardEvent): boolean
 }
 
+// A pane key can outlive a Codex process that never reported a session.
+const startupTarget = (it: Item) => {
+  const run = it.session ? it.startupRun : it.codexRun
+  const localKey = it.session || `pane-${it.pane}`
+  if (run && it.terminal && it.pane && (it.key === localKey || (it.device && it.key === `@${it.device}:${localKey}`)))
+    return JSON.stringify([it.device, it.pane, it.terminal, run])
+  return JSON.stringify([it.device, it.key, it.session, it.pane, it.terminal, it.codexRun])
+}
+
 export function useQuestions(): Questions {
   const t = useT()
   const board = useBoardContext()
   const actions = useSessionActions()
   const latest = useLatest({ t, board, actions })
+  const [warnings, setWarnings] = useState(() => new Map<string, string>())
+  const startupWarning: Questions['startupWarning'] = item => {
+    if (item.agent !== 'codex' || !warnings.size) return null
+    const key = startupTarget(item)
+    const fingerprint = warnings.get(key)
+    if (!fingerprint) return null
+    return {
+      fingerprint,
+      dismiss: () =>
+        setWarnings(previous => {
+          if (previous.get(key) !== fingerprint) return previous
+          const next = new Map(previous)
+          next.delete(key)
+          return next
+        }),
+    }
+  }
   const [version] = useState(() => new Store(0))
   const [desk] = useState(() =>
     questionDesk({
@@ -37,6 +65,8 @@ export function useQuestions(): Questions {
       t: () => latest.current.t,
       canMutate: () => latest.current.board.canMutate,
       act: (key, action, body) => latest.current.actions.act(key, action, body),
+      startupUnknown: (item, fingerprint) =>
+        setWarnings(previous => new Map(previous).set(startupTarget(item), fingerprint)),
       toast: (text, error) => latest.current.board.toast(text, error),
       focusSession: key => void latest.current.actions.focusSession(key),
       focus: ({ q, n }) =>
@@ -53,7 +83,17 @@ export function useQuestions(): Questions {
   // An own answer typed for a session not on show, or with the sheet closed, is only in the desk (#451).
   const unsent = () => desk.unsent(board.data?.items ?? [])
   useHoldReload(useSyncExternalStore(version.subscribe, unsent, unsent))
-  const mount = useCallback((item: Item, detail: DialogDetail | null) => desk.mount(item, detail), [desk])
+  const mount = useCallback(
+    (item: Item, detail: DialogDetail | null) => {
+      const d = detail?.dialog
+      const hide =
+        d?.kind === 'permission' &&
+        d.fingerprint.startsWith('startup:') &&
+        (board.data?.terminal === false || nodeOffline(item, board.data?.devices))
+      return desk.mount(item, hide ? null : detail)
+    },
+    [desk, board.data],
+  )
   const pickOption = useCallback((e: KeyboardEvent) => desk.key(e, digitFocus(document.activeElement)), [desk])
-  return { desk, version, mount, pickOption }
+  return { desk, version, mount, pickOption, startupWarning }
 }

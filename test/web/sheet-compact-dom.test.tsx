@@ -653,3 +653,129 @@ test('a flow outside the sheet that needs the fold has it opened for that sessio
   expect(details.hasAttribute('data-folded')).toBe(true)
   expect(kept(DENSITY_KEYS.phone)).toBe('compact')
 })
+
+for (const late of [false, true]) {
+  test(`Codex startup outcome stays on its sheet after detail removes the form (reply ${late ? 'after switch' : 'before refresh'})`, async () => {
+    const { useQuestions } = await import('../../web/src/hooks/useQuestions.ts')
+    const { SheetQuestion } = await import('../../web/src/components/questions/SheetQuestion.tsx')
+    const { SETTLE_MS } = await import('../../web/src/models/question-desk.ts')
+    const { translator } = await import('../../src/core/i18n/translator.ts')
+    const warning = translator('en')('qa.unknown')
+    const target = support.item({
+      key: 'pane-w1:p1',
+      pane: 'w1:p1',
+      session: null,
+      codexRun: '42@term-A',
+      agent: 'codex',
+      terminal: 'term-A',
+      column: 'me',
+      status: 'blocked',
+    })
+    const prompt = {
+      kind: 'permission' as const,
+      title: 'Codex update',
+      body: ['0.178.0 → 0.179.0'],
+      more: 0,
+      prompt: 'Choose',
+      options: [{ n: 2, label: 'Skip once' }],
+      fingerprint: 'startup:fixture',
+    }
+    function Card({ it, detail }: { it: Item; detail: DetailSnapshot }) {
+      const questions = useQuestions()
+      const form = questions.mount(it, detail.data) && <SheetQuestion questions={questions} />
+      return (
+        <SheetView
+          open={it.key}
+          item={it}
+          detail={detail}
+          form={form}
+          startupWarning={questions.startupWarning}
+          composer={sheetScene.composerOf({ open: it.key })}
+        />
+      )
+    }
+    const root = createRoot(need('#root'))
+    mounted.push(async () => act(async () => root.unmount()))
+    const requests: unknown[] = []
+    const toasts: string[] = []
+    const reply = Promise.withResolvers<Response>()
+    const respond = () => reply.resolve(Response.json({ ok: false, stopped: true, error: warning }, { status: 409 }))
+    const realFetch = globalThis.fetch
+    globalThis.fetch = (async (url: string, init: RequestInit) => {
+      requests.push([url, JSON.parse(String(init.body))])
+      return reply.promise
+    }) as typeof fetch
+    const draw = (it: Item, show = false) => {
+      const detail = withHelpers(it)
+      if (detail.data) detail.data.dialog = show ? prompt : null
+      const value = support.board({
+        data: support.payload({ items: [it] }),
+        ui: { open: it.key },
+        toast: text => toasts.push(text),
+      })
+      return act(async () =>
+        root.render(
+          <I18nProvider lang="en">
+            <BoardContext.Provider value={value}>
+              <Card it={it} detail={detail} />
+            </BoardContext.Provider>
+          </I18nProvider>,
+        ),
+      )
+    }
+    try {
+      if (!late) respond()
+      await draw(target, true)
+      await new Promise(resolve => setTimeout(resolve, SETTLE_MS + 20))
+      await clickOn(need('[data-perm="2"]'))
+      expect(requests).toEqual([
+        ['/api/session/pane-w1%3Ap1/permit', { session: target.session, fingerprint: prompt.fingerprint, option: 2 }],
+      ])
+      if (late) {
+        await draw({ ...target, session: 'other' })
+        await act(async () => respond())
+        expect(need('#root').textContent).not.toContain(warning)
+      } else {
+        expect(need('#root').textContent).toContain(warning)
+        expect(need('[data-perm="2"]').hasAttribute('disabled')).toBe(true)
+      }
+      await draw(target)
+      expect(q('[data-perm]')).toBeNull()
+      expect(q('#sheet-question .qa')).toBeNull()
+      expect(need('#root').textContent).toContain(warning)
+      const alert = need('[role="alert"]')
+      expect(alert.textContent).toContain(warning)
+      expect(alert.closest('[hidden]')).toBeNull()
+      await draw({ ...target, status: 'working', column: 'work' })
+      expect(need('#root').textContent).toContain(warning)
+      for (const change of [{ session: 'other' }, { device: 'lab' }, { terminal: 'term-B' }, { key: 'other' }]) {
+        await draw({ ...target, ...change })
+        expect(need('#root').textContent).not.toContain(warning)
+      }
+      await draw(target)
+      const { codexRun, ...rest } = target
+      const registered = { ...rest, key: 'registered', session: 'registered' }
+      await draw(registered)
+      expect(need('#root').textContent).not.toContain(warning)
+      const same = { ...registered, startupRun: codexRun ?? '' }
+      for (const change of [
+        { startupRun: '43@term-A' },
+        { device: 'lab' },
+        { terminal: 'term-B' },
+        { pane: 'w1:p2' },
+      ]) {
+        await draw({ ...same, ...change })
+        expect(need('#root').textContent).not.toContain(warning)
+      }
+      await draw(same)
+      expect(need('#root').textContent).toContain(warning)
+      await clickOn(need('#sheet-question [role="alert"] button'))
+      await draw(target)
+      expect(need('#root').textContent).not.toContain(warning)
+      expect(toasts).toEqual([])
+      expect(requests).toHaveLength(1)
+    } finally {
+      globalThis.fetch = realFetch
+    }
+  })
+}

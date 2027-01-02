@@ -8,12 +8,13 @@
 
 import { createHash } from 'node:crypto'
 import { readCard } from '../adapters/cards.ts'
-import { agentGet, herdr, herdrText } from '../adapters/herdr.ts'
+import { agentGet, codexIn, herdr, herdrText, quietPaneInput } from '../adapters/herdr.ts'
 import { isRecord } from '../adapters/json-store.ts'
 import { CODEX_AGENT, isCodexItem } from '../core/codex.ts'
 import { inputDraft } from '../core/dialogs/input-box.ts'
 import { piAbove, piEditor } from '../core/dialogs/pi-dialogs.ts'
 import type { FormQuestion } from '../core/dialogs/question-form.ts'
+import type { PublicDialog } from '../core/dialogs/questions.ts'
 import {
   type AnswerPick,
   answerText,
@@ -34,11 +35,13 @@ import {
   tooTall,
   typedOther,
 } from '../core/dialogs/questions.ts'
+import { trustFor } from '../core/dialogs/trust.ts'
 import { answeredIn, waitingTool } from '../core/held-question.ts'
 import { t } from '../core/lang.ts'
 import { isPiItem, PI_AGENT } from '../core/pi.ts'
 import type { Item } from '../core/types.ts'
 import type { Deps } from './deps.ts'
+import { rememberStartup } from './startup-run.ts'
 
 /** Reading and typing in one pane. */
 export interface PaneIO {
@@ -714,7 +717,7 @@ export async function answerPermission(
 }
 
 /** Herdr's terminal and state transition identify this request even before Codex reports a session ID. */
-export async function codexApprovalIdentity(item: Item): Promise<string | null> {
+export async function codexApprovalIdentity(item: Item, terminal?: string): Promise<string | null> {
   if (!item.pane || item.sleeping) return null
   try {
     const result = await herdr(['agent', 'get', item.pane], 5000)
@@ -724,6 +727,7 @@ export async function codexApprovalIdentity(item: Item): Promise<string | null> 
       agent.agent !== CODEX_AGENT ||
       agent.agent_status !== 'blocked' ||
       typeof agent.terminal_id !== 'string' ||
+      (terminal !== undefined && agent.terminal_id !== terminal) ||
       !Number.isSafeInteger(agent.state_change_seq)
     )
       return null
@@ -766,4 +770,159 @@ export async function driveCodexPermission(
   } catch (err) {
     return err instanceof Stop ? stopped(err, seen) : broken(err, seen)
   }
+}
+
+// Startup choices are deliberately separate from command approvals. Only a single
+// key with a known meaning on this exact screen can be offered.
+function startupChoices(screen: string, cwd: string) {
+  const trust = trustFor(screen, CODEX_AGENT, cwd)
+  if (
+    trust?.selected &&
+    (trust.openedFrom ?? trust.folder) === cwd &&
+    screen.split(/\r?\n/).some(line => line.trim() === trust.folder) &&
+    screen.trimStart().startsWith('Folder access') &&
+    /2\. Quit\s+enter continue · esc quit\s*$/.test(screen)
+  ) {
+    return {
+      target: codexApprovalFingerprint(trust.scope ?? 'folder', trust.folder),
+      title: trust.scope === 'repository' ? t('qa.repo') : t('qa.folder'),
+      body: [trust.folder],
+      options: [...(trust.selected === 'yes' ? [{ n: 1, label: t('qa.trust') }] : []), { n: 2, label: t('qa.quit') }],
+    }
+  }
+  const lines = screen
+    .split(/\r?\n/)
+    .map(l => l.trim())
+    .filter(Boolean)
+  const [version, notes, install, skip, later, footer] = lines
+  if (
+    lines.length !== 6 ||
+    !version ||
+    !/^Update available · \d+\.\d+\.\d+ → \d+\.\d+\.\d+$/.test(version) ||
+    notes !== 'Release notes: https://github.com/openai/codex/releases/latest' ||
+    install !== '› 1. Update now (runs `npm install -g @openai/codex`)' ||
+    skip !== '2. Skip' ||
+    later !== '3. Skip until next version' ||
+    footer !== 'enter continue · esc skip'
+  )
+    return null
+  return {
+    target: codexApprovalFingerprint('update', version),
+    title: t('qa.update'),
+    body: [version, 'npm install -g @openai/codex'],
+    options: [
+      { n: 1, label: t('qa.install') },
+      { n: 2, label: t('qa.skip') },
+    ],
+  }
+}
+
+function startupIO(item: Item) {
+  return {
+    read: paneIO(item.pane ?? '').read,
+    quiet: (choose: () => Promise<string | null>) =>
+      quietPaneInput(item.pane ?? '', async () => {
+        const key = await choose()
+        return key && item.pane ? ['agent', 'send-keys', item.pane, key] : null
+      }),
+    identity: async () => {
+      if (!item.pane || !item.terminal || item.unnamed) return null
+      if (!item.session) {
+        if (!item.codexRun) return null
+        const current = await codexIn(item.pane)
+        if (current?.run !== item.codexRun || current.session) return null
+      }
+      return codexApprovalIdentity(item, item.terminal)
+    },
+  }
+}
+type StartupIO = Pick<ReturnType<typeof startupIO>, 'read' | 'quiet' | 'identity'>
+// One token per pane on the serving node. Never reissue a consumed choice
+// while the same prompt remains visible, even after an uncertain send.
+const prompts = new Map<string, { digest: string; target: string; token: string; used: boolean; at: number }>()
+const startupDigest = (item: Item, id: string, text: string) =>
+  codexApprovalFingerprint(
+    JSON.stringify([item.key, item.session, item.device, item.pane, item.terminal, item.codexRun, item.cwd, id]),
+    text,
+  )
+
+export async function startupPrompt(
+  item: Item,
+  text: string,
+  io: StartupIO = startupIO(item),
+): Promise<Extract<PublicDialog, { kind: 'permission' }> | null> {
+  if (!item.pane || !isCodexItem(item)) return null
+  let entry = prompts.get(item.pane)
+  const choices = startupChoices(text, item.cwd)
+  const id = choices && (await io.identity())
+  if (!choices || !id || (await io.read()) !== text) {
+    // Invalidate a pending click, but an unreadable pane cannot prove a new dialog.
+    if (entry && !entry.used && prompts.get(item.pane) === entry) prompts.delete(item.pane)
+    return null
+  }
+  const { target, ...display } = choices
+  // A reconnect can change Herdr's identity and a redraw can move the cursor.
+  // Only a different verified update or trust target releases a consumed choice.
+  if (entry?.used && (entry.target === target || (await io.identity()) !== id)) return null
+  if (prompts.get(item.pane) !== entry) return null
+  const digest = startupDigest(item, id, text)
+  if (entry?.digest !== digest) {
+    if (!entry && prompts.size >= 1024) {
+      const pending = prompts.entries().find(([, prompt]) => !prompt.used)
+      if (!pending) return null
+      prompts.delete(pending[0])
+    }
+    entry = { digest, target, token: `startup:${crypto.randomUUID()}`, used: false, at: Date.now() }
+    prompts.set(item.pane, entry)
+  }
+  entry.at = Date.now()
+  return { kind: 'permission', ...display, more: 0, prompt: t('qa.startup'), fingerprint: entry.token }
+}
+
+export async function answerStartup(
+  item: Item,
+  token: string,
+  n: unknown,
+  enabled: () => boolean,
+  io: StartupIO = startupIO(item),
+): Promise<AnswerResult> {
+  const changed = { ok: false as const, error: t('err.qa.changed', { name: item.name }) }
+  const entry = item.pane && prompts.get(item.pane)
+  if (
+    !entry ||
+    !isCodexItem(item) ||
+    !enabled() ||
+    entry.used ||
+    entry.token !== token ||
+    Date.now() - entry.at > 60000
+  )
+    return changed
+  let attempted = false
+  try {
+    const id = await io.identity()
+    if (!id) return changed
+    const text = await io.read()
+    if (startupDigest(item, id, text) !== entry.digest || !startupChoices(text, item.cwd)?.options.some(o => o.n === n))
+      return changed
+    const sent = await io.quiet(async () => {
+      if (
+        (await io.identity()) !== id ||
+        (await io.read()) !== text ||
+        !enabled() ||
+        entry.used ||
+        prompts.get(item.pane ?? '') !== entry
+      )
+        return null
+      entry.used = true
+      if (!item.session && item.pane && item.terminal && item.codexRun)
+        rememberStartup(item.pane, item.terminal, item.codexRun)
+      attempted = true
+      return n === 2 ? 'esc' : 'enter'
+    })
+    if (!sent) return changed
+  } catch {
+    if (!attempted) return changed
+  }
+  // Herdr acknowledges delivery, not whether an install or trust change succeeded.
+  return { ok: false, stopped: true, error: t('qa.unknown') }
 }

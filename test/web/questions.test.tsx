@@ -484,3 +484,32 @@ test('the form in the sheet, with the terminal screen folded away under it', () 
   })
   expect(reactSheet).toBe(oldSheet)
 })
+
+test('Codex startup warns about a queued brief, requires an explicit click and respects read-only', async () => {
+  const ui = new NewQuestions({ canMutate: false })
+  const it = { ...held, agent: 'codex', device: 'lab', pane: 'p1' }
+  const dialog: PublicDialog = {
+    kind: 'permission',
+    title: 'Codex update',
+    body: ['0.178.0 → 0.179.0'],
+    more: 0,
+    prompt: 'Choose',
+    options: [{ n: 2, label: 'Skip once' }],
+    fingerprint: 'startup:example',
+  }
+  ui.mount(it, onScreen(dialog, it))
+  const html = serializeNodes(ui.markup())
+  expect(html).toContain('lab')
+  expect(html).toContain('Read-only snapshot')
+  expect(html).toContain('disabled')
+  ui.clock += 600
+  await ui.click({ kind: 'permit', n: 2 })
+  ui.canMutate = true
+  await ui.click({ kind: 'permit', n: 2, fingerprint: 'startup:old' })
+  await ui.key('Escape')
+  await ui.key('2')
+  expect(ui.posted).toEqual([])
+  await ui.click({ kind: 'permit', n: 2 })
+  await ui.click({ kind: 'permit', n: 2 })
+  expect(ui.posted).toHaveLength(1)
+})
