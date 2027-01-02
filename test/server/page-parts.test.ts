@@ -132,9 +132,9 @@ describe('the board’s own page', () => {
 
   test('the scenes of the seasons are parts, and no page names them ahead; what decides on them comes at once (#1460)', () => {
     const now = sourcesOf(page.map())
-    const shared = /^part-(\w+)/.exec(partsOf().winter?.[1] ?? '')?.[1] ?? ''
     const has = (part: string, file: string) => sourcesOf(String(page.file(`part-${part}.js.map`))).includes(file)
     for (const [part, file] of [
+      ['tree-window', 'components/TreeWindow.tsx'],
       ['winter', 'components/SnowCanvas.tsx'],
       ['winter', 'components/IcicleRenderer.ts'],
       ['winter', 'components/SnowYard.ts'],
@@ -143,15 +143,26 @@ describe('the board’s own page', () => {
       ['seasons', 'components/OutdoorCanvas.tsx'],
       ['seasons', 'components/SkyPainter.ts'],
       ['seasons', 'models/season-particles.ts'],
-      [shared, 'components/season-engine.ts'],
-      [shared, 'components/SnowFrog.tsx'],
     ] as const)
       expect([file, now.includes(`web/src/${file}`), has(part, `web/src/${file}`)]).toEqual([file, false, true])
-    for (const file of ['SeasonLayer', 'TreeCorner', 'TreeWindow', 'FrogFigure'])
-      expect(now).toContain(`web/src/components/${file}.tsx`)
+    const { winter, seasons, 'tree-window': tree } = partsOf()
+    for (const [file, groups] of [
+      ['season-engine.ts', [winter, seasons]],
+      ['SnowFrog.tsx', [winter, seasons]],
+      ['FrogFigure.tsx', [winter, seasons, tree]],
+    ] as const) {
+      const source = `web/src/components/${file}`
+      expect(now).not.toContain(source)
+      expect(
+        winter?.some(
+          address => groups.every(g => g?.includes(address)) && has(address.slice(5).split('.js')[0] ?? '', source),
+        ),
+      ).toBe(true)
+    }
+    for (const file of ['SeasonLayer', 'TreeCorner']) expect(now).toContain(`web/src/components/${file}.tsx`)
     // A phone's page has its service worker keep what it names (core/pwa.ts).
-    for (const own of [partsOf().winter, partsOf().seasons]) {
-      expect(own?.length).toBe(2)
+    for (const own of [winter, seasons, tree]) {
+      expect(own?.length).toBe(own === tree ? 2 : 3)
       for (const address of own ?? []) expect([address, page.later().includes(address)]).toEqual([address, false])
     }
   })
@@ -180,7 +191,14 @@ describe('the board’s own page', () => {
 
   test('app.js knows the files of each part, the one two parts share too', () => {
     const parts = partsOf()
-    expect(Object.keys(parts).sort()).toEqual(['lane-choices', 'panels', 'seasons', 'settings', 'winter'])
+    expect(Object.keys(parts).sort()).toEqual([
+      'lane-choices',
+      'panels',
+      'seasons',
+      'settings',
+      'tree-window',
+      'winter',
+    ])
     // Bun has app.js preload what a part imports, by a list of its own: no name there may be another one.
     const code = [page.js(), ...Object.values(parts).flatMap(own => own.map(address => String(page.file(address))))]
     for (const [address] of code.join('\n').matchAll(/part-[\w-]+\.js\?v=[\w-]+/g))
