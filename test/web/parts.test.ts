@@ -165,7 +165,9 @@ describe('the page as a browser gets it', () => {
   test('with the snow on: the board, then the snow over the same cards; one that did not come is asked for again (#1460)', async () => {
     const page = await run('en', 'snow')
     expect(page.early).toEqual([])
-    expect(page.snow).toEqual({ before: { cards: true, asked: 2, snow: false, notes: [] }, same: true, on: '1' })
+    // Snow, the shared scene engine and the figure also used by the tree window.
+    expect(page.asked).not.toContain('part-tree-window.js')
+    expect(page.snow).toEqual({ before: { cards: true, asked: 3, snow: false, notes: [] }, same: true, on: '1' })
     expect([page.raw, page.boards]).toEqual([[], 1])
   }, 30_000)
 

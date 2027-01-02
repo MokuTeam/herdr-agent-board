@@ -113,7 +113,7 @@ async function reactDom(root: string): Promise<{ path: string; js: string } | nu
 const RULE = 1
 
 /** Loaded only for active seasons or boards with groups. Never prefetch these with the shell. */
-const WHEN_ON = ['winter', 'seasons', 'lane-choices']
+const WHEN_ON = ['winter', 'seasons', 'tree-window', 'lane-choices']
 
 /** part-settings.js?v=… is the part "settings". */
 const partName = (address: string): string => address.replace(/^part-|\.js\?.*$/g, '')
