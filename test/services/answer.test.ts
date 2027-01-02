@@ -775,21 +775,21 @@ for (const session of [CODEX_SESSION, null]) {
       deps.cfg.terminal = false
       assert.equal(await detail(), null)
       deps.cfg.terminal = true
-      if (!session) {
-        pid = 0
-        assert.equal(await detail(), null)
-        pid = 42
-      }
+      pid = 0
+      assert.equal(await detail(), null)
+      pid = 42
       const d = await detail()
       assert.ok(d, 'actionable update')
       deps.cfg.terminal = false
       assert.equal((await send(d.fingerprint, 2)).status, 409)
       deps.cfg.terminal = true
       assert.match(d.options.find((o: { n: number }) => o.n === 2).label, /brief/)
+      if (session) assert.equal(d.startupRun, `42@${terminal}`)
+      pid = 43
+      assert.equal((await send(d.fingerprint, 2)).status, 409)
+      assert.deepEqual(keys, [])
+      pid = 42
       if (!session) {
-        pid = 43
-        assert.equal((await send(d.fingerprint, 2)).status, 409)
-        pid = 42
         currentSession = CODEX_SESSION
         assert.equal((await send(d.fingerprint, 2)).status, 409)
         currentSession = null

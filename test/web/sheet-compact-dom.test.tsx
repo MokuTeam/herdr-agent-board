@@ -867,3 +867,76 @@ test('Codex startup shows an unknown outcome when a forwarded permit loses its r
     globalThis.fetch = realFetch
   }
 })
+
+test('Codex resume keeps the unknown outcome only on the process that received the choice', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { startupPrompt, answerStartup } = await import('../../src/services/answer.ts')
+  const { registeredStartup } = await import('../../src/services/startup-run.ts')
+  const screen = readFileSync(new URL('../support/screens/codex-update.txt', import.meta.url), 'utf8')
+  const session = '01a1e9a1-0037-7510-b480-5ee1c3f01e5a'
+  const pane = 'w1:resume'
+  const terminal = 'term-resume'
+  let pid = 42
+  const lookup = async () => ({ session, run: `${pid}@${terminal}` })
+  const keys: string[] = []
+  const io = {
+    lookup,
+    identity: async () => JSON.stringify([pane, terminal, 7, session]),
+    read: async () => screen,
+    quiet: async (choose: () => Promise<string | null>) => {
+      const key = await choose()
+      if (key) keys.push(key)
+      return !!key
+    },
+  }
+  // The session is known before the first detail. Nothing was registered by a pane-only choice.
+  const card = async () => {
+    const startupRun = await registeredStartup(pane, terminal, session, lookup)
+    return support.item({
+      key: session,
+      session,
+      pane,
+      terminal,
+      agent: 'codex',
+      column: 'me',
+      status: 'blocked',
+      ...(startupRun && { startupRun }),
+    })
+  }
+  const target = await card()
+  expect(target.startupRun).toBeUndefined()
+  const dialog = await startupPrompt(target, screen, io)
+  if (!dialog) throw new Error('expected an actionable update on resume')
+  const { draw, prompt, warning, SETTLE_MS, toasts } = await startupSheet()
+  Object.assign(prompt, dialog)
+  const realFetch = globalThis.fetch
+  const requests: string[] = []
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    requests.push(url)
+    const body = JSON.parse(String(init.body))
+    const result = await answerStartup(target, body.fingerprint, body.option, () => true, io)
+    return Response.json(result, { status: 409 })
+  }) as typeof fetch
+  try {
+    await draw(target, true)
+    await new Promise(resolve => setTimeout(resolve, SETTLE_MS + 20))
+    await clickOn(need('[data-perm="2"]'))
+    expect(keys).toEqual(['esc'])
+    expect(need('#root').textContent).toContain(warning)
+    await draw(await card())
+    expect(q('[data-perm]')).toBeNull()
+    expect(need('[role="alert"]').textContent).toContain(warning)
+    await draw({ ...(await card()), key: 'other', session: 'other' })
+    expect(need('#root').textContent).not.toContain(warning)
+    await draw(await card())
+    expect(need('[role="alert"]').textContent).toContain(warning)
+    pid = 77
+    await draw(await card())
+    expect(need('#root').textContent).not.toContain(warning)
+    expect(requests).toEqual([`/api/session/${session}/permit`])
+    expect(keys).toEqual(['esc'])
+    expect(toasts).toEqual([])
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})

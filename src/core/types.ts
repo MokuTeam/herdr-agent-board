@@ -480,7 +480,7 @@ export interface Item {
   unnamed?: true
   /** A Codex with no session id yet: which one it is, by its process and terminal (core/codex.ts codexRunOf, #1342). */
   codexRun?: string
-  /** An acknowledged startup choice made before this session registered, matched by process and terminal. */
+  /** A startup choice matched to this session by process and terminal, including after a resume. */
   startupRun?: string
   /** The terminal its pane holds (herdr gives a pane's id out again, never a terminal's); absent when herdr or an older node does not say. */
   terminal?: string

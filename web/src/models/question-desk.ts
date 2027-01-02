@@ -222,7 +222,11 @@ export function questionDesk(deps: DeskDeps): QuestionDesk {
     // the original sheet, and never toast it over a different session.
     if (!r.ok && (r.stopped || r.lost) && s.dialog.fingerprint.startsWith('startup:') && deps.startupUnknown) {
       Object.assign(f, { status: 'error', stopped: true, error: deps.t()('qa.unknown') })
-      deps.startupUnknown(s.it, s.dialog.fingerprint)
+      // A named card only gets its verified run on the next board refresh. The
+      // dialog already knows which process was offered the choice, even on a lost reply.
+      if (!s.it.session) deps.startupUnknown(s.it, s.dialog.fingerprint)
+      else if (s.dialog.kind === 'permission' && s.dialog.startupRun)
+        deps.startupUnknown({ ...s.it, startupRun: s.dialog.startupRun }, s.dialog.fingerprint)
       deps.changed()
       return
     }

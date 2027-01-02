@@ -3,10 +3,10 @@ import { sameCodexRun } from '../core/codex.ts'
 
 const attempts = new Map<string, { run: string; terminal: string; session?: string }>()
 
-export function rememberStartup(pane: string, terminal: string, run: string) {
+export function rememberStartup(pane: string, terminal: string, run: string, session?: string) {
   attempts.delete(pane)
   if (attempts.size >= 256) attempts.delete(attempts.keys().next().value ?? '')
-  attempts.set(pane, { terminal, run })
+  attempts.set(pane, { terminal, run, ...(session && { session }) })
 }
 
 // Only the serving node can establish continuity. Never infer it from a reused pane.

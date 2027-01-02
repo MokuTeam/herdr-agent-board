@@ -836,10 +836,21 @@ function startupIO(item: Item) {
     },
   }
 }
-type StartupIO = Pick<ReturnType<typeof startupIO>, 'read' | 'quiet' | 'identity'>
+type StartupIO = Pick<ReturnType<typeof startupIO>, 'read' | 'quiet' | 'identity'> & { lookup?: typeof codexIn }
+
+// A resumed session can outlive its process even when its pane and terminal stay the same.
+async function resumedRun(item: Item, io: StartupIO) {
+  if (!item.pane || !item.terminal || !item.session) return
+  const current = await (io.lookup ?? codexIn)(item.pane)
+  if (current?.session === item.session && current.run.endsWith(`@${item.terminal}`)) return current.run
+}
+
 // One token per pane on the serving node. Never reissue a consumed choice
 // while the same prompt remains visible, even after an uncertain send.
-const prompts = new Map<string, { digest: string; target: string; token: string; used: boolean; at: number }>()
+const prompts = new Map<
+  string,
+  { digest: string; target: string; token: string; used: boolean; at: number; run?: string }
+>()
 const startupDigest = (item: Item, id: string, text: string) =>
   codexApprovalFingerprint(
     JSON.stringify([item.key, item.session, item.device, item.pane, item.terminal, item.codexRun, item.cwd, id]),
@@ -855,7 +866,8 @@ export async function startupPrompt(
   let entry = prompts.get(item.pane)
   const choices = startupChoices(text, item.cwd)
   const id = choices && (await io.identity())
-  if (!choices || !id || (await io.read()) !== text) {
+  const run = id && item.session ? await resumedRun(item, io) : undefined
+  if (!choices || !id || (item.session && !run) || (await io.read()) !== text) {
     // Invalidate a pending click, but an unreadable pane cannot prove a new dialog.
     if (entry && !entry.used && prompts.get(item.pane) === entry) prompts.delete(item.pane)
     return null
@@ -866,17 +878,31 @@ export async function startupPrompt(
   if (entry?.used && (entry.target === target || (await io.identity()) !== id)) return null
   if (prompts.get(item.pane) !== entry) return null
   const digest = startupDigest(item, id, text)
-  if (entry?.digest !== digest) {
+  if (entry?.digest !== digest || entry.run !== run) {
     if (!entry && prompts.size >= 1024) {
       const pending = prompts.entries().find(([, prompt]) => !prompt.used)
       if (!pending) return null
       prompts.delete(pending[0])
     }
-    entry = { digest, target, token: `startup:${crypto.randomUUID()}`, used: false, at: Date.now() }
+    entry = {
+      digest,
+      target,
+      ...(run && { run }),
+      token: `startup:${crypto.randomUUID()}`,
+      used: false,
+      at: Date.now(),
+    }
     prompts.set(item.pane, entry)
   }
   entry.at = Date.now()
-  return { kind: 'permission', ...display, more: 0, prompt: t('qa.startup'), fingerprint: entry.token }
+  return {
+    kind: 'permission',
+    ...display,
+    more: 0,
+    prompt: t('qa.startup'),
+    fingerprint: entry.token,
+    ...(run && { startupRun: run }),
+  }
 }
 
 export async function answerStartup(
@@ -900,12 +926,13 @@ export async function answerStartup(
   let attempted = false
   try {
     const id = await io.identity()
-    if (!id) return changed
+    if (!id || (item.session && (await resumedRun(item, io)) !== entry.run)) return changed
     const text = await io.read()
     if (startupDigest(item, id, text) !== entry.digest || !startupChoices(text, item.cwd)?.options.some(o => o.n === n))
       return changed
     const sent = await io.quiet(async () => {
       if (
+        (item.session && (await resumedRun(item, io)) !== entry.run) ||
         (await io.identity()) !== id ||
         (await io.read()) !== text ||
         !enabled() ||
@@ -914,8 +941,8 @@ export async function answerStartup(
       )
         return null
       entry.used = true
-      if (!item.session && item.pane && item.terminal && item.codexRun)
-        rememberStartup(item.pane, item.terminal, item.codexRun)
+      const run = item.session ? entry.run : item.codexRun
+      if (item.pane && item.terminal && run) rememberStartup(item.pane, item.terminal, run, item.session ?? undefined)
       attempted = true
       return n === 2 ? 'esc' : 'enter'
     })

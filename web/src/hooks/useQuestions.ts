@@ -26,13 +26,13 @@ export interface Questions {
   pickOption(e: KeyboardEvent): boolean
 }
 
-// A pane key can outlive a Codex process that never reported a session.
+// Both a pane and an already named session can outlive a Codex process.
 const startupTarget = (it: Item) => {
   const run = it.session ? it.startupRun : it.codexRun
   const localKey = it.session || `pane-${it.pane}`
   if (run && it.terminal && it.pane && (it.key === localKey || (it.device && it.key === `@${it.device}:${localKey}`)))
     return JSON.stringify([it.device, it.pane, it.terminal, run])
-  return JSON.stringify([it.device, it.key, it.session, it.pane, it.terminal, it.codexRun])
+  return JSON.stringify([it.device, it.key, it.session, it.pane, it.terminal, run])
 }
 
 export function useQuestions(): Questions {
@@ -40,17 +40,18 @@ export function useQuestions(): Questions {
   const board = useBoardContext()
   const actions = useSessionActions()
   const latest = useLatest({ t, board, actions })
-  const [warnings, setWarnings] = useState(() => new Map<string, string>())
+  const [warnings, setWarnings] = useState(() => new Map<string, { fingerprint: string; session: Item['session'] }>())
   const startupWarning: Questions['startupWarning'] = item => {
     if (item.agent !== 'codex' || !warnings.size) return null
     const key = startupTarget(item)
-    const fingerprint = warnings.get(key)
-    if (!fingerprint) return null
+    const warning = warnings.get(key)
+    // Only a choice made before registration may follow the process into a named session.
+    if (!warning || (warning.session && warning.session !== item.session)) return null
     return {
-      fingerprint,
+      fingerprint: warning.fingerprint,
       dismiss: () =>
         setWarnings(previous => {
-          if (previous.get(key) !== fingerprint) return previous
+          if (previous.get(key) !== warning) return previous
           const next = new Map(previous)
           next.delete(key)
           return next
@@ -66,7 +67,7 @@ export function useQuestions(): Questions {
       canMutate: () => latest.current.board.canMutate,
       act: (key, action, body) => latest.current.actions.act(key, action, body),
       startupUnknown: (item, fingerprint) =>
-        setWarnings(previous => new Map(previous).set(startupTarget(item), fingerprint)),
+        setWarnings(previous => new Map(previous).set(startupTarget(item), { fingerprint, session: item.session })),
       toast: (text, error) => latest.current.board.toast(text, error),
       focusSession: key => void latest.current.actions.focusSession(key),
       focus: ({ q, n }) =>
