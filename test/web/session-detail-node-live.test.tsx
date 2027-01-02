@@ -62,10 +62,19 @@ afterAll(() => {
 
 const NOW = Date.now()
 
-const detail = (key: string, conversation: { role: string; text: string; at: number }[]) =>
+const detail = ({ device, key, ...item }: Item, conversation: { role: string; text: string; at: number }[]) =>
   [
     200,
-    { item: { key }, conversation, queued: [], screen: '', dialog: null, checkout: false, helpers: [], workflows: [] },
+    {
+      item: { ...item, key: device ? key.slice(device.length + 2) : key },
+      conversation,
+      queued: [],
+      screen: '',
+      dialog: null,
+      checkout: false,
+      helpers: [],
+      workflows: [],
+    },
   ] as [number, unknown]
 
 /** The sheet's detail of `it`, opened; `api.load` stands for what a message sent asks. */
@@ -111,15 +120,22 @@ const reads = (calls: Call[]) => calls.filter(c => c.url.startsWith('/api/sessio
 
 test('a node session: after a message sent, its reply comes by itself and the message stays in the thread', async () => {
   const key = '@win-laptop:01a2195e-6aba-7081-a2f6-d783bb12deba'
-  const it = support.item({ key, device: 'win-laptop', column: 'ext', status: 'done', activity: NOW - 3_600_000 })
+  const it = support.item({
+    key,
+    session: key.slice('@win-laptop:'.length),
+    device: 'win-laptop',
+    column: 'ext',
+    status: 'done',
+    activity: NOW - 3_600_000,
+  })
   const before = [{ role: 'assistant', text: 'earlier', at: NOW - 3_600_000 }]
   const sent = { role: 'user', text: 'привет, Zenbook', at: NOW - 500 }
   const reply = { role: 'assistant', text: 'ответ с Zenbook', at: NOW }
   const calls = answers(
-    detail(key, before),
-    detail(key, before),
-    detail(key, [...before, sent]),
-    detail(key, [...before, sent, reply]),
+    detail(it, before),
+    detail(it, before),
+    detail(it, [...before, sent]),
+    detail(it, [...before, sent, reply]),
   )
   const s = await opened(it)
   expect(s.conversation()).toEqual(['earlier'])
@@ -139,7 +155,7 @@ test('a node session: after a message sent, its reply comes by itself and the me
 test('a node session at rest (nothing sent, its newest turn long ago): no reads of its own', async () => {
   const key = '@win-laptop:pane-w6:p7'
   const it = support.item({ key, session: null, device: 'win-laptop' })
-  const calls = answers(detail(key, [{ role: 'assistant', text: 'old', at: NOW - 3_600_000 }]))
+  const calls = answers(detail(it, [{ role: 'assistant', text: 'old', at: NOW - 3_600_000 }]))
   const s = await opened(it)
   await s.tick()
   await s.tick()
@@ -151,8 +167,8 @@ test('a card of this computer: no timer at all, the reads it had before', async 
   const key = 'a6c71b28-4a05-4fb3-8c99-5a79c356733d'
   const it = support.item({ key, column: 'work', status: 'working', activity: NOW })
   const calls = answers(
-    detail(key, [{ role: 'user', text: 'hi', at: NOW }]),
-    detail(key, [{ role: 'user', text: 'hi', at: NOW }]),
+    detail(it, [{ role: 'user', text: 'hi', at: NOW }]),
+    detail(it, [{ role: 'user', text: 'hi', at: NOW }]),
   )
   const s = await opened(it)
   expect(ticks).toEqual([])

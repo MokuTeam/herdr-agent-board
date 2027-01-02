@@ -28,6 +28,10 @@ export interface Questions {
   pickOption(e: KeyboardEvent): boolean
 }
 
+// A resumed session may have no registered run yet. Its node supplies the process in the dialog.
+const validRun = (run: string | undefined, terminal: string) =>
+  typeof run === 'string' && /^\d+(,\d+)*@/.test(run) && run.slice(run.indexOf('@') + 1) === terminal
+
 // Both a pane and an already named session can outlive a Codex process.
 const startupTarget = (it: Item, run = it.session ? it.startupRun : it.codexRun) => {
   const localKey = it.session || `pane-${it.pane}`
@@ -118,6 +122,9 @@ export function useQuestions(): Questions {
           !item.pane ||
           !item.terminal ||
           (!item.session && !item.codexRun) ||
+          (item.device &&
+            (!validRun(item.session ? d.startupRun : item.codexRun, item.terminal) ||
+              (item.startupRun && item.startupRun !== d.startupRun))) ||
           codexDetailTarget(item) !== codexDetailTarget(detail.item))
       return desk.mount(item, hide ? null : detail)
     },

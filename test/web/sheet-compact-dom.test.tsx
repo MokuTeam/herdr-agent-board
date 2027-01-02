@@ -1115,3 +1115,389 @@ test('Codex list refresh on resume needs the exact registered run even for a lat
   await draw({ ...original, key: 'other', session: 'other' })
   expect(visible()).toEqual({ form: false, warning: false })
 })
+
+// A node's detail has its bare key and no device. Keep the actual HTTP dispatch,
+// proxy, client, detail hook and sheet; only the node transport and screen are fixtures.
+async function routedStartup(session: string | null, trust: boolean) {
+  const { dispatch } = await import('../../src/server/http.ts')
+  const { createNodeProxy } = await import('../../src/server/routes/node-proxy.ts')
+  const { normalizeConfig } = await import('../../src/core/categories.ts')
+  const { nodePart } = await import('../../src/core/node-items.ts')
+  const { startupPrompt } = await import('../../src/services/answer.ts')
+  const { codexTrustScreen } = await import('../support/trust-screen.ts')
+  const { Sheet } = await import('../../web/src/components/sheet/Sheet.tsx')
+  const { PanelProvider } = await import('../../web/src/state/PanelProvider.tsx')
+  const { SheetQuestion } = await import('../../web/src/components/questions/SheetQuestion.tsx')
+  const { useQuestions } = await import('../../web/src/hooks/useQuestions.ts')
+  const pane = 'w82:p1'
+  const run = '110@term1'
+  const local = support.item({
+    key: session ?? `pane-${pane}`,
+    session,
+    pane,
+    terminal: 'term1',
+    agent: 'codex',
+    status: 'blocked',
+    column: 'me',
+    attention: 'decision',
+    cwd: '/fixture',
+    ...(!session && { codexRun: run }),
+  })
+  const screen = trust
+    ? codexTrustScreen(local.cwd, { ansi: false })
+    : await Bun.file(new URL('../support/screens/codex-update.txt', import.meta.url)).text()
+  const prompt = (id: string) =>
+    startupPrompt(local, screen, {
+      identity: async () => id,
+      lookup: async () => ({ session, run }),
+      read: async () => screen,
+      quiet: async () => {
+        throw new Error('no input')
+      },
+    })
+  const dialog = await prompt('local')
+  const first = await prompt('alpha')
+  const second = await prompt('beta')
+  if (!dialog || !first || !second) throw new Error('missing fixture prompt')
+  const remote = (id: string) => {
+    const item = nodePart({ items: [local] }, id)?.items[0]
+    if (!item) throw new Error('missing node card')
+    return item
+  }
+  const alpha = remote('alpha')
+  const beta = remote('beta')
+  const reads: string[] = []
+  const forwarded: string[] = []
+  const detail = { item: local, screen, dialog, conversation: [], checkout: false }
+  const node = { ...detail, dialog: first, wait: Promise.resolve(), status: 200 }
+  const link = (id: string) =>
+    ({
+      state: () => ({ state: 'online', since: 0, heardAt: null }),
+      onState: () => () => {},
+      fetch: async (path: string, init: RequestInit) => {
+        forwarded.push(`${id} ${init.method} ${path}`)
+        if (id === 'beta') return Response.json({ ...detail, dialog: second })
+        const { wait, status, ...body } = node
+        await wait
+        return Response.json(body, { status })
+      },
+    }) as unknown as Link
+  const devices = ['alpha', 'beta'].map(id => ({ id, kind: 'direct', link: link(id).state() }) as BoardDevice)
+  const { route } = createNodeProxy({
+    cfg: normalizeConfig({
+      categories: [],
+      wakeUrl: null,
+      nodes: {
+        devices: {
+          alpha: { link: { kind: 'direct', url: 'http://127.0.0.1:45001' } },
+          beta: { link: { kind: 'direct', url: 'http://127.0.0.1:45002' } },
+        },
+      },
+    }),
+    links: { link: id => link(id), onChange: () => () => {} },
+    find: () => undefined,
+    own: () => [],
+    remote: () => [],
+    local: [],
+  })
+  const localPath = `/api/session/${encodeURIComponent(local.key)}`
+  const read = (path: string, init?: RequestInit) => {
+    const url = new URL(path, 'http://127.0.0.1:12345')
+    return dispatch(
+      [route, { method: 'GET', path: decodeURIComponent(localPath), handle: () => Response.json(detail) }],
+      new Request(url, init),
+      url,
+      decodeURIComponent(url.pathname),
+      { port: 12345, token: 'fixture', stale: () => false },
+    )
+  }
+  const fetch = spyOn(globalThis, 'fetch').mockImplementation((async (path: string, init?: RequestInit) => {
+    reads.push(`${init?.method ?? 'GET'} ${path}`)
+    if (init?.method && init.method !== 'GET') throw new Error('no writes')
+    return read(path, init)
+  }) as typeof globalThis.fetch)
+  const root = createRoot(need('#root'))
+  media.reduce = true
+  const ratio = Object.getOwnPropertyDescriptor(g, 'devicePixelRatio')
+  Object.defineProperty(g, 'devicePixelRatio', { value: 1, configurable: true })
+  mounted.push(async () => {
+    await act(async () => root.unmount())
+    fetch.mockRestore()
+    if (ratio) Object.defineProperty(g, 'devicePixelRatio', ratio)
+    else Reflect.deleteProperty(g, 'devicePixelRatio')
+  })
+  let desk: QuestionDesk | undefined
+  function OpenSheet() {
+    const questions = useQuestions()
+    desk = questions.desk
+    return (
+      <Sheet
+        startupWarning={questions.startupWarning}
+        question={(it, d) => questions.mount(it, d) && <SheetQuestion questions={questions} />}
+      />
+    )
+  }
+  const draw = async (target: Item, opened = 1, mode?: 'offline' | 'viewer' | 'off') => {
+    const value = support.board({
+      data: support.payload({
+        items: [local, alpha, beta].map(it => (it.key === target.key ? target : it)),
+        devices: mode === 'offline' ? [] : devices,
+        terminal: mode !== 'off',
+      }),
+      canMutate: mode !== 'viewer',
+      ui: { open: target.key, opened },
+    })
+    await act(async () =>
+      root.render(
+        <I18nProvider lang="en">
+          <BoardContext.Provider value={value}>
+            <PanelProvider viewport={() => ({ w: 1440, h: 900 })}>
+              <OpenSheet />
+            </PanelProvider>
+          </BoardContext.Provider>
+        </I18nProvider>,
+      ),
+    )
+  }
+  return { draw, local, alpha, beta, reads, forwarded, localPath, dialog, read, node, form: () => desk?.view()?.form }
+}
+
+for (const session of [null, '00000000-0000-4000-8000-000000000082']) {
+  for (const trust of [false, true]) {
+    test(`routed detail: ${session ? 'named' : 'pane'} Codex ${trust ? 'folder trust' : 'update'} reaches the same sheet locally and on the node`, async () => {
+      const { draw, local, alpha, reads, forwarded, localPath, dialog } = await routedStartup(session, trust)
+      await draw(local)
+      expect(need('.perm-title').textContent).toBe(dialog.title)
+      expect(need('[data-perm="2"]').hasAttribute('disabled')).toBe(false)
+      await draw(alpha)
+      expect(reads).toEqual([`GET ${localPath}`, `GET /api/session/${encodeURIComponent(alpha.key)}`])
+      expect(forwarded).toEqual([`alpha GET ${localPath}`])
+      expect(q('.perm-title')?.textContent).toBe(dialog.title)
+      expect(need('.qa.perm').textContent).toContain(`alpha · Herdr ${local.pane}`)
+      expect(need('[data-perm="2"]').hasAttribute('disabled')).toBe(false)
+    })
+  }
+}
+
+test('routed detail: reject a claimed device or key and any change of the launch', async () => {
+  const { draw, alpha, node, local, forwarded, localPath } = await routedStartup(null, false)
+  let opened = 0
+  for (const change of [
+    { device: 'beta' },
+    { device: 'alpha' },
+    { key: alpha.key, device: 'alpha' },
+    { key: 'pane-other' },
+    { session: 'other' },
+    { pane: 'other' },
+    { terminal: 'term2' },
+    { codexRun: '110,111@term1' },
+    { codexRun: '120@term1' },
+    { agent: 'claude' },
+  ]) {
+    node.item = { ...local, ...change }
+    await draw(alpha, ++opened)
+    expect(q('[data-perm]'), JSON.stringify(change)).toBeNull()
+  }
+  expect(forwarded).toEqual(Array(opened).fill(`alpha GET ${localPath}`))
+})
+
+test('routed detail: identical panes stay separate across nodes and late responses', async () => {
+  const { draw, alpha, beta, forwarded, localPath, node, dialog, local } = await routedStartup(null, true)
+  const delayed = Promise.withResolvers<void>()
+  node.wait = delayed.promise
+  await draw(alpha)
+  await draw(beta)
+  expect(need('.qa.perm').textContent).toContain(`beta · Herdr ${local.pane}`)
+  await act(async () => delayed.resolve())
+  expect(need('.qa.perm').textContent).toContain(`beta · Herdr ${local.pane}`)
+  await draw(alpha)
+  expect(need('.qa.perm').textContent).toContain(`alpha · Herdr ${local.pane}`)
+  await draw(local)
+  expect(need('.perm-title').textContent).toBe(dialog.title)
+  node.dialog = dialog
+  await draw(alpha)
+  expect(q('[data-perm]')).toBeNull()
+  expect(forwarded).toEqual(['alpha', 'beta', 'alpha', 'alpha'].map(id => `${id} GET ${localPath}`))
+})
+
+test('routed detail: preview only for a viewer, no choice offline or with terminal off, desktop stays forbidden', async () => {
+  const { draw, alpha, read, forwarded, reads } = await routedStartup(null, false)
+  await draw(alpha, 1, 'viewer')
+  expect(need('[data-perm="2"]').hasAttribute('disabled')).toBe(true)
+  await draw(alpha, 2, 'offline')
+  expect(q('[data-perm]')).toBeNull()
+  await draw(alpha, 3, 'off')
+  expect(q('[data-perm]')).toBeNull()
+  const response = await read(`/api/session/${encodeURIComponent(alpha.key)}/focus`, {
+    method: 'POST',
+    headers: { 'x-board': '1' },
+  })
+  expect(response.status).toBe(403)
+  expect(await response.json()).toEqual({ error: 'desktop' })
+  expect(forwarded.every(path => path.includes(' GET '))).toBe(true)
+  expect(reads.every(path => path.startsWith('GET '))).toBe(true)
+})
+
+test('routed detail: a failed refresh or replacement process cannot reuse the open choice', async () => {
+  const { draw, alpha, node, forwarded, localPath } = await routedStartup(null, false)
+  await draw(alpha)
+  expect(need('[data-perm="2"]').hasAttribute('disabled')).toBe(false)
+  node.status = 503
+  await draw({ ...alpha, activity: 1 })
+  expect(q('[data-perm]')).toBeNull()
+  node.status = 200
+  await draw({ ...alpha, activity: 2 })
+  expect(need('[data-perm="2"]').hasAttribute('disabled')).toBe(false)
+  await draw({ ...alpha, codexRun: '220@term1' })
+  expect(q('[data-perm]')).toBeNull()
+  node.item = { ...node.item, codexRun: '220@term1' }
+  await draw({ ...alpha, codexRun: '220@term1', activity: 3 })
+  expect(q('[data-perm]')).toBeNull()
+  expect(forwarded).toEqual(Array(5).fill(`alpha GET ${localPath}`))
+})
+
+test('routed detail: resume needs the serving terminal and an exact registered run when available', async () => {
+  const { draw, alpha, node, forwarded, localPath } = await routedStartup('00000000-0000-4000-8000-000000000082', false)
+  node.dialog = { ...node.dialog, startupRun: '110@other' }
+  await draw(alpha)
+  expect(q('[data-perm]')).toBeNull()
+  delete node.dialog.startupRun
+  await draw(alpha, 2)
+  expect(q('[data-perm]')).toBeNull()
+  node.item = { ...node.item, startupRun: '110@term1' }
+  const registered = { ...alpha, startupRun: '110@term1' }
+  node.dialog.startupRun = '110,111@term1'
+  await draw(registered, 2)
+  expect(q('[data-perm]')).toBeNull()
+  node.dialog.startupRun = '110@term1'
+  await draw(registered, 3)
+  expect(need('[data-perm="2"]').hasAttribute('disabled')).toBe(false)
+  expect(forwarded).toEqual(Array(4).fill(`alpha GET ${localPath}`))
+})
+
+// Hold the actual proxy response and advance only the sheet's quiet refresh timer.
+async function slowRefresh(draw: () => Promise<void>) {
+  const { REFRESH_QUIET_MS } = await import('../../web/src/hooks/useSessionDetail.ts')
+  const later = globalThis.setTimeout
+  const timers: (() => void)[] = []
+  g.setTimeout = (fn: () => void, ms: number, ...args: unknown[]) => {
+    if (ms !== REFRESH_QUIET_MS) return later(fn, ms, ...args)
+    timers.push(fn)
+    return 0
+  }
+  try {
+    await draw()
+    expect(timers.length).toBe(1)
+    await act(async () => timers[0]?.())
+  } finally {
+    g.setTimeout = later
+  }
+}
+
+for (const kind of ['permission', 'select', 'input'] as const) {
+  const agent = kind === 'permission' ? 'claude' : 'pi'
+  test(`slow node refresh: ${agent} ${kind} keeps the live form until the same target replies`, async () => {
+    const { draw, form, alpha, node, local, localPath, forwarded } = await routedStartup(
+      '00000000-0000-4000-8000-000000000090',
+      false,
+    )
+    const target = { ...alpha, agent }
+    const base = { title: 'Fixture', fingerprint: `fixture-${kind}`, body: [], more: 0 }
+    const options = [{ n: 1, label: 'Option' }]
+    const dialog: SessionDetail['dialog'] =
+      kind === 'input'
+        ? { ...base, kind, cut: false, value: '' }
+        : kind === 'select'
+          ? { ...base, kind, cut: false, options }
+          : { ...base, kind, prompt: 'Fixture?', options }
+    Object.assign(node, { item: { ...local, agent }, dialog })
+    await draw(target)
+    const state = form()
+    if (!state) throw new Error('missing live form')
+    // Seed an existing draft in memory. No typing, clicks or answers.
+    if (kind === 'input') state.text = 'pending draft'
+    await draw(target)
+    const selector = kind === 'input' ? '.pi-input input' : '[data-perm="1"]'
+    const control = need(selector)
+    control.focus()
+    const observed = () => ({
+      mounted: q(selector) === control,
+      focused: document.activeElement === control,
+      state: form() === state,
+      draft: kind === 'input' ? (q(selector) as HTMLInputElement | null)?.value : '',
+    })
+    const initial = observed()
+    expect(initial).toEqual({
+      mounted: true,
+      focused: true,
+      state: true,
+      draft: kind === 'input' ? 'pending draft' : '',
+    })
+    const delayed = Promise.withResolvers<void>()
+    node.wait = delayed.promise
+    await slowRefresh(() => draw({ ...target, activity: 1 }))
+    const during = observed()
+    await act(async () => delayed.resolve())
+    const after = observed()
+    const get = `alpha GET ${localPath}`
+    expect(forwarded).toEqual(agent === 'claude' ? [`${get}/meter`, get, get] : [get, get])
+    expect({ during, after }).toEqual({ during: initial, after: initial })
+  })
+}
+
+test('slow node refresh: a failed read, offline node or moved pane cannot restore a cached pi form', async () => {
+  const { draw, alpha, node, local, localPath, forwarded } = await routedStartup(
+    '/fixture/.pi/sessions/plan.jsonl',
+    false,
+  )
+  const target = { ...alpha, agent: 'pi' }
+  const dialog: SessionDetail['dialog'] = {
+    kind: 'input',
+    title: 'Fixture',
+    value: '',
+    body: [],
+    more: 0,
+    cut: false,
+    fingerprint: 'fixture-note',
+  }
+  Object.assign(node, { item: { ...local, agent: 'pi' }, dialog })
+  const field = '.pi-input input'
+  await draw(target)
+  expect(q(field)).toBeTruthy()
+  node.status = 503
+  await draw({ ...target, activity: 1 })
+  expect(q(field)).toBeNull()
+  node.status = 200
+  const retry = Promise.withResolvers<void>()
+  node.wait = retry.promise
+  await draw({ ...target, activity: 2 })
+  expect(q(field)).toBeNull()
+  await act(async () => retry.resolve())
+  expect(q(field)).toBeTruthy()
+  const late = Promise.withResolvers<void>()
+  node.wait = late.promise
+  const current = { ...target, activity: 3 }
+  await slowRefresh(() => draw(current))
+  expect(q(field)).toBeTruthy()
+  await draw(current, 1, 'offline')
+  expect(q(field)).toBeNull()
+  const moved = { ...current, pane: 'another' }
+  await draw(moved)
+  expect(q(field)).toBeNull()
+  await act(async () => late.resolve())
+  expect(q(field)).toBeNull()
+  expect(forwarded).toEqual(Array(4).fill(`alpha GET ${localPath}`))
+})
+
+test('slow node refresh: Codex startup still waits for the fresh detail', async () => {
+  const { draw, alpha, node, forwarded, localPath } = await routedStartup(null, false)
+  await draw(alpha)
+  expect(q('[data-perm]')).toBeTruthy()
+  const late = Promise.withResolvers<void>()
+  node.wait = late.promise
+  await slowRefresh(() => draw({ ...alpha, activity: 1 }))
+  expect(q('[data-perm]')).toBeNull()
+  await act(async () => late.resolve())
+  expect(q('[data-perm]')).toBeTruthy()
+  expect(forwarded).toEqual(Array(2).fill(`alpha GET ${localPath}`))
+})

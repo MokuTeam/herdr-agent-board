@@ -3,11 +3,13 @@
 // again, when the connection is back, when a session that was gone returns, and every few seconds
 // while a node session's thread is live (#938); dropped once the sheet closes. A finished result read here counts as viewed.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { Translator } from '../../../src/core/types.ts'
+import { parseNodeKey } from '../../../src/core/node-key.ts'
+import type { Item, Translator } from '../../../src/core/types.ts'
 import { ApiError, api, type BoardPayload, type SessionDetail } from '../api/client.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
 import { resultToken } from '../models/attention.ts'
 import { type DetailValue, detailResource } from '../models/detail-resource.ts'
+import { nodeOffline } from '../models/devices.ts'
 import { newestAt } from '../models/outbox.ts'
 import { codexDetailTarget, detailOnBoard, NODE_LIVE_POLL_MS, nodeLivePoll } from '../models/sheet.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
@@ -30,10 +32,30 @@ export interface SessionDetailApi {
   load(key: string): void
 }
 
+const samePane = (a: Item, b: Item) =>
+  a.session === b.session && a.agent === b.agent && a.pane === b.pane && a.terminal === b.terminal
+
 /** A refusal reads as the server words it, else "Session unavailable"; a 404 says the session is gone. */
-async function readDetail(key: string, signal: AbortSignal, t: Translator): Promise<SessionDetail> {
+async function readDetail(
+  key: string,
+  signal: AbortSignal,
+  t: Translator,
+  target: Item | undefined,
+): Promise<SessionDetail> {
   try {
-    return await api.session(key, signal)
+    const detail = await api.session(key, signal)
+    const route = parseNodeKey(key)
+    const { item } = detail
+    // A node answers with its own local item. Only the request can supply the device.
+    if (
+      'device' in item ||
+      item.key !== (route?.key ?? key) ||
+      parseNodeKey(item.key) ||
+      route?.device !== target?.device ||
+      (route && (!target || !samePane(target, item)))
+    )
+      throw Object.assign(new Error(t('detail.targetChanged')), { missing: true })
+    return route ? { ...detail, item: { ...item, key, device: route.device } } : detail
   } catch (err) {
     if (!(err instanceof ApiError)) throw err
     throw Object.assign(new Error(err.message || t('err.unavailable')), { missing: err.status === 404 })
@@ -67,11 +89,20 @@ export function useSessionDetail(shown: string | null): SessionDetailApi {
 
   const [resource] = useState(() =>
     detailResource<SessionDetail>({
-      read: (key, signal) => readDetail(key, signal, latest.current.t),
+      read: (key, signal) => readDetail(key, signal, latest.current.t, itemIn(latest.current.board.data, key)),
       quietMs: REFRESH_QUIET_MS,
       changed(value) {
         const { board } = latest.current
         if (board.ui.open !== value.key || value.key === null) return
+        if (value.data?.item.device && value.status !== 'ready') {
+          // A slow refresh keeps a live Claude or pi form. A retry after failure
+          // must not bring back the dialog still cached by the resource.
+          const { agent } = value.data.item
+          const keep =
+            value.status === 'loading' && current.current.status === 'ready' && (agent === 'claude' || agent === 'pi')
+          if (value.status === 'missing') value.data = null
+          else if (!keep && value.data.dialog) value.data = { ...value.data, dialog: null }
+        }
         current.current = value
         setSnapshot(value)
         const read = value.data?.item
@@ -173,5 +204,13 @@ export function useSessionDetail(shown: string | null): SessionDetailApi {
     [load],
   )
 
-  return { value: snapshot.key === shown ? snapshot : emptyDetail(shown), load: nudge }
+  const value = snapshot.key === shown ? snapshot : emptyDetail(shown)
+  const read = value.data?.item
+  // The pane can change while a read for the same session is still in flight.
+  if (value.data?.dialog && read?.device && (read.agent === 'claude' || read.agent === 'pi')) {
+    const live = itemIn(data, read.key)
+    if (!live || live.device !== read.device || !samePane(live, read) || nodeOffline(read, data?.devices))
+      return { value: { ...value, data: { ...value.data, dialog: null } }, load: nudge }
+  }
+  return { value, load: nudge }
 }
