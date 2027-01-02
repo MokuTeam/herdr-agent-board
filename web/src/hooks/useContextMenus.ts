@@ -566,6 +566,8 @@ export function useContextMenus(options: ContextMenusOptions): ContextMenus {
             // Where a session can move to the other agent (#1119); none on a node's own page.
             switchTo: data?.switchTo,
             nodeMaster: data?.nodeMaster,
+            panePins: data?.panePins,
+            shareOrigin: data?.shareOrigin,
             subLanes: data?.subLanes,
           },
         }

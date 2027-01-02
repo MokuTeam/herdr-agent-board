@@ -454,6 +454,11 @@ describe('the deep link goes along with the redirect (#837)', () => {
     })
   })
 
+  test('a qualified session or board-specific pin stays here for exact lookup and mismatch feedback', () => {
+    expect(redirectOf(at('#session=%40server-2%3Aabc'))?.kind).toBe('banner')
+    expect(redirectOf(at('#session=pane-17&pin=other'))?.kind).toBe('banner')
+  })
+
   test('nothing else goes along: a foreign hash, another path, a key from elsewhere, the query', () => {
     const bare = { kind: 'redirect' as const, url: 'https://board.atlas.test/' }
     for (const opened of [
@@ -464,7 +469,6 @@ describe('the deep link goes along with the redirect (#837)', () => {
       at('#thread=not a key'),
       at('#thread=../../x-1'),
       at('#session='),
-      at('#session=%40server-2%3Aabc'),
       at(`#session=${encodeURIComponent('a\u0000b')}`),
       at(`#session=${'k'.repeat(513)}`),
       at('#thread=bb-19', '/other'),

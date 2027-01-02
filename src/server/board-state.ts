@@ -78,6 +78,7 @@ import { type ItemSwitchEnd, SWITCH_END_MS } from '../core/switch-block.ts'
 import { teamConfig } from '../core/team.ts'
 import { plainWords } from '../core/team-agents.ts'
 import { todosConfig } from '../core/todos.ts'
+import { masterBoardUrl } from '../core/tunnel.ts'
 import { turnResumeConfig } from '../core/turn-resume.ts'
 import type { Item } from '../core/types.ts'
 import type { WakeView } from '../core/wake/view.ts'
@@ -99,6 +100,7 @@ import { resumeLargeObserver } from '../services/resume-dialog.ts'
 import { teachObserver } from '../services/teach-dialog.ts'
 import { type Terminals, terminalOn } from '../services/terminals.ts'
 import type { TurnResumeService } from '../services/turn-resume.ts'
+import { panePins } from './session-links.ts'
 
 export interface BoardState {
   /** The latest payload, as JSON text. */
@@ -447,6 +449,7 @@ export function createBoardState({
   /** Nodes' cards as this board shows their decisions (#781); as they came without the option. */
   const nodeDecisions = <T extends Item>(list: T[] | undefined): T[] | undefined =>
     list && decideNodes ? (decideNodes(list) as T[]) : list
+  const pinsFor = panePins()
   let items: Item[] = []
   let stale = true
   let lastSuccessfulRefreshAt: number | null = null
@@ -658,6 +661,8 @@ export function createBoardState({
             .filter(c => c.configured || items.some(i => i.category === c.id))
             .map(({ id, title, color }) => ({ id, title, color }))
         : []
+    const pins = pinsFor(cards)
+    const shareOrigin = masterBoardUrl(cfg.tunnel)
     const mpStatus = mokupilotStatus?.()
     const localAgyFork = list.some(isAgyItem) && canAgyFork(cfg)
     // board switch's targets here (#1119): agy where its usage reading above found it installed;
@@ -690,6 +695,8 @@ export function createBoardState({
       ...(agyLimits !== undefined && { agyLimits }),
       ...(codexLimits.length > 0 && { codexLimits }),
       items: cards,
+      ...(pins && { panePins: pins }),
+      ...(shareOrigin && { shareOrigin }),
       // On a node its master's and the other nodes' too (#1574): one its master sent here is its own by now.
       launches: [
         ...launches.shown(),

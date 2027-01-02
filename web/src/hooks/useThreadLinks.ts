@@ -1,7 +1,7 @@
 // Links that open a thread (#392, docs/design/threads 8), while threads are on: the address of a page
 // opened for one (#thread=<key>, from `board thread link`, a chat or the phone), shown once the
 // board is in, and the same address followed in a tab that has the page open already; the stream's `thread-open` (`board thread open`, web-open.ts --thread) while the page
-// is open; and a click on a link to this page's own #thread= or #session= anywhere in it (an entry,
+// is open; and a click on a link to this page's own #thread= anywhere in it (an entry,
 // a bubble, a key turned into a link), which stays on the page instead of going to the browser.
 import { useEffect, useRef } from 'react'
 import { boardLinkOf, threadInHash } from '../models/work-threads.ts'
@@ -10,9 +10,9 @@ import { useLatest } from './useLatest.ts'
 import { useThreadsContext } from './useThreads.tsx'
 
 export function useThreadLinks(): void {
-  const { threadOpen, dispatch } = useBoardContext()
+  const { threadOpen } = useBoardContext()
   const threads = useThreadsContext()
-  const latest = useLatest({ threads, dispatch })
+  const latest = useLatest({ threads })
   const onLoad = useRef<string | null>(null)
 
   // The page opened for a thread: its address says which (read as the page starts)…
@@ -54,11 +54,10 @@ export function useThreadLinks(): void {
       if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
       const a = e.target instanceof Element ? e.target.closest<HTMLAnchorElement>('a[href]') : null
       const link = a && boardLinkOf(a.href, location)
-      if (!link) return
+      if (!link || !('thread' in link)) return
       e.preventDefault()
       e.stopPropagation()
-      if ('thread' in link) latest.current.threads?.open(link.thread)
-      else latest.current.dispatch({ type: 'open', key: link.session })
+      latest.current.threads?.open(link.thread)
     }
     // Before the board's own link handling (hooks/useFileLinks.ts), which sends links to the browser.
     document.addEventListener('click', onClick, true)

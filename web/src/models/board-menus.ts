@@ -6,6 +6,7 @@
 // The pure part of the old page's board-menus.js: what is under the pointer
 // or the focus and the menu for it, with the board handed in. The listeners that open it are the
 // page's (hooks/useContextMenus.ts).
+
 import { manualArchiveBlock } from '../../../src/core/archive.ts'
 import { itemProfile, shownProfiles } from '../../../src/core/item-profile.ts'
 import { parseNodeKey } from '../../../src/core/node-key.ts'
@@ -13,7 +14,7 @@ import type { BoardDevice, SwitchTargets } from '../../../src/core/payload.ts'
 import type { ScheduleEntry } from '../../../src/core/schedule-rules.ts'
 import { splitLane } from '../../../src/core/sub-lanes.ts'
 import type { Item, LaunchView, Translator } from '../../../src/core/types.ts'
-import { deviceTitle, nodeLook, reachable } from './devices.ts'
+import { deviceTitle, nodeLook, nodeOffline, reachable } from './devices.ts'
 import type { LanePicks } from './lane-picks.ts'
 import {
   boardMenu,
@@ -31,6 +32,7 @@ import {
   wantsNativeMenu,
 } from './menu-model.ts'
 import { deskPage, remotePage } from './remote-page.ts'
+import { sessionHref } from './session-links.ts'
 import { itemAgyFork } from './sheet.ts'
 import { switchTargetsOf } from './switch.ts'
 
@@ -176,6 +178,8 @@ export interface BoardMenuDeps {
       /** Where board switch can move a session on this computer (#1119); absent when nowhere. */
       switchTo?: SwitchTargets | undefined
       /** A node's own page (#744): its sessions move only through its master. */
+      panePins?: Record<string, string> | undefined
+      shareOrigin?: string | undefined
       nodeMaster?: unknown
       /** Sub-lanes are on (#1251). */
       subLanes?: boolean | undefined
@@ -319,6 +323,10 @@ function movable(board: BoardMenuDeps): MenuProfile[] | undefined {
 function forCard(board: BoardMenuDeps, key: string, it: Item, el: Element, at: Point): BoardMenu {
   const t = board.t()
   const state = board.state()
+  const href =
+    typeof location === 'undefined' || nodeOffline(it, state.data.devices)
+      ? null
+      : sessionHref(it, state.data, location.origin)
   const onCard = !!el.matches?.('.card')
   const nameEl = onCard ? el.querySelector('.name') : el
   const profiles = movable(board)
@@ -354,6 +362,7 @@ function forCard(board: BoardMenuDeps, key: string, it: Item, el: Element, at: P
       switchTo: switchTargetsOf(it, state.data),
       gaveUp: board.gaveUp?.(key) ?? false,
       schedules: state.data.schedules,
+      sessionLink: !!href,
       nodePage: !!state.data.nodeMaster,
       ...(!onCard && { fromSheet: true }),
     }),
@@ -374,6 +383,7 @@ function forCard(board: BoardMenuDeps, key: string, it: Item, el: Element, at: P
       if (what === 'col') return void board.do.move(key, { column: arg })
       if (what === 'copy') {
         const values: Record<string, string | null | undefined> = {
+          link: href,
           name: it.name,
           cwd: it.cwd,
           session: it.session,

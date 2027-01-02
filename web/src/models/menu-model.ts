@@ -326,6 +326,7 @@ export interface CardMenuContext extends MenuContext {
    * A node's own page (#744): a move there, and the give-up of a kept one, go through its master,
    * which the node's board says when asked (switch.err.node); its menu offers neither.
    */
+  sessionLink?: boolean
   nodePage?: boolean | undefined
   /**
    * Opened from the sheet's head, not from the card (#1119): its Give up arms the card's own button,
@@ -468,6 +469,7 @@ export function cardMenu(it: MenuSession, ctx: CardMenuContext): MenuEntry[] {
       ? switchOffer({ ...it, key: String(it.key ?? '') } as SwitchCandidate, ctx.switchTo, t, ctx.schedules)
       : null
   const copy: (MenuItem | Absent)[] = [
+    ctx.sessionLink && { id: 'copy:link', label: t('menu.sessionLink') },
     { id: 'copy:name', label: t('menu.copyName') },
     it.cwd && { id: 'copy:cwd', label: t('menu.copyPath') },
     claude && { id: 'copy:session', label: t('menu.copySession') },
