@@ -7,7 +7,8 @@
 // SessionStart hook, entrypoints/resume-report.ts): a command on PATH, which every shell runs, that
 // sets the profile's folder and resumes the session with what the board starts sessions with. So
 // does one in the default profile while wake's Telegram router is on and the board starts sessions
-// through a launcher (claude-tg), which herdr's own resume would leave out.
+// through a launcher (claude-tg), which herdr's own resume would leave out. A Codex session always
+// does (codexResumeCommand, from entrypoints/codex-hook.ts).
 //
 // What herdr 0.9.5 takes (`herdr pane report-agent-session … -- <command>`): a plain command name
 // first (letters, digits, `_`, `-`, `.`; no path), no apostrophe or control character in any
@@ -47,9 +48,15 @@ export const plainModel = (model: string): boolean => MODEL.test(model)
 /** The usage's words for a model name that is not one. */
 export const MODEL_NEEDED = '--model needs a model name (letters, digits, . _ : -)'
 
-/** herdr's own Claude integration: the board's report stands in for it, with the command added. */
-export const RESUME_SOURCE = 'herdr:claude'
-export const RESUME_AGENT = 'claude'
+/** The agents whose resume command the board gives herdr. */
+export type ResumeAgent = 'claude' | 'codex'
+
+/** herdr's own integration of the agent: the board's report stands in for it, with the command added. */
+const resumeSource = (agent: ResumeAgent): string => `herdr:${agent}`
+
+/** Whose session a resume command brings back. */
+export const resumeAgentOf = (command: readonly string[]): ResumeAgent =>
+  command.includes('--codex') ? 'codex' : 'claude'
 
 /**
  * When the reporter tries, after the hook started it (ms, one after the other): herdr takes the
@@ -114,24 +121,41 @@ export function resumeCommand(f: ResumeFacts): string[] | null {
 }
 
 /**
+ * The command herdr is to resume a Codex session in its pane with (#1795). herdr's own `codex resume <id>`
+ * has no `--no-daemon`: after a reboot every Codex would join the shared server, in the env of the pane
+ * that started it, and be one session to the board (adapters/codex-flags.ts).
+ */
+export const codexResumeCommand = (session: string, env: Env): string[] | null =>
+  env.HERDR_ENV === '1' && SESSION_ID.test(session) ? ['board', 'resume', '--codex', session] : null
+
+/** From the year 1, where .NET counts from, to 1970 (ms). */
+const UNIX_EPOCH_MS = 62_135_596_800_000
+
+/**
  * The --seq of a report made at `at` (ms). herdr takes a report for a pane only when its seq is greater
  * than the last one's from the same source, and says nothing when it is not, so the board counts as
- * herdr's own hooks (Claude's, agy's) do there: nanoseconds in their sh (Linux, macOS), milliseconds in
- * their PowerShell (#1511).
+ * herdr's own hooks do there: nanoseconds in their sh (Linux, macOS), milliseconds in the PowerShell of
+ * Claude's and agy's (#1511), .NET ticks (100 ns since the year 1) in that of Codex's (#1795).
  */
-export const reportSeq = (at: number = Date.now(), platform: string = process.platform): number =>
-  platform === 'win32' ? at : at * 1_000_000
+export const reportSeq = (
+  at: number = Date.now(),
+  platform: string = process.platform,
+  agent: ResumeAgent = 'claude',
+): number => {
+  if (platform !== 'win32') return at * 1_000_000
+  return agent === 'codex' ? (at + UNIX_EPOCH_MS) * 10_000 : at
+}
 
-/** The herdr command that reports a Claude session id for `pane` (when herdr's own hook has not). */
-export function sessionReportArgs(pane: string, session: string, seq: number): string[] {
+/** The herdr command that reports a session id for `pane` (when herdr's own hook has not), Claude's unless `agent` says. */
+export function sessionReportArgs(pane: string, session: string, seq: number, agent: ResumeAgent = 'claude'): string[] {
   return [
     'pane',
     'report-agent-session',
     pane,
     '--source',
-    RESUME_SOURCE,
+    resumeSource(agent),
     '--agent',
-    RESUME_AGENT,
+    agent,
     '--seq',
     String(seq),
     '--agent-session-id',
@@ -152,7 +176,7 @@ export function giveBackArgs(pane: string, session: string, at: number, platform
 
 /** The herdr command that reports `command` as the pane's resume command for the session. */
 export function reportArgs(pane: string, session: string, seq: number, command: readonly string[]): string[] {
-  return [...sessionReportArgs(pane, session, seq), '--', ...command]
+  return [...sessionReportArgs(pane, session, seq, resumeAgentOf(command)), '--', ...command]
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)

@@ -5,6 +5,7 @@
 import { appendFileSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ArchiveLogEntry, ArchiveRecord } from '../core/archive.ts'
+import { removeAgyModel } from './agy-model.ts'
 import { removeCard } from './cards.ts'
 import { isRecord } from './json-store.ts'
 import { keyFiles, plainName } from './key-files.ts'
@@ -58,13 +59,14 @@ export function updateArchived(
 
 /**
  * A session's own files the board keeps, gone with its record ("Remove from archive"): its card
- * and the context fill the status line kept. Claude's own folders are never touched.
+ * and the context fill or the model the status line kept. Claude's own folders are never touched.
  */
 export function removeSessionFiles(key: string): void {
   removeCard(key)
   try {
     unlinkSync(join(contextDir(), plainName(key)))
   } catch {}
+  removeAgyModel(key)
 }
 
 // ------------------------------------------------------------------ what happened, for the page

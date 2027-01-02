@@ -148,16 +148,21 @@ describe('agyDraft', () => {
   })
 })
 
-describe('agyReplyTail (#1781)', () => {
+describe('agyReplyTail (#1781, #1793)', () => {
   const box = (draft: string, ...under: string[]) => [RULE, `> ${draft}`, RULE, ...under, '? for shortcuts'].join('\n')
 
-  test.each(['26;2$y', '[?2026;2$y', '?2026;0$y', '6;1$y', ';2$y', '26;2$y[?2027;0$y'])('nobody typed %p', draft => {
-    expect(agyReplyTail(box(draft))).toBe(true)
-    // The board's other readers still see text there until it is cleared.
-    expect(agyDraft(box(draft))).toBe(draft)
-  })
+  const SIZES = ['0;119t', '8;40;119t', '[8;40;119t', '12;40R', '?64;1;2c', '>0;276;0c', '26;2$y0;119t']
+  test.each(['26;2$y', '[?2026;2$y', '?2026;0$y', '6;1$y', ';2$y', '26;2$y[?2027;0$y', ...SIZES])(
+    'nobody typed %p',
+    draft => {
+      expect(agyReplyTail(box(draft))).toBe(true)
+      // The board's other readers still see text there until it is cleared.
+      expect(agyDraft(box(draft))).toBe(draft)
+    },
+  )
 
-  test.each(['', '$y', '2$y', '26;2', 'why 26;2$y', '26;2$y?', '26;7$y', '26;2$y\n  and more', '12;40R', '123456;2$y'])(
+  const PLAIN = ['5t', '12c', 't', ';', '0;119', '0;119 t', '10;30 tomorrow', '1;2;3', 'see 0;119t', '0;119tt']
+  test.each(['', '$y', '2$y', '26;2', 'why 26;2$y', '26;2$y?', '26;7$y', '26;2$y\n  and more', '123456;2$y', ...PLAIN])(
     '%p is left to its owner',
     draft => expect(agyReplyTail(box(draft))).toBe(false),
   )

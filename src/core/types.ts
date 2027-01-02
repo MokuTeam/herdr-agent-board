@@ -449,6 +449,8 @@ export interface TranscriptInfo {
   model?: string | null
   /** When that message was written (#429, core/model-check.ts); absent without a time. */
   modelAt?: number
+  /** When the model last answered in full, tool calls included (agy only, #1791). */
+  answeredAt?: number
   /** The effort its last assistant message was sent with (low, medium, high, xhigh, max). */
   effort?: string | null
   /** Latest active TodoWrite checklist (#637); absent when none or all completed. */

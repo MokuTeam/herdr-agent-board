@@ -941,6 +941,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     ],
     'sched.codexGone.told':
       'Your message to {name} was not delivered: the board could not reach the Codex it was for, and does not type it into another one. Send it again if it is still needed. It said: {text}',
+    'sched.agyQuota.told':
+      'Your message to {name} was not delivered and does not wait. {why}. Send it again after the reset, or once the session is on a model with another quota. It said: {text}',
     'sched.agyUnconfirmed.told':
       'The board could not confirm that your message to {name} arrived. Check the conversation before resending. Your message was “{text}”.',
     'sched.codexUnconfirmed.told':
@@ -1930,6 +1932,8 @@ export const STRINGS: Record<Lang, Dictionary> = {
     ],
     'sched.codexGone.told':
       'Твоё сообщение для {name} не доставлено: доска не смогла достучаться до Codex, которому оно предназначалось, а в другой его не печатает. Отправь ещё раз, если оно ещё нужно. Текст: {text}',
+    'sched.agyQuota.told':
+      'Твоё сообщение для {name} не доставлено и в очереди не стоит. {why}. Отправь его ещё раз после сброса или когда сессия будет на модели с другой квотой. Текст: {text}',
     'sched.agyUnconfirmed.told':
       'Доска не смогла подтвердить доставку сообщения для {name}. Проверь диалог перед повторной отправкой. Текст сообщения «{text}».',
     'sched.codexUnconfirmed.told':

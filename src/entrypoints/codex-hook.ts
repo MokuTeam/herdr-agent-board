@@ -19,6 +19,20 @@ import { teamConfig } from '../core/team.ts'
 import { threadsConfig } from '../core/work-threads.ts'
 import { threadTurn, threadTurnsEnabled } from './thread-turn-hook.ts'
 
+/**
+ * At SessionStart in a pane: the reporter of `board resume --codex <id>`, which waits for herdr to hold the
+ * session, unless `board` is not on PATH. Anything that goes wrong leaves the session as it was.
+ */
+async function reportResume(sid: string, pane: string): Promise<void> {
+  try {
+    const { codexResumeCommand } = await import('../core/resume.ts')
+    const command = codexResumeCommand(sid, process.env)
+    if (!command) return
+    const { boardOnPath, startResumeReport } = await import('../adapters/resume-report.ts')
+    if (boardOnPath()) startResumeReport(pane, sid, command)
+  } catch {}
+}
+
 async function main(): Promise<void> {
   const input: unknown = JSON.parse((await readStdin()) || '{}')
   if (!isRecord(input)) return
@@ -32,6 +46,7 @@ async function main(): Promise<void> {
 
   let key = sid
   if (pane) {
+    if (event === 'SessionStart') await reportResume(sid, pane)
     const raw = event !== 'SessionStart' ? readConfigFile() : null
     const trackTurn = raw && threadTurnsEnabled(raw)
     if (event === 'Stop' && !trackTurn) return

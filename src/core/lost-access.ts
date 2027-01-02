@@ -10,6 +10,8 @@ export interface LostAccess {
   source?: 'agy-quota'
   /** The native quota error that opens agy's picker, which can hold a turn open. */
   agyPicker?: true
+  /** Which of agy's quotas ran out (core/agy-model.ts AgyModel.group), when its status line had said (#1791). */
+  quota?: string
   /** Epoch ms when the limit resets, or null when unknown / not applicable. */
   resetsAt: number | null
   /** Clean unparsed reset string when resetsAt could not be resolved to an epoch. */

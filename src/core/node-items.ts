@@ -483,6 +483,7 @@ const ITEM: Record<string, Check> = {
       kind: oneOf('limit', 'logged_out', 'expired'),
       source: oneOf('agy-quota'),
       agyPicker: yes,
+      quota: str(LEN.id),
       resetsAt: orNull(num),
       resetText: str(100),
       at: num,
