@@ -4,11 +4,13 @@
 // useSessionActions (POST /api/session/<key>/answer or /permit with X-Board; the browser's Origin
 // is what the server checks).
 import { useCallback, useState, useSyncExternalStore } from 'react'
+import { sameCodexRun } from '../../../src/core/codex.ts'
 import type { Item } from '../../../src/core/types.ts'
+import type { SessionDetail } from '../api/client.ts'
 import { useT } from '../i18n/I18nProvider.tsx'
 import { nodeOffline } from '../models/devices.ts'
 import { digitFocus, type FormView, type QuestionDesk, questionDesk } from '../models/question-desk.ts'
-import type { DialogDetail } from '../models/questions.ts'
+import { codexDetailTarget } from '../models/sheet.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
 import { Store } from '../state/store.ts'
 import { useHoldReload } from './useHoldReload.ts'
@@ -21,14 +23,13 @@ export interface Questions {
   /** Counts the desk's changes: its form draws again on each. */
   version: Store<number>
   /** The sheet draws `item`: its form, or null when it has none. */
-  mount(item: Item, detail: DialogDetail | null): FormView | null
+  mount(item: Item, detail: SessionDetail | null): FormView | null
   /** A digit while the sheet or the session's card has the focus; true when it took it. */
   pickOption(e: KeyboardEvent): boolean
 }
 
 // Both a pane and an already named session can outlive a Codex process.
-const startupTarget = (it: Item) => {
-  const run = it.session ? it.startupRun : it.codexRun
+const startupTarget = (it: Item, run = it.session ? it.startupRun : it.codexRun) => {
   const localKey = it.session || `pane-${it.pane}`
   if (run && it.terminal && it.pane && (it.key === localKey || (it.device && it.key === `@${it.device}:${localKey}`)))
     return JSON.stringify([it.device, it.pane, it.terminal, run])
@@ -40,11 +41,29 @@ export function useQuestions(): Questions {
   const board = useBoardContext()
   const actions = useSessionActions()
   const latest = useLatest({ t, board, actions })
-  const [warnings, setWarnings] = useState(() => new Map<string, { fingerprint: string; session: Item['session'] }>())
+  const [warnings, setWarnings] = useState(
+    () => new Map<string, { fingerprint: string; session: Item['session']; run: Item['codexRun'] }>(),
+  )
   const startupWarning: Questions['startupWarning'] = item => {
     if (item.agent !== 'codex' || !warnings.size) return null
-    const key = startupTarget(item)
-    const warning = warnings.get(key)
+    let key = startupTarget(item)
+    let warning = warnings.get(key)
+    // Only the warning may follow a helper change. Compare against the original
+    // process set every time, never a chain of overlapping snapshots.
+    if (!warning && !item.session && item.codexRun && item.terminal && item.pane) {
+      for (const [source, candidate] of warnings) {
+        if (
+          !candidate.session &&
+          candidate.run &&
+          source === startupTarget(item, candidate.run) &&
+          sameCodexRun(candidate.run, item.codexRun)
+        ) {
+          key = source
+          warning = candidate
+          break
+        }
+      }
+    }
     // Only a choice made before registration may follow the process into a named session.
     if (!warning || (warning.session && warning.session !== item.session)) return null
     return {
@@ -67,7 +86,9 @@ export function useQuestions(): Questions {
       canMutate: () => latest.current.board.canMutate,
       act: (key, action, body) => latest.current.actions.act(key, action, body),
       startupUnknown: (item, fingerprint) =>
-        setWarnings(previous => new Map(previous).set(startupTarget(item), { fingerprint, session: item.session })),
+        setWarnings(previous =>
+          new Map(previous).set(startupTarget(item), { fingerprint, session: item.session, run: item.codexRun }),
+        ),
       toast: (text, error) => latest.current.board.toast(text, error),
       focusSession: key => void latest.current.actions.focusSession(key),
       focus: ({ q, n }) =>
@@ -85,12 +106,19 @@ export function useQuestions(): Questions {
   const unsent = () => desk.unsent(board.data?.items ?? [])
   useHoldReload(useSyncExternalStore(version.subscribe, unsent, unsent))
   const mount = useCallback(
-    (item: Item, detail: DialogDetail | null) => {
-      const d = detail?.dialog
+    (item: Item, detail: SessionDetail | null) => {
+      if (!detail) return desk.mount(item, null)
+      const d = detail.dialog
       const hide =
         d?.kind === 'permission' &&
         d.fingerprint.startsWith('startup:') &&
-        (board.data?.terminal === false || nodeOffline(item, board.data?.devices))
+        (board.data?.terminal === false ||
+          nodeOffline(item, board.data?.devices) ||
+          item.agent !== 'codex' ||
+          !item.pane ||
+          !item.terminal ||
+          (!item.session && !item.codexRun) ||
+          codexDetailTarget(item) !== codexDetailTarget(detail.item))
       return desk.mount(item, hide ? null : detail)
     },
     [desk, board.data],

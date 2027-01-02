@@ -9,7 +9,7 @@ import { useT } from '../i18n/I18nProvider.tsx'
 import { resultToken } from '../models/attention.ts'
 import { type DetailValue, detailResource } from '../models/detail-resource.ts'
 import { newestAt } from '../models/outbox.ts'
-import { detailOnBoard, NODE_LIVE_POLL_MS, nodeLivePoll } from '../models/sheet.ts'
+import { codexDetailTarget, detailOnBoard, NODE_LIVE_POLL_MS, nodeLivePoll } from '../models/sheet.ts'
 import { useBoardContext } from '../state/BoardProvider.tsx'
 import { useLatest } from './useLatest.ts'
 
@@ -120,6 +120,16 @@ export function useSessionDetail(shown: string | null): SessionDetailApi {
     })
     if (step?.kind === 'missing') resource.missing()
     else if (step?.kind === 'load') {
+      // Do not coalesce this read with one still in flight for the previous Codex process.
+      const was = itemIn(previous, key)
+      const now = itemIn(data, key)
+      if (
+        was &&
+        now &&
+        (was.agent === 'codex' || now.agent === 'codex') &&
+        codexDetailTarget(was) !== codexDetailTarget(now)
+      )
+        resource.reset(key)
       stamp.current = step.stamp
       load(key)
     }

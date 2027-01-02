@@ -7,7 +7,7 @@
 // here (jsdom has none): the sizes the stylesheet would give each state are stood in by a fake
 // getComputedStyle, and the frames are stepped by hand. What the stylesheet does with the folded
 // states is read from its text in sheet-compact.test.tsx.
-import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, beforeEach, expect, spyOn, test } from 'bun:test'
 import { JSDOM } from 'jsdom'
 import { act, StrictMode, useState } from 'react'
 import type { PublicHelper } from '../../src/core/helpers.ts'
@@ -16,6 +16,7 @@ import type { Item } from '../../src/core/types.ts'
 import type { Link } from '../../src/services/nodes/link.ts'
 import type { SessionDetail } from '../../web/src/api/client.ts'
 import type { DetailSnapshot } from '../../web/src/hooks/useSessionDetail.ts'
+import type { DeskDeps, QuestionDesk } from '../../web/src/models/question-desk.ts'
 
 let createRoot: typeof import('react-dom/client').createRoot
 let SheetHead: typeof import('../../web/src/components/sheet/SheetHead.tsx').SheetHead
@@ -688,8 +689,8 @@ async function startupSheet(devices: BoardDevice[] = []) {
   const root = createRoot(need('#root'))
   mounted.push(async () => act(async () => root.unmount()))
   const toasts: string[] = []
-  const draw = (it: Item, show = false) => {
-    const detail = withHelpers(it)
+  const draw = (it: Item, show = false, read = it) => {
+    const detail = withHelpers(read)
     if (detail.data) detail.data.dialog = show ? prompt : null
     const value = support.board({
       data: support.payload({ items: [it], devices }),
@@ -939,4 +940,178 @@ test('Codex resume keeps the unknown outcome only on the process that received t
   } finally {
     globalThis.fetch = realFetch
   }
+})
+
+// Deliver an already uncertain result in memory. Keep the real desk, permission form
+// and sheet mounted while the list and the detail advance independently.
+async function pendingStartup(resume = false) {
+  const model = await import('../../web/src/models/question-desk.ts')
+  const create = model.questionDesk
+  let desk: QuestionDesk | undefined
+  let unknown: NonNullable<DeskDeps['startupUnknown']>
+  const capture = spyOn(model, 'questionDesk').mockImplementation(deps => {
+    if (!deps.startupUnknown) throw new Error('missing outcome handler')
+    unknown = deps.startupUnknown
+    desk = create(deps)
+    return desk
+  })
+  const sheet = await startupSheet()
+  const original = support.item({
+    ...(resume
+      ? { key: 'named', session: 'named', startupRun: '110,111@term1' }
+      : { key: 'pane-p61', session: null, codexRun: '110,111@term1' }),
+    pane: 'p61',
+    terminal: 'term1',
+    agent: 'codex',
+    column: 'me',
+    status: 'blocked',
+    attention: 'decision',
+  })
+  try {
+    await sheet.draw(original, true)
+  } finally {
+    capture.mockRestore()
+  }
+  const view = desk?.view()
+  if (!view) throw new Error('missing startup form')
+  const { fingerprint } = sheet.prompt
+  const settle = () =>
+    act(async () => {
+      Object.assign(view.form, { status: 'error', stopped: true, error: sheet.warning })
+      unknown(original, fingerprint)
+    })
+  const visible = () => ({
+    form: !!q('#sheet-question [data-perm]'),
+    warning: !!q('#sheet-question:not([hidden]) [role="alert"]')?.textContent?.includes(sheet.warning),
+  })
+  return { ...sheet, original, settle, visible }
+}
+
+test('Codex list refresh retires the old form but keeps the warning when only a helper exits', async () => {
+  const { draw, original, settle, visible } = await pendingStartup()
+  const current = { ...original, codexRun: '110@term1' }
+  await settle()
+  expect(need('[data-perm="2"]').hasAttribute('disabled')).toBe(true)
+  await draw(current, true, original)
+  const list = visible()
+  await draw(current)
+  const fresh = visible()
+  await draw(current, true, original)
+  expect([list, fresh, visible()]).toEqual(Array(3).fill({ form: false, warning: true }))
+})
+
+test('Codex list refresh never shows a previous process or target’s form or late warning', async () => {
+  const { draw, original, settle, visible } = await pendingStartup()
+  const replacement = { ...original, codexRun: '220@term1' }
+  await draw(replacement, true, original)
+  const before = visible()
+  await settle()
+  const after = visible()
+  await draw(replacement)
+  expect([before, after, visible()]).toEqual(Array(3).fill({ form: false, warning: false }))
+  for (const change of [{ device: 'lab' }, { pane: 'p62' }, { terminal: 'term2' }, { session: 'other' }]) {
+    await draw({ ...original, ...change }, true, original)
+    expect(visible()).toEqual({ form: false, warning: false })
+  }
+})
+
+test('Codex list refresh retains a late warning through registration only with node proof', async () => {
+  const { draw, original, settle, visible } = await pendingStartup()
+  const remaining = { ...original, codexRun: '110@term1' }
+  await draw(remaining)
+  await settle()
+  expect(visible()).toEqual({ form: false, warning: true })
+  const { codexRun, ...base } = original
+  const named = { ...base, key: 'named', session: 'named' }
+  await draw(named)
+  expect(visible()).toEqual({ form: false, warning: false })
+  await draw({ ...named, startupRun: codexRun ?? '' })
+  expect(visible()).toEqual({ form: false, warning: true })
+  await draw({ ...named, startupRun: '220@term1' })
+  expect(visible()).toEqual({ form: false, warning: false })
+})
+
+test('Codex list refresh never reuses a startup form across PID sets, even with its old fingerprint', async () => {
+  const { draw, original, settle, visible, prompt } = await pendingStartup()
+  const helperGone = { ...original, codexRun: '110@term1' }
+  await draw(helperGone, true)
+  const pending = visible()
+  await settle()
+  await draw(helperGone, true)
+  const stopped = visible()
+  const replacement = { ...original, codexRun: '220@term1' }
+  await draw(replacement, true)
+  expect([pending, stopped, visible()]).toEqual([
+    { form: false, warning: false },
+    { form: false, warning: true },
+    { form: false, warning: false },
+  ])
+  prompt.fingerprint = 'startup:new-dialog'
+  await draw(replacement, true)
+  expect(visible()).toEqual({ form: true, warning: false })
+  expect(need('[data-perm="2"]').hasAttribute('disabled')).toBe(false)
+})
+
+test('Codex list refresh ignores a late detail from an earlier process', async () => {
+  const { api } = await import('../../web/src/api/client.ts')
+  const { useSessionDetail } = await import('../../web/src/hooks/useSessionDetail.ts')
+  const stale = Promise.withResolvers<SessionDetail>()
+  const original = support.item({
+    key: 'pane-p61',
+    session: null,
+    pane: 'p61',
+    terminal: 'term1',
+    codexRun: '110,111@term1',
+    agent: 'codex',
+    status: 'blocked',
+    column: 'me',
+  })
+  const current = { ...original, codexRun: '110@term1' }
+  const oldDetail = withHelpers(original).data
+  const freshDetail = withHelpers(current).data
+  if (!oldDetail || !freshDetail) throw new Error('missing fixture detail')
+  const lookup = spyOn(api, 'session')
+    .mockImplementationOnce(() => stale.promise)
+    .mockResolvedValue(freshDetail)
+  function Detail() {
+    const { value } = useSessionDetail(original.key)
+    return <span>{value.data?.item.codexRun}</span>
+  }
+  const root = createRoot(need('#root'))
+  mounted.push(async () => act(async () => root.unmount()))
+  const draw = (it: Item) =>
+    act(async () =>
+      root.render(
+        <I18nProvider lang="en">
+          <BoardContext.Provider
+            value={support.board({ data: support.payload({ items: [it] }), ui: { open: it.key } })}
+          >
+            <Detail />
+          </BoardContext.Provider>
+        </I18nProvider>,
+      ),
+    )
+  try {
+    await draw(original)
+    await draw(current)
+    await act(async () => stale.resolve(oldDetail))
+    expect(need('#root').textContent).toBe(current.codexRun)
+    expect(lookup).toHaveBeenCalledTimes(2)
+  } finally {
+    lookup.mockRestore()
+  }
+})
+
+test('Codex list refresh on resume needs the exact registered run even for a late result', async () => {
+  const { draw, original, settle, visible } = await pendingStartup(true)
+  const next = { ...original, startupRun: '220@term1' }
+  await draw(next, true, original)
+  await settle()
+  expect(visible()).toEqual({ form: false, warning: false })
+  await draw({ ...original, startupRun: '110@term1' })
+  expect(visible()).toEqual({ form: false, warning: false })
+  await draw(original)
+  expect(visible()).toEqual({ form: false, warning: true })
+  await draw({ ...original, key: 'other', session: 'other' })
+  expect(visible()).toEqual({ form: false, warning: false })
 })

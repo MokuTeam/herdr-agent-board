@@ -27,6 +27,7 @@ import {
   type Peek,
   type Shown,
 } from './questions.ts'
+import { codexDetailTarget } from './sheet.ts'
 
 /** What the server answered to an answer or a permission choice (useSessionActions.act). */
 export type AnswerResult =
@@ -128,7 +129,7 @@ export const SETTLE_MS = 500
 const KEEP_FORMS = 12
 
 export function questionDesk(deps: DeskDeps): QuestionDesk {
-  const forms = new Map<string, FormState>()
+  const forms = new Map<string, FormState & { startup?: { fingerprint: string; target: string } }>()
   let shown: Shown | null = null
   let answered: Answered | null = null
   let keyAt = 0
@@ -140,6 +141,8 @@ export function questionDesk(deps: DeskDeps): QuestionDesk {
     if (!f) {
       const picks = s.kind === 'question' ? emptyPicks(s.questions) : []
       f = { picks, status: 'idle', error: '', stopped: false, screen: '', chosen: null, text: '' }
+      if (s.kind === 'permission' && s.dialog.fingerprint.startsWith('startup:'))
+        f.startup = { fingerprint: s.dialog.fingerprint, target: codexDetailTarget(s.it) }
       forms.set(s.key, f)
       for (const k of forms.keys()) if (forms.size > KEEP_FORMS && k !== s.key) forms.delete(k)
     }
@@ -153,6 +156,13 @@ export function questionDesk(deps: DeskDeps): QuestionDesk {
     if (next.expired && answered) {
       if (forms.get(answered.shown.key)?.status === 'sent') forms.delete(answered.shown.key)
       answered = null
+    }
+    // A cached choice belongs to the exact target at first display. An old
+    // fingerprint cannot create or restore a form on a replacement process.
+    const d = next.shown?.kind === 'permission' ? next.shown.dialog : null
+    if (d?.fingerprint.startsWith('startup:')) {
+      for (const { startup } of forms.values())
+        if (startup?.fingerprint === d.fingerprint && startup.target !== codexDetailTarget(it)) return null
     }
     return next.shown
   }
