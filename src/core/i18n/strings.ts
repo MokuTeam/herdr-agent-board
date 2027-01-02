@@ -355,6 +355,10 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'err.noPane': 'The session has no pane',
     'err.dayOver': '{name}: its MokuPilot day is over',
     'err.dayAway': '{name}: MokuPilot is not running now, nothing was sent',
+    'err.macWindow':
+      'Selected {pane} on {device}, but could not confirm the window was shown. Open Terminal on this card or attach to that Mac’s herdr server and select {name}.',
+    'err.macStale':
+      'Could not verify {name} in {pane} on {device}. Refresh the board and open Terminal on the current card.',
     'err.focus': 'Could not go to {name}: {why}',
     'err.emptyMessage': 'Empty message',
     'err.blocked': '{name} waits for a decision in the terminal',
@@ -1330,6 +1334,10 @@ export const STRINGS: Record<Lang, Dictionary> = {
     'err.noPane': 'У сессии нет панели',
     'err.dayOver': '{name}: день в MokuPilot уже закончился',
     'err.dayAway': '{name}: MokuPilot сейчас не запущен, сообщение не отправлено',
+    'err.macWindow':
+      'На {device} выбрана панель {pane}. Не удалось подтвердить показ окна. Откройте терминал в карточке или подключитесь к серверу herdr на этом Mac и выберите {name}.',
+    'err.macStale':
+      'Не удалось подтвердить сессию {name} в панели {pane} на {device}. Обновите доску и откройте терминал в актуальной карточке.',
     'err.focus': 'Не перешёл в {name}: {why}',
     'err.emptyMessage': 'Пустое сообщение',
     'err.blocked': '{name} ждёт решения в терминале',

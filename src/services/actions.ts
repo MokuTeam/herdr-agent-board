@@ -4,7 +4,7 @@ import { blocked, scope, unavailable } from '../core/agent-policy.ts'
 
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { homedir, hostname } from 'node:os'
 import { readCard } from '../adapters/cards.ts'
 import {
   agentGet,
@@ -39,6 +39,7 @@ import { itemProfile } from '../core/item-profile.ts'
 import { t } from '../core/lang.ts'
 import { CLAUDE_AGENT } from '../core/launch/agents.ts'
 import { sameDir } from '../core/launch/names.ts'
+import { nodeConfig } from '../core/nodes.ts'
 import { boardNotice } from '../core/notices.ts'
 import { isPiItem, PI_AGENT, piTurnOver } from '../core/pi.ts'
 import {
@@ -60,6 +61,7 @@ import { canWake, plainProfile } from '../core/wake/rules.ts'
 import { RESUME_REFUSED } from '../core/wake/screens.ts'
 import { markPutToSleep } from '../entrypoints/thread-turn-hook.ts'
 import { herdrWakeAnswers, type SleepProvider } from '../integrations/herdr-wake.ts'
+import { focusMac } from '../integrations/mac-focus.ts'
 import { raiseTerminal } from '../integrations/terminal-window.ts'
 import type { BoardWake } from '../integrations/wake.ts'
 import { readyAgyDraft, submitAgy } from './agy-delivery.ts'
@@ -887,6 +889,8 @@ export async function focus(
 ): Promise<ActionResult> {
   // A sleeping session whose pane is gone wakes in a new tab: pi's (#178), Claude's that wake closed (#204).
   if (!item?.pane && !item?.sleeping) return { ok: false, error: t('err.noPane') }
+  if (process.platform === 'darwin' && raise && item.device)
+    return { ok: false, error: t('err.macStale', { name: item.name, device: item.device, pane: item.pane ?? '' }) }
   let pane = item.pane
   if (item.sleeping) {
     const r = await wake(deps, item)
@@ -895,6 +899,20 @@ export async function focus(
   }
   if (!pane) return { ok: false, error: t('err.noPane') }
   try {
+    if (process.platform === 'darwin' && raise) {
+      const device = nodeConfig(deps.cfg.node)?.id ?? hostname()
+      const target = { ...item, pane }
+      if (item.sleeping && item.session) {
+        const up = (await snapshot()).panes.find(p => p.pane_id === pane && p.agent_session?.value === item.session)
+        if (up?.terminal_id) target.terminal = up.terminal_id
+      }
+      const result = await focusMac(target)
+      if (result === 'shown') return { ok: true }
+      return {
+        ok: false,
+        error: t(result === 'selected' ? 'err.macWindow' : 'err.macStale', { name: item.name, device, pane }),
+      }
+    }
     await herdr(['agent', 'focus', pane])
   } catch (err) {
     return { ok: false, error: t('err.focus', { name: item.name, why: messageOf(err) }) }
