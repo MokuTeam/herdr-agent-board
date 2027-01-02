@@ -11,7 +11,9 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:te
 import { JSDOM } from 'jsdom'
 import { act, StrictMode, useState } from 'react'
 import type { PublicHelper } from '../../src/core/helpers.ts'
+import type { BoardDevice } from '../../src/core/payload.ts'
 import type { Item } from '../../src/core/types.ts'
+import type { Link } from '../../src/services/nodes/link.ts'
 import type { SessionDetail } from '../../web/src/api/client.ts'
 import type { DetailSnapshot } from '../../web/src/hooks/useSessionDetail.ts'
 
@@ -654,13 +656,62 @@ test('a flow outside the sheet that needs the fold has it opened for that sessio
   expect(kept(DENSITY_KEYS.phone)).toBe('compact')
 })
 
+async function startupSheet(devices: BoardDevice[] = []) {
+  const { useQuestions } = await import('../../web/src/hooks/useQuestions.ts')
+  const { SheetQuestion } = await import('../../web/src/components/questions/SheetQuestion.tsx')
+  const { SETTLE_MS } = await import('../../web/src/models/question-desk.ts')
+  const { translator } = await import('../../src/core/i18n/translator.ts')
+  const warning = translator('en')('qa.unknown')
+  const prompt = {
+    kind: 'permission' as const,
+    title: 'Codex update',
+    body: ['0.178.0 → 0.179.0'],
+    more: 0,
+    prompt: 'Choose',
+    options: [{ n: 2, label: 'Skip once' }],
+    fingerprint: 'startup:fixture',
+  }
+  function Card({ it, detail }: { it: Item; detail: DetailSnapshot }) {
+    const questions = useQuestions()
+    const form = questions.mount(it, detail.data) && <SheetQuestion questions={questions} />
+    return (
+      <SheetView
+        open={it.key}
+        item={it}
+        detail={detail}
+        form={form}
+        startupWarning={questions.startupWarning}
+        composer={sheetScene.composerOf({ open: it.key })}
+      />
+    )
+  }
+  const root = createRoot(need('#root'))
+  mounted.push(async () => act(async () => root.unmount()))
+  const toasts: string[] = []
+  const draw = (it: Item, show = false) => {
+    const detail = withHelpers(it)
+    if (detail.data) detail.data.dialog = show ? prompt : null
+    const value = support.board({
+      data: support.payload({ items: [it], devices }),
+      ui: { open: it.key },
+      toast: text => toasts.push(text),
+    })
+    return act(async () =>
+      root.render(
+        <I18nProvider lang="en">
+          <BoardContext.Provider value={value}>
+            <Card it={it} detail={detail} />
+          </BoardContext.Provider>
+        </I18nProvider>,
+      ),
+    )
+  }
+  return { draw, prompt, warning, toasts, SETTLE_MS }
+}
+
 for (const late of [false, true]) {
   test(`Codex startup outcome stays on its sheet after detail removes the form (reply ${late ? 'after switch' : 'before refresh'})`, async () => {
-    const { useQuestions } = await import('../../web/src/hooks/useQuestions.ts')
-    const { SheetQuestion } = await import('../../web/src/components/questions/SheetQuestion.tsx')
-    const { SETTLE_MS } = await import('../../web/src/models/question-desk.ts')
-    const { translator } = await import('../../src/core/i18n/translator.ts')
-    const warning = translator('en')('qa.unknown')
+    const { draw, prompt, warning, toasts, SETTLE_MS } = await startupSheet()
     const target = support.item({
       key: 'pane-w1:p1',
       pane: 'w1:p1',
@@ -671,33 +722,7 @@ for (const late of [false, true]) {
       column: 'me',
       status: 'blocked',
     })
-    const prompt = {
-      kind: 'permission' as const,
-      title: 'Codex update',
-      body: ['0.178.0 → 0.179.0'],
-      more: 0,
-      prompt: 'Choose',
-      options: [{ n: 2, label: 'Skip once' }],
-      fingerprint: 'startup:fixture',
-    }
-    function Card({ it, detail }: { it: Item; detail: DetailSnapshot }) {
-      const questions = useQuestions()
-      const form = questions.mount(it, detail.data) && <SheetQuestion questions={questions} />
-      return (
-        <SheetView
-          open={it.key}
-          item={it}
-          detail={detail}
-          form={form}
-          startupWarning={questions.startupWarning}
-          composer={sheetScene.composerOf({ open: it.key })}
-        />
-      )
-    }
-    const root = createRoot(need('#root'))
-    mounted.push(async () => act(async () => root.unmount()))
     const requests: unknown[] = []
-    const toasts: string[] = []
     const reply = Promise.withResolvers<Response>()
     const respond = () => reply.resolve(Response.json({ ok: false, stopped: true, error: warning }, { status: 409 }))
     const realFetch = globalThis.fetch
@@ -705,24 +730,6 @@ for (const late of [false, true]) {
       requests.push([url, JSON.parse(String(init.body))])
       return reply.promise
     }) as typeof fetch
-    const draw = (it: Item, show = false) => {
-      const detail = withHelpers(it)
-      if (detail.data) detail.data.dialog = show ? prompt : null
-      const value = support.board({
-        data: support.payload({ items: [it] }),
-        ui: { open: it.key },
-        toast: text => toasts.push(text),
-      })
-      return act(async () =>
-        root.render(
-          <I18nProvider lang="en">
-            <BoardContext.Provider value={value}>
-              <Card it={it} detail={detail} />
-            </BoardContext.Provider>
-          </I18nProvider>,
-        ),
-      )
-    }
     try {
       if (!late) respond()
       await draw(target, true)
@@ -779,3 +786,84 @@ for (const late of [false, true]) {
     }
   })
 }
+
+test('Codex startup shows an unknown outcome when a forwarded permit loses its reply, without retrying', async () => {
+  const { dispatch } = await import('../../src/server/http.ts')
+  const { createNodeProxy } = await import('../../src/server/routes/node-proxy.ts')
+  const { normalizeConfig } = await import('../../src/core/categories.ts')
+  const target = support.item({
+    key: '@lab:pane-p',
+    device: 'lab',
+    pane: 'p',
+    session: null,
+    codexRun: '42@term',
+    agent: 'codex',
+    terminal: 'term',
+    column: 'me',
+    status: 'blocked',
+  })
+  const sent: unknown[] = []
+  let door = false
+  const link = {
+    state: () => ({ state: 'online', since: 0, heardAt: null }),
+    onState: () => () => {},
+    fetch: async (path: string, init: RequestInit) => {
+      if (!door) return Response.json({ error: 'node-offline' }, { status: 503 })
+      sent.push([path, JSON.parse(String(init.body))])
+      throw new Error('simulated link loss after forwarding')
+    },
+  } as unknown as Link
+  const { route } = createNodeProxy({
+    cfg: normalizeConfig({
+      categories: [],
+      wakeUrl: null,
+      nodes: { devices: { lab: { link: { kind: 'direct', url: 'http://127.0.0.1:45001' } } } },
+    }),
+    links: { link: id => (id === 'lab' ? link : null), onChange: () => () => {} },
+    find: () => undefined,
+    own: () => [],
+    remote: () => [],
+    local: [],
+  })
+  const realFetch = globalThis.fetch
+  const device = { id: 'lab', kind: 'direct', link: link.state() } as BoardDevice
+  const { draw, prompt, warning, toasts, SETTLE_MS } = await startupSheet([device])
+  const replies: unknown[] = []
+  globalThis.fetch = (async (path: string, init: RequestInit) => {
+    const url = new URL(path, 'http://127.0.0.1:12345')
+    const response = await dispatch([route], new Request(url, init), url, decodeURIComponent(url.pathname), {
+      port: 12345,
+      token: 'fixture',
+      stale: () => false,
+    })
+    replies.push(await response.clone().json())
+    return response
+  }) as typeof fetch
+  try {
+    await draw(target, true)
+    await new Promise(resolve => setTimeout(resolve, SETTLE_MS + 20))
+    await clickOn(need('[data-perm="2"]'))
+    expect(sent).toEqual([])
+    expect(need('#root').textContent).not.toContain(warning)
+    expect(need('[data-perm="2"]').hasAttribute('disabled')).toBe(false)
+    door = true
+    await clickOn(need('[data-perm="2"]'))
+    expect(sent).toEqual([
+      ['/api/session/pane-p/permit', { session: null, fingerprint: prompt.fingerprint, option: 2 }],
+    ])
+    expect(need('#root').textContent).toContain(warning)
+    expect(need('[data-perm="2"]').hasAttribute('disabled')).toBe(true)
+    await draw(target)
+    expect(need('[role="alert"]').textContent).toContain(warning)
+    await draw(target, true)
+    await clickOn(need('[data-perm="2"]'))
+    expect(sent).toHaveLength(1)
+    expect(replies).toEqual([
+      { error: 'node-offline', device: 'lab', notSent: true },
+      { error: 'node-offline', device: 'lab', deliveryUnknown: true },
+    ])
+    expect(toasts).toEqual([])
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})

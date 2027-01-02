@@ -13,7 +13,8 @@ export function rememberStartup(pane: string, terminal: string, run: string) {
 export async function registeredStartup(pane: string, terminal: string, session: string, lookup = codexIn) {
   const prior = attempts.get(pane)
   if (!prior || prior.terminal !== terminal) return
-  if (prior.session) return prior.session === session ? prior.run : undefined
+  // A new Codex process can resume the same session in the very same terminal.
+  if (prior.session && prior.session !== session) return
   const now = await lookup(pane)
   if (!now || now.session !== session || attempts.get(pane) !== prior) return
   if (!sameCodexRun(prior.run, now.run)) {

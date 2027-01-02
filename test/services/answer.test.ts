@@ -1066,3 +1066,16 @@ test('only the node that saw the startup process register can associate a new se
   rememberStartup('pA', 't1', '55@t1')
   assert.equal(await registeredStartup('pA', 't1', 's1', lookup), undefined)
 })
+
+test('Codex startup warning does not follow a replacement process in the same registered session', async () => {
+  const { rememberStartup, registeredStartup } = await import('../../src/services/startup-run.ts')
+  const pane = 'p-reused'
+  const session = 'same-session'
+  const registered = (run: string) => registeredStartup(pane, 't1', session, async () => ({ session, run }))
+  rememberStartup(pane, 't1', '42@t1')
+  assert.equal(await registered('42,51@t1'), '42@t1')
+  assert.equal(await registered('42@t1'), '42@t1')
+  assert.equal(await registered('77@t1'), undefined)
+  // Seeing the former PID again cannot revive an association that was lost.
+  assert.equal(await registered('42@t1'), undefined)
+})
